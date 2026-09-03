@@ -61,7 +61,9 @@
         </include>
     </group>
     <group if="$(var whistle_detector)">
-        <include file="$(find-pkg-share bitbots_whistle_detector)/launch/whistle_detector.launch"/>
+        <include file="$(find-pkg-share bitbots_whistle_detector)/launch/whistle_detector.launch">
+            <arg name="sim" value="$(var sim)"/>
+        </include>
     </group>
     <!-- launch apriltag localization, particle filter localization or fake localization.
          Only one of them may run, they all publish the map -> odom transform. -->
