@@ -1,0 +1,222 @@
+import math
+
+import numpy as np
+import rclpy
+from rclpy.executors import MultiThreadedExecutor
+
+from bitbots_msgs.msg import JointCommand
+from bitbots_rl_motion.handlers.command_handler import CommandHandler
+from bitbots_rl_motion.handlers.footstep_handler import FootstepHandler
+from bitbots_rl_motion.handlers.goal_pose_handler import GoalPoseHandler
+from bitbots_rl_motion.handlers.gravity_handler import GravityHandler
+from bitbots_rl_motion.handlers.gyro_handler import GyroHandler
+from bitbots_rl_motion.handlers.joint_handler import JointHandler
+from bitbots_rl_motion.handlers.multi_kick_handler import MultiKickHandler
+from bitbots_rl_motion.handlers.path_handler import PathHandler
+from bitbots_rl_motion.handlers.robot_state_handler import RobotStateHandler
+from bitbots_rl_motion.nodes.rl_node import RLNode
+
+# Command types, in the observation order of the trained MultiCommand (the one-hot
+# prefix and the concatenated command tail follow this order). Each block is
+# zeroed unless it is the active type; the stand type carries no block of its own.
+VELOCITY, PATH, FOOTSTEP, GOAL_POSE, KICK, STAND = range(6)
+NUM_COMMAND_TYPES = 6
+
+# Per-block widths of the command tail (stand contributes nothing).
+VELOCITY_DIM = 3
+PATH_DIM = 18  # 8 path points (x, y) + goal orientation (cos, sin)
+FOOTSTEP_DIM = 32  # 4 footsteps x 8
+GOAL_POSE_DIM = 4
+KICK_DIM = 7
+
+
+class MjLabMultiCommandNode(RLNode):
+    """Runtime for the mjlab Pi Plus multi-command policy.
+
+    One policy driven by any of six command types -- velocity, path, footstep,
+    goal pose, kick or stand -- selected by a one-hot prefix in the command
+    observation. This node arbitrates which type is active from the ROS inputs,
+    fills that type's command block (zeroing the others), and runs the shared
+    20-DoF (arms + legs) policy.
+
+    Command wiring:
+      * velocity : ``cmd_vel`` twist (vx, vy, wz), same as the walk policies.
+      * stand    : a ``cmd_vel`` twist with a non-zero value in a component that
+        is not x, y or yaw (i.e. ``linear.z``, ``angular.x`` or ``angular.y``)
+        requests a stand -- the gait freezes and the feet plant.
+      * path     : a ``nav_msgs/Path`` on ``path``, same as the path policy.
+      * goal pose: the path-planning goal pose (``geometry_msgs/PoseStamped``) on
+        its own ``goal_pose`` topic.
+      * footstep : a ``nav_msgs/Path`` of footstep targets on ``footstep_plan``.
+      * kick     : the ``rl_kick`` action, same interface as the kick policy.
+
+    Arbitration priority (highest first): kick, path, goal pose, footstep, stand,
+    velocity. When no command is engaged the policy stands still -- standing is its
+    default behavior, so it runs whenever the robot is controllable.
+
+    The command handlers never gate the control loop: rather than waiting for each
+    input to arrive, they return good defaults (a zero velocity, an all-zero path,
+    ...) so the only things that hold the policy back are the real robot sensors
+    (IMU, joints) and the robot being in a controllable state.
+    """
+
+    def __init__(self):
+        # Configures self._phase, self._previous_action.
+        super().__init__(node_name="mjlab_multi_command_node")
+
+        self._control_dt = float(self.get_parameter("phase.control_dt").value)
+        self._gait_frequency = float(self.get_parameter("phase.gait_frequency").value)
+
+        # Same topic as the other walking policies; the HCM arbitrates.
+        self._joint_command_pub = self.create_publisher(JointCommand, "walking_motor_goals", 10)
+
+        # Handlers. The command handlers are non-blocking so the policy can run on
+        # any single command type without the others being present.
+        self._gyro_handler = GyroHandler(self)
+        self._gravity_handler = GravityHandler(self)
+        self._joint_handler = JointHandler(self)
+        self._robot_state_handler = RobotStateHandler(self)
+        self._command_handler = CommandHandler(self, block_until_received=False)
+        self._path_handler = PathHandler(self, block_until_received=False)
+        self._goal_pose_handler = GoalPoseHandler(self)
+        self._footstep_handler = FootstepHandler(self)
+        self._kick_handler = MultiKickHandler(self)
+
+        # Free-running, monotonic gait clock in seconds (advanced while active).
+        # The gait phase and the footstep step index are both read off it, so the
+        # two can never drift apart -- exactly as in training.
+        self._gait_time = 0.0
+
+        # Active command type for the current step, decided in allowed_states().
+        self._active_type = STAND
+
+        # Loading model.
+        model = self.get_parameter("model").value
+        self.load_model(model)
+
+    # ------------------------------------------------------------------ #
+    # gait clock (read by the footstep handler)
+    # ------------------------------------------------------------------ #
+    def gait_step(self) -> int:
+        """Index of the next footstep touchdown, from the gait clock.
+
+        Two footsteps land per gait period, so this is ``floor(2 * f * t)``.
+        """
+        return int(math.floor(2.0 * self._gait_frequency * self._gait_time))
+
+    def _gait_phase_obs(self) -> np.ndarray:
+        """[sin, cos] of the gait clock, zeroed while the command asks to stand.
+
+        Mirrors the training-time phase term (``observations.phase``): the clock
+        runs freely, and the observation is zeroed under the stand command so the
+        policy plants its feet instead of marching on the spot.
+        """
+        if self._active_type == STAND:
+            return np.zeros(2, dtype=np.float32)
+        theta = 2.0 * np.pi * self._gait_frequency * self._gait_time
+        return np.array([np.sin(theta), np.cos(theta)], dtype=np.float32)
+
+    # ------------------------------------------------------------------ #
+    # arbitration
+    # ------------------------------------------------------------------ #
+    def _select_active_type(self):
+        """Pick the active command type from the ROS inputs, or None if idle."""
+        if self._kick_handler.is_kick_active():
+            return KICK
+        if self._path_handler.has_path():
+            return PATH
+        if self._goal_pose_handler.has_goal():
+            return GOAL_POSE
+        if self._footstep_handler.has_plan():
+            return FOOTSTEP
+        if self._command_handler.wants_stand():
+            return STAND
+        if self._command_handler.has_velocity():
+            return VELOCITY
+        # Nothing is commanded: stand still. Standing is the policy's default
+        # behavior, so the runner is never "idle" while the robot is controllable.
+        return STAND
+
+    def _command_obs(self) -> np.ndarray:
+        one_hot = np.zeros(NUM_COMMAND_TYPES, dtype=np.float32)
+        one_hot[self._active_type] = 1.0
+
+        velocity = np.zeros(VELOCITY_DIM, dtype=np.float32)
+        path = np.zeros(PATH_DIM, dtype=np.float32)
+        footstep = np.zeros(FOOTSTEP_DIM, dtype=np.float32)
+        goal_pose = np.zeros(GOAL_POSE_DIM, dtype=np.float32)
+        kick = np.zeros(KICK_DIM, dtype=np.float32)
+
+        if self._active_type == VELOCITY:
+            velocity = self._command_handler.get_command()
+        elif self._active_type == PATH:
+            path = self._path_handler.get_command()
+        elif self._active_type == FOOTSTEP:
+            self._footstep_handler.update(self.gait_step())
+            footstep = self._footstep_handler.get_command()
+        elif self._active_type == GOAL_POSE:
+            goal_pose = self._goal_pose_handler.get_command()
+        elif self._active_type == KICK:
+            kick = self._kick_handler.get_command()
+        # STAND contributes only the one-hot.
+
+        return np.hstack([one_hot, velocity, path, footstep, goal_pose, kick]).astype(np.float32)
+
+    # ------------------------------------------------------------------ #
+    # RLNode hooks
+    # ------------------------------------------------------------------ #
+    def obs(self) -> np.ndarray:
+        observation = np.hstack(
+            [
+                self._gyro_handler.get_gyro(),
+                self._gravity_handler.get_gravity(),
+                self._joint_handler.get_angle_data(),
+                self._joint_handler.get_velocity_data(),
+                self._previous_action.get_previous_action(),
+                self._gait_phase_obs(),
+                self._command_obs(),
+            ]
+        ).astype(np.float32)
+        return observation
+
+    def publisher(self, onnx_pred: np.ndarray) -> None:
+        joint_command = self._joint_handler.get_joint_commands(onnx_pred)
+        self._joint_command_pub.publish(joint_command)
+
+    def allowed_states(self) -> bool:
+        # The command handlers never gate the loop -- they return good defaults
+        # (see their has_data) so the policy runs on the real sensors alone and
+        # falls back to standing when nothing is commanded. Only the robot being
+        # controllable actually gates it.
+        if not self._robot_state_handler.is_walkable():
+            return False
+        self._active_type = self._select_active_type()
+        return True
+
+    def _phase_update_hook(self) -> None:
+        # The gait clock keeps advancing under every command type; only the phase
+        # observation is zeroed under the stand command, exactly as in training.
+        self._gait_time += self._control_dt
+
+    def initialize_observation(self) -> None:
+        # Restart the gait clock, as an episode does in training, and start the
+        # previous-action feedback term from zero.
+        self._gait_time = 0.0
+        self._previous_action.set_previous_action(np.zeros_like(self._previous_action.get_previous_action()))
+
+
+def main():
+    rclpy.init()
+
+    node = MjLabMultiCommandNode()
+
+    # MultiThreadedExecutor so the kick action's timed execute callback (its own
+    # reentrant callback group) runs concurrently with the control timer.
+    executor = MultiThreadedExecutor()
+    executor.add_node(node)
+
+    try:
+        executor.spin()
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()

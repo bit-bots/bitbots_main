@@ -82,8 +82,14 @@ class PathHandler(Handler):
     from tf at the control rate.
     """
 
-    def __init__(self, node):
+    def __init__(self, node, block_until_received: bool = True):
         self._node = node
+        # When True (the standalone path policy) this handler gates the control
+        # loop until a path and a recent robot pose are known. When False (the
+        # multi-command policy, which may run on a different command) it never
+        # gates -- ``get_command`` then returns the default all-zero path until a
+        # real one arrives, and ``has_path`` still says whether one is set.
+        self._block_until_received = block_until_received
 
         # The frame the path is held (and the robot pose is looked up) in.
         self._frame = str(node.declare_parameter("path.frame", "odom").value)
@@ -323,7 +329,14 @@ class PathHandler(Handler):
     # accessors
     # ------------------------------------------------------------------ #
     def has_data(self) -> bool:
-        """True once a path and a recent robot pose inside its frame are known."""
+        """True once a path and a recent robot pose inside its frame are known.
+
+        Non-blocking mode short-circuits to True: the multi-command policy must be
+        able to run on another command with no path set, reading the default
+        all-zero path command until one arrives.
+        """
+        if not self._block_until_received:
+            return True
         if self._points is None or self._pose_stamp is None:
             return False
         age = (self._node.get_clock().now() - self._pose_stamp).nanoseconds / 1e9

@@ -1,0 +1,147 @@
+mjlab_multi_command_node:
+  ros__parameters:
+    model: multi_command.onnx
+
+    joints:
+      # mjlab joint order (the order the joints appear in the MJCF, which is also
+      # the order of the actuators): the right arm chain, the left arm chain, then
+      # the right and left leg chains. This order is authoritative for the
+      # observation and the 20-DoF action; joint_states are looked up by name.
+      #
+      # This is the only mjlab policy that actuates the arms (20 DoF instead of the
+      # 12 the walk/path policies use), because it folds in fall recovery.
+      ordered_relevant_joint_names: [
+        "r_shoulder_pitch_joint",
+        "r_shoulder_roll_joint",
+        "r_upper_arm_joint",
+        "r_elbow_joint",
+        "l_shoulder_pitch_joint",
+        "l_shoulder_roll_joint",
+        "l_upper_arm_joint",
+        "l_elbow_joint",
+        "r_hip_pitch_joint",
+        "r_hip_roll_joint",
+        "r_thigh_joint",
+        "r_calf_joint",
+        "r_ankle_pitch_joint",
+        "r_ankle_roll_joint",
+        "l_hip_pitch_joint",
+        "l_hip_roll_joint",
+        "l_thigh_joint",
+        "l_calf_joint",
+        "l_ankle_pitch_joint",
+        "l_ankle_roll_joint",
+      ]
+      # Default joint pose (the action offset), from the mjlab HOME_KEYFRAME
+      # (default_joint_pos of the training env, in the policy's joint convention).
+      walkready_state: [
+        -1.5708,  # r_shoulder_pitch
+        -1.2,     # r_shoulder_roll
+        0.0,      # r_upper_arm
+        -0.7,     # r_elbow
+        1.5708,   # l_shoulder_pitch
+        1.2,      # l_shoulder_roll
+        0.0,      # l_upper_arm
+        0.7,      # l_elbow
+        0.5,      # r_hip_pitch
+        0.0,      # r_hip_roll
+        0.0,      # r_thigh
+        1.0,      # r_calf
+        0.5,      # r_ankle_pitch
+        0.0,      # r_ankle_roll
+        -0.5,     # l_hip_pitch
+        0.0,      # l_hip_roll
+        0.0,      # l_thigh
+        -1.0,     # l_calf
+        -0.5,     # l_ankle_pitch
+        0.0,      # l_ankle_roll
+      ]
+      # Position actuator gains of the training model (legs 50, arms 25).
+      kp: [
+        25.0, 25.0, 25.0, 25.0,   # right arm
+        25.0, 25.0, 25.0, 25.0,   # left arm
+        50.0, 50.0, 50.0, 50.0, 50.0, 50.0,   # right leg
+        50.0, 50.0, 50.0, 50.0, 50.0, 50.0,   # left leg
+      ]
+      kd: [
+        0.6, 0.6, 0.6, 0.6,   # right arm
+        0.6, 0.6, 0.6, 0.6,   # left arm
+        1.1, 1.1, 1.1, 1.1, 1.1, 1.1,   # right leg
+        1.1, 1.1, 1.1, 1.1, 1.1, 1.1,   # left leg
+      ]
+      # JointPositionActionCfg.scale of the training env (uniform 0.1).
+      action_scales: [
+        0.1, 0.1, 0.1, 0.1,
+        0.1, 0.1, 0.1, 0.1,
+        0.1, 0.1, 0.1, 0.1, 0.1, 0.1,
+        0.1, 0.1, 0.1, 0.1, 0.1, 0.1,
+      ]
+      # Per-joint sign between the robot's joint convention and the policy's
+      # (training URDF) convention, applied to joint pos/vel on read and to the
+      # target on write. Defaults to +1 everywhere, matching the mjlab walk/path
+      # configs for the legs. The arms are actuated only by this policy and were
+      # not exercised by walk/path, so verify their signs (and the shoulder
+      # reference offsets) against the physical robot before relying on them.
+      joint_signs: [
+        1.0, 1.0, 1.0, 1.0,
+        1.0, 1.0, 1.0, 1.0,
+        1.0, 1.0, 1.0, 1.0, 1.0, 1.0,
+        1.0, 1.0, 1.0, 1.0, 1.0, 1.0,
+      ]
+
+    # The node builds the mjlab gait phase itself ([sin, cos] of a single clock),
+    # so use_phase stays False. gait_frequency must match WALK_FREQUENCY of the
+    # training env; control_dt is the 50 Hz control period (decimation 4 * 5 ms).
+    phase:
+      control_dt: 0.02
+      gait_frequency: 1.75
+      use_phase: False
+
+    # Velocity command: geometry_msgs/Twist on cmd_vel. vx/vy/wz are linear.x,
+    # linear.y, angular.z. A non-zero value in any other component (linear.z,
+    # angular.x, angular.y) is read as a stand request instead of a velocity.
+
+    # Path command: nav_msgs/Path input, transformed into path.frame on receipt;
+    # an empty path stops path-following. Layout fixed by the trained policy
+    # (PathCommandCfg): 8 points, 15 * 0.01 m apart.
+    path:
+      topic: "path"
+      frame: "odom"
+      base_frame: "base_link"
+      num_observations: 8
+      observation_spacing: 15
+      point_spacing: 0.01
+      near_goal_threshold: 0.3
+      near_goal_yaw_threshold: 0.3
+      max_pose_age: 0.5
+
+    # Goal-pose command: the path-planning goal pose (geometry_msgs/PoseStamped)
+    # on its own topic. Observation [dx_b, dy_b, cos(yaw_err), sin(yaw_err)].
+    goal_pose:
+      topic: "goal_pose"
+      frame: "odom"
+      base_frame: "base_link"
+      near_goal_threshold: 0.3
+      near_goal_yaw_threshold: 0.3
+      max_pose_age: 0.5
+
+    # Footstep command: nav_msgs/Path of footstep targets (alternating feet) on
+    # footstep_plan. 4 footsteps observed, on the WALK_FREQUENCY gait clock.
+    footstep:
+      topic: "footstep_plan"
+      frame: "odom"
+      base_frame: "base_link"
+      num_observations: 4
+      frequency: 1.75
+      max_pose_age: 0.5
+
+    # Kick command: rl_kick action (bitbots_msgs/Kick). The goal's (x, y) is the
+    # kick heading in the body frame at receipt (anchored to odom), strength the
+    # target ball speed, timeout how long the kick command stays active.
+    kick:
+      timeout: 8.0
+      vel_smoothing: 0.5
+      odom_frame: "odom"
+      base_frame: "base_link"
+
+    providers: ["CPUExecutionProvider"]
