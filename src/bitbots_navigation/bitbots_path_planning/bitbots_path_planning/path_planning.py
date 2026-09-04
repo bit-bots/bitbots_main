@@ -41,7 +41,7 @@ class PathPlanning(NodeWithConfig):
         )
 
         # Publisher
-        self.cmd_vel_pub = self.create_publisher(Twist, "cmd_vel", 1)
+        self.cmd_vel_pub = self.create_publisher(Twist, self.config.cmd_vel_topic, 1)
         self.path_pub = self.create_publisher(Path, "path", 1)
         self.carrot_pub = self.create_publisher(PointStamped, "carrot", 1)
         self.graph_pub = self.create_publisher(MarkerArray, "visibility_graph", 1)

@@ -114,6 +114,10 @@ mjlab_multi_command_node:
       near_goal_threshold: 0.3
       near_goal_yaw_threshold: 0.3
       max_pose_age: 0.5
+      # After path-following is cancelled (another command took over), ignore
+      # incoming paths for this long before accepting one as the goal again. Covers
+      # the planner's in-flight republishes during the cancel round-trip.
+      cancel_reaccept_delay: 1.0
 
     # Goal-pose command: the path-planning goal pose (geometry_msgs/PoseStamped)
     # on its own topic. Observation [dx_b, dy_b, cos(yaw_err), sin(yaw_err)].

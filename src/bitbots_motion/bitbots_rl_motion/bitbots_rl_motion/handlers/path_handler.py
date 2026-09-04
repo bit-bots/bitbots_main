@@ -5,6 +5,7 @@ import numpy as np
 from bitbots_tf_buffer import Buffer
 from geometry_msgs.msg import PoseStamped
 from nav_msgs.msg import Path
+from rclpy.duration import Duration
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from rclpy.time import Time
 from std_msgs.msg import Bool, Header
@@ -113,7 +114,19 @@ class PathHandler(Handler):
         # Age above which the robot pose counts as lost and the policy is stopped.
         self._max_pose_age = float(node.declare_parameter("path.max_pose_age", 0.5).value)
 
+        # After a cancel, incoming paths are ignored for this long before one is
+        # accepted as the current goal again (default 1 s). This covers the
+        # planner's in-flight republishes during the cancel round-trip, so a switch
+        # away from path-following is not immediately undone.
+        self._cancel_reaccept_delay = float(node.declare_parameter("path.cancel_reaccept_delay", 1.0).value)
+
         self._tf_buffer = Buffer(node=node)
+
+        # Receipt time (node clock) of the last accepted path, for the multi
+        # command's "last command wins" arbitration. None while no path is set.
+        self._last_command_time: Optional[Time] = None
+        # While set, incoming paths are ignored until this time (post-cancel window).
+        self._reaccept_after: Optional[Time] = None
 
         # Path state, expressed in self._frame. None while no path is set.
         self._points: Optional[np.ndarray] = None  # (M, 2), spaced by point_spacing
@@ -150,6 +163,14 @@ class PathHandler(Handler):
     # path input
     # ------------------------------------------------------------------ #
     def _path_callback(self, msg: Path) -> None:
+        # After a cancel, ignore incoming paths until the re-accept delay elapses,
+        # so the planner's in-flight republishes do not immediately re-activate
+        # path-following right after we switched away from it.
+        if self._reaccept_after is not None:
+            if self._node.get_clock().now() < self._reaccept_after:
+                return
+            self._reaccept_after = None
+
         if not msg.poses:
             if self._points is not None:
                 self._node.get_logger().info("Received an empty path, stopping path following.")
@@ -170,10 +191,22 @@ class PathHandler(Handler):
         self._points = _resample_by_arc_length(points, self._point_spacing)
         self._goal_xy = points[-1]
         self._goal_yaw = goal_yaw
+        self._last_command_time = self._node.get_clock().now()
+
+    def cancel(self) -> None:
+        """Drop the current path and ignore incoming paths for the re-accept delay.
+
+        Called when the multi-command runner switches away from path-following: the
+        planner keeps emitting a few paths during the cancel round-trip, and the
+        delay stops those from immediately re-activating path-following.
+        """
+        self._clear_path()
+        self._reaccept_after = self._node.get_clock().now() + Duration(seconds=self._cancel_reaccept_delay)
 
     def _clear_path(self) -> None:
         self._points = None
         self._goal_xy = None
+        self._last_command_time = None
         self._dist_to_goal = math.inf
         self._at_goal = False
         # Without a path there is no goal to be at, and update() stops running,
@@ -344,6 +377,10 @@ class PathHandler(Handler):
 
     def has_path(self) -> bool:
         return self._points is not None
+
+    def last_command_time(self) -> Optional[Time]:
+        """Node-clock time of the last non-empty path, or None."""
+        return self._last_command_time
 
     def get_command(self) -> np.ndarray:
         """Path points in the base frame plus the goal orientation."""

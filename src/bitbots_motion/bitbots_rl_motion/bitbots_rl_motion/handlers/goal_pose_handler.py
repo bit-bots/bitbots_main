@@ -66,6 +66,8 @@ class GoalPoseHandler(Handler):
         # Goal in the world frame. None while no goal is set.
         self._goal_xy: Optional[np.ndarray] = None
         self._goal_yaw = 0.0
+        # Receipt time (node clock) of the last goal, for "last command wins".
+        self._last_command_time: Optional[Time] = None
 
         # Robot pose in self._frame, refreshed from tf at the control rate.
         self._pose: Optional[np.ndarray] = None  # (3,) [x, y, heading]
@@ -102,6 +104,7 @@ class GoalPoseHandler(Handler):
 
         self._goal_xy = position
         self._goal_yaw = yaw
+        self._last_command_time = self._node.get_clock().now()
 
     def _transform_to_world(self, position, yaw, frame, stamp):
         try:
@@ -129,6 +132,7 @@ class GoalPoseHandler(Handler):
 
     def clear_goal(self) -> None:
         self._goal_xy = None
+        self._last_command_time = None
         self._dist_to_goal = math.inf
         self._at_goal = False
         self._publish_goal_reached()
@@ -196,6 +200,10 @@ class GoalPoseHandler(Handler):
             return False
         age = (self._node.get_clock().now() - self._pose_stamp).nanoseconds / 1e9
         return age <= self._max_pose_age
+
+    def last_command_time(self) -> Optional[Time]:
+        """Node-clock time of the last goal, or None."""
+        return self._last_command_time
 
     def get_command(self) -> np.ndarray:
         return self._command

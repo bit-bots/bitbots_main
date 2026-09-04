@@ -71,6 +71,9 @@ class MultiKickHandler(Handler):
         self._strength = 0.0
         self._kick_dir_body = 0.0  # requested heading in the body frame at receipt
         self._kick_dir_odom: Optional[float] = None  # anchored heading in odom
+        # Receipt time (node clock) of the last kick that armed, for "last command
+        # wins". Only meaningful while the kick is active.
+        self._last_command_time: Optional[Time] = None
 
         # Derived observation state, rebuilt every update().
         self._ball_pos_b = np.zeros(2, dtype=np.float32)
@@ -185,6 +188,7 @@ class MultiKickHandler(Handler):
         self._kick_dir_odom = _wrap_to_pi(anchor_yaw + self._kick_dir_body)
         self._kick_abort_requested = False
 
+        self._last_command_time = self._node.get_clock().now()
         self._kick_active = True
         self._node.get_logger().info(
             f"Kick started: dir={math.degrees(self._kick_dir_body):.1f} deg (body), "
@@ -221,6 +225,10 @@ class MultiKickHandler(Handler):
     def is_kick_active(self) -> bool:
         """True while an ``rl_kick`` goal is armed and running."""
         return self._kick_active
+
+    def last_command_time(self) -> Optional[Time]:
+        """Node-clock time the current kick armed, or None."""
+        return self._last_command_time
 
     # ------------------------------------------------------------------ #
     # per-step command construction

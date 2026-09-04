@@ -27,6 +27,11 @@ class CommandHandler(Handler):
         self._node = node
         self._cmd_vel: Optional[Twist] = None
         self._block_until_received = block_until_received
+        # Receipt time (node clock) of the last twist that carried a meaningful
+        # velocity / stand request, used for the "last command wins" arbitration.
+        # A zero twist updates neither, so streaming zeros never claims a mode.
+        self._last_velocity_time = None
+        self._last_stand_time = None
         self._cmd_vel_sub = self._node.create_subscription(Twist, topic, self._cmd_vel_callback, 10)
 
     def get_command(self):
@@ -64,18 +69,33 @@ class CommandHandler(Handler):
             or self._cmd_vel.angular.y != 0.0
         )
 
-    def has_velocity(self) -> bool:
-        """True when any of the walked components (vx, vy, wz) is non-zero."""
-        if self._cmd_vel is None:
-            return False
-        return (
-            self._cmd_vel.linear.x != 0.0
-            or self._cmd_vel.linear.y != 0.0
-            or self._cmd_vel.angular.z != 0.0
-        )
+    def has_velocity_command(self) -> bool:
+        """True when a velocity command has been received that is not a stand request.
+
+        A zero twist (vx = vy = wz = 0) with no stand component still counts: in the
+        multi-command policy a zero velocity command means "walk in place", which is
+        a distinct behavior from standing. Standing is selected only by the stand
+        components (linear.z, angular.x, angular.y) -- see :meth:`wants_stand`.
+        """
+        return self._cmd_vel is not None and not self.wants_stand()
+
+    def last_velocity_time(self):
+        """Node-clock time of the last non-zero velocity twist, or None."""
+        return self._last_velocity_time
+
+    def last_stand_time(self):
+        """Node-clock time of the last stand-requesting twist, or None."""
+        return self._last_stand_time
 
     def has_data(self):
         return self._cmd_vel is not None or not self._block_until_received
 
     def _cmd_vel_callback(self, msg):
         self._cmd_vel = msg
+        now = self._node.get_clock().now()
+        # Each twist is either a stand request or a (possibly zero) velocity
+        # command; a zero velocity command is "walk in place", not standing.
+        if self.wants_stand():
+            self._last_stand_time = now
+        else:
+            self._last_velocity_time = now

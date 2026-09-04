@@ -3,6 +3,7 @@ import math
 import numpy as np
 import rclpy
 from rclpy.executors import MultiThreadedExecutor
+from std_msgs.msg import Empty
 
 from bitbots_msgs.msg import JointCommand
 from bitbots_rl_motion.handlers.command_handler import CommandHandler
@@ -50,9 +51,10 @@ class MjLabMultiCommandNode(RLNode):
       * footstep : a ``nav_msgs/Path`` of footstep targets on ``footstep_plan``.
       * kick     : the ``rl_kick`` action, same interface as the kick policy.
 
-    Arbitration priority (highest first): kick, path, goal pose, footstep, stand,
-    velocity. When no command is engaged the policy stands still -- standing is its
-    default behavior, so it runs whenever the robot is controllable.
+    Arbitration is "last command wins": among the sources that currently hold a
+    live command, the one whose command arrived most recently is active. When no
+    command is engaged the policy stands still -- standing is its default behavior,
+    so it runs whenever the robot is controllable.
 
     The command handlers never gate the control loop: rather than waiting for each
     input to arrive, they return good defaults (a zero velocity, an all-zero path,
@@ -69,6 +71,11 @@ class MjLabMultiCommandNode(RLNode):
 
         # Same topic as the other walking policies; the HCM arbitrates.
         self._joint_command_pub = self.create_publisher(JointCommand, "walking_motor_goals", 10)
+
+        # Tells the path planner to drop its goal when we switch off path-following
+        # (relative topic, so it matches the planner's subscription under any
+        # namespace -- "pathfinding/cancel" -> /pathfinding/cancel at the root).
+        self._pathfinding_cancel_pub = self.create_publisher(Empty, "pathfinding/cancel", 1)
 
         # Handlers. The command handlers are non-blocking so the policy can run on
         # any single command type without the others being present.
@@ -120,22 +127,35 @@ class MjLabMultiCommandNode(RLNode):
     # arbitration
     # ------------------------------------------------------------------ #
     def _select_active_type(self):
-        """Pick the active command type from the ROS inputs, or None if idle."""
+        """Pick the active command type by which command was received most recently.
+
+        Every command source that currently holds a live command (an active kick,
+        a set path/goal/footstep-plan, a non-zero velocity or stand twist) is a
+        candidate; the one whose command arrived last wins. This replaces a fixed
+        priority order, so switching modes is just a matter of sending a newer
+        command of another type. When nothing is live the policy stands -- standing
+        is its default behavior, so the runner is never idle while controllable.
+        """
+        # (last-received time, command type) for every source that is live now.
+        candidates = []
         if self._kick_handler.is_kick_active():
-            return KICK
+            candidates.append((self._kick_handler.last_command_time(), KICK))
         if self._path_handler.has_path():
-            return PATH
+            candidates.append((self._path_handler.last_command_time(), PATH))
         if self._goal_pose_handler.has_goal():
-            return GOAL_POSE
+            candidates.append((self._goal_pose_handler.last_command_time(), GOAL_POSE))
         if self._footstep_handler.has_plan():
-            return FOOTSTEP
+            candidates.append((self._footstep_handler.last_command_time(), FOOTSTEP))
         if self._command_handler.wants_stand():
+            candidates.append((self._command_handler.last_stand_time(), STAND))
+        if self._command_handler.has_velocity_command():
+            candidates.append((self._command_handler.last_velocity_time(), VELOCITY))
+
+        candidates = [(t, kind) for t, kind in candidates if t is not None]
+        if not candidates:
             return STAND
-        if self._command_handler.has_velocity():
-            return VELOCITY
-        # Nothing is commanded: stand still. Standing is the policy's default
-        # behavior, so the runner is never "idle" while the robot is controllable.
-        return STAND
+        # Newest receipt time wins; the type index breaks the (unlikely) exact tie.
+        return max(candidates, key=lambda c: (c[0].nanoseconds, c[1]))[1]
 
     def _command_obs(self) -> np.ndarray:
         one_hot = np.zeros(NUM_COMMAND_TYPES, dtype=np.float32)
@@ -190,8 +210,19 @@ class MjLabMultiCommandNode(RLNode):
         # controllable actually gates it.
         if not self._robot_state_handler.is_walkable():
             return False
-        self._active_type = self._select_active_type()
+        new_active = self._select_active_type()
+        # Leaving path-following for any other command: tell the planner to drop
+        # its goal and forget the local path, so a stale path is not resumed once
+        # the other command ends.
+        if self._active_type == PATH and new_active != PATH:
+            self._cancel_pathfinding()
+        self._active_type = new_active
         return True
+
+    def _cancel_pathfinding(self) -> None:
+        self._pathfinding_cancel_pub.publish(Empty())
+        self._path_handler.cancel()
+        self.get_logger().info("Another command activated; cancelling path planning.")
 
     def _phase_update_hook(self) -> None:
         # The gait clock keeps advancing under every command type; only the phase

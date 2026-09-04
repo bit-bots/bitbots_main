@@ -1,0 +1,6 @@
+{
+  mode: "client",
+  connect: {
+    endpoints: ["tcp/10.0.6.4:7447"],
+  },
+}

@@ -16,6 +16,11 @@ bitbots_path_planning:
     description: 'The rate at which the path planning is executed'
     validation:
       bounds<>: [0.0, 100.0]
+  cmd_vel_topic:
+    type: string
+    default_value: path_cmd_vel
+    description: 'The topic the path-following controller publishes its velocity command on. Rerouted off cmd_vel by default so it does not collide with a manual/teleop velocity command (e.g. the one the multi-command RL policy reads).'
+    read_only: true
 
   map:
     planning_frame:

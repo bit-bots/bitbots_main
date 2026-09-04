@@ -65,6 +65,9 @@ class FootstepHandler(Handler):
         # no plan is set. ``_plan_base`` is the gait step index footstep 0 lands on.
         self._plan: Optional[np.ndarray] = None
         self._plan_base = 0
+        # Receipt time (node clock) of the last non-empty plan, for "last command
+        # wins". None while no plan is set.
+        self._last_command_time: Optional[Time] = None
 
         # Robot base pose in self._frame, refreshed from tf at the control rate.
         self._pose: Optional[np.ndarray] = None  # (3,) [x, y, heading]
@@ -83,6 +86,7 @@ class FootstepHandler(Handler):
             if self._plan is not None:
                 self._node.get_logger().info("Received an empty footstep plan, clearing it.")
             self._plan = None
+            self._last_command_time = None
             return
 
         rows = []
@@ -102,6 +106,7 @@ class FootstepHandler(Handler):
         self._plan = plan
         # Footstep 0 is the next touchdown: anchor it on the current gait step.
         self._plan_base = self._node.gait_step()
+        self._last_command_time = self._node.get_clock().now()
 
     def _transform_plan(self, plan: np.ndarray, frame: str, stamp) -> Optional[np.ndarray]:
         try:
@@ -128,6 +133,7 @@ class FootstepHandler(Handler):
 
     def clear_plan(self) -> None:
         self._plan = None
+        self._last_command_time = None
 
     # ------------------------------------------------------------------ #
     # per-step update
@@ -197,6 +203,10 @@ class FootstepHandler(Handler):
             return False
         age = (self._node.get_clock().now() - self._pose_stamp).nanoseconds / 1e9
         return age <= self._max_pose_age
+
+    def last_command_time(self) -> Optional[Time]:
+        """Node-clock time of the last non-empty plan, or None."""
+        return self._last_command_time
 
     def get_command(self) -> np.ndarray:
         return self._command
