@@ -28,7 +28,10 @@ VELOCITY_DIM = 3
 PATH_DIM = 18  # 8 path points (x, y) + goal orientation (cos, sin)
 FOOTSTEP_DIM = 32  # 4 footsteps x 8
 GOAL_POSE_DIM = 4
-KICK_DIM = 7
+KICK_DIM = 3  # [cos(dir_err), sin(dir_err), strength]
+# Sensed ball state [ball_x, ball_y, ball_vx, ball_vy] (base frame). Its own
+# observation term after the command, zeroed off the kick command.
+BALL_DIM = 4
 
 
 class MjLabMultiCommandNode(RLNode):
@@ -182,6 +185,12 @@ class MjLabMultiCommandNode(RLNode):
 
         return np.hstack([one_hot, velocity, path, footstep, goal_pose, kick]).astype(np.float32)
 
+    def _ball_obs(self) -> np.ndarray:
+        """Sensed ball state, its own term after the command; zeroed off kick."""
+        if self._active_type == KICK:
+            return self._kick_handler.get_ball_state()
+        return np.zeros(BALL_DIM, dtype=np.float32)
+
     # ------------------------------------------------------------------ #
     # RLNode hooks
     # ------------------------------------------------------------------ #
@@ -195,6 +204,7 @@ class MjLabMultiCommandNode(RLNode):
                 self._previous_action.get_previous_action(),
                 self._gait_phase_obs(),
                 self._command_obs(),
+                self._ball_obs(),
             ]
         ).astype(np.float32)
         return observation

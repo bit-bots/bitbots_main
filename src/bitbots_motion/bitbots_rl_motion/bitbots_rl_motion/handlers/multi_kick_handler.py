@@ -28,18 +28,20 @@ def _heading_from_quat_xyzw(x: float, y: float, z: float, w: float) -> float:
 
 
 class MultiKickHandler(Handler):
-    """Builds the multi-command policy's 7-D kick command from the bitbots world.
+    """Builds the multi-command policy's kick command from the bitbots world.
 
-    The kick command block is a single snapshot (no history):
+    The kick observation is split in two, matching mjlab's :class:`KickCommand`:
 
-        [ball_x_b, ball_y_b, ball_vx_b, ball_vy_b, cos(dir_err), sin(dir_err),
-         strength]
+      * the 3-D *command* block ``[cos(dir_err), sin(dir_err), strength]`` -- the
+        target kick direction (relative to the robot heading) and strength
+        (:meth:`get_command`);
+      * the 4-D *sensed* ball state ``[ball_x_b, ball_y_b, ball_vx_b, ball_vy_b]``
+        in the robot base frame, a separate delayed observation term
+        (:meth:`get_ball_state`).
 
-    where the ball position/velocity are expressed in the robot base frame and
-    ``dir_err`` is the target kick direction relative to the robot's heading. This
-    mirrors mjlab's :class:`KickCommand` -- the policy walks to the ball and kicks
-    it toward the commanded direction on its own, so no velocity warm-start is
-    needed (unlike the standalone :class:`SoccerCommandHandler`).
+    The policy walks to the ball and kicks it toward the commanded direction on
+    its own, so no velocity warm-start is needed (unlike the standalone
+    :class:`SoccerCommandHandler`).
 
     ROS wiring (same interface as the standalone kick node):
       * the kick is triggered by the ``rl_kick`` action (``bitbots_msgs/Kick``).
@@ -280,18 +282,31 @@ class MultiKickHandler(Handler):
             self._dir_err = _wrap_to_pi(self._kick_dir_odom - yaw)
 
     def get_command(self) -> np.ndarray:
-        """7-D kick block; zeros (except a held direction) when no kick is active."""
+        """3-D kick command block [cos(dir_err), sin(dir_err), strength].
+
+        The commanded kick direction (relative to the robot heading) and strength.
+        Zeros when no kick is active. The ball position/velocity are NOT part of
+        the command -- they are a sensed quantity, reported by
+        :meth:`get_ball_state`.
+        """
         if not self._kick_active:
-            return np.zeros(7, dtype=np.float32)
+            return np.zeros(3, dtype=np.float32)
         return np.array(
-            [
-                self._ball_pos_b[0],
-                self._ball_pos_b[1],
-                self._ball_vel_b[0],
-                self._ball_vel_b[1],
-                math.cos(self._dir_err),
-                math.sin(self._dir_err),
-                self._strength,
-            ],
+            [math.cos(self._dir_err), math.sin(self._dir_err), self._strength],
+            dtype=np.float32,
+        )
+
+    def get_ball_state(self) -> np.ndarray:
+        """4-D sensed ball state [ball_x_b, ball_y_b, ball_vx_b, ball_vy_b].
+
+        Ball position and velocity in the robot base frame -- a separate, delayed
+        observation term in training (the ball is seen by a camera, not commanded).
+        Zeros when no kick is active, matching the training-time masking off the
+        kick command.
+        """
+        if not self._kick_active:
+            return np.zeros(4, dtype=np.float32)
+        return np.array(
+            [self._ball_pos_b[0], self._ball_pos_b[1], self._ball_vel_b[0], self._ball_vel_b[1]],
             dtype=np.float32,
         )

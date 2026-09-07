@@ -109,6 +109,11 @@ class Simulation(Node):
         self.ball_joint_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT, BALL_JOINT_NAME)
         self.create_service(Empty, "/reset_ball", self.reset_ball_callback)
         self.create_service(MoveBall, "/move_ball", self.move_ball_callback)
+        # Single global push service (the teleop keyboard's 'p' command). The
+        # target robot is chosen by the request's `robot` field; see
+        # simulator_push_callback. Global topic so it is reachable regardless of
+        # any node namespace.
+        self.create_service(SimulatorPush, "/simulator_push", self.simulator_push_callback)
 
         self.imu_frame_id = self.get_parameter("imu_frame").get_parameter_value().string_value
         self.camera_optical_frame_id = self.get_parameter("camera_optical_frame").get_parameter_value().string_value
@@ -544,6 +549,29 @@ class Simulation(Node):
         self.early_events.append(move_event)
         return response
 
+    def _select_robot(self, name: str) -> "RobotSimulation | None":
+        """Pick the robot a push targets. Matches ``name`` against each robot's
+        namespace; falls back to the first robot when nothing matches (e.g. the
+        teleop's default ``robot`` value, which is not a sim namespace)."""
+        if not self.robots:
+            return None
+        for robot_sim in self.robots:
+            if robot_sim.namespace == name:
+                return robot_sim
+        return self.robots[0]
+
+    def simulator_push_callback(
+        self, request: SimulatorPush.Request, response: SimulatorPush.Response
+    ) -> SimulatorPush.Response:
+        """Apply an external push to the requested robot's base body."""
+        robot_sim = self._select_robot(request.robot)
+        if robot_sim is None:
+            self.get_logger().warn("Received a push but there is no robot to push.")
+            return response
+        force = np.array([request.force.x, request.force.y, request.force.z], dtype=float)
+        robot_sim.apply_push(force, request.relative)
+        return response
+
     def publish_clock_event(self) -> None:
         clock_msg = Clock()
         clock_msg.clock = self.time_message
@@ -574,7 +602,6 @@ class RobotSimulation:
         }
 
         self.simulation.create_subscription(JointCommand, _topic("joint_command"), self.joint_command_callback, 1)
-        self.simulation.create_service(SimulatorPush, _topic("simulator_push"), self.simulator_push_callback)
 
     @property
     def domain(self) -> int:
@@ -654,26 +681,31 @@ class RobotSimulation:
         cam_info.p = [camera.fx, 0.0, camera.cx, 0.0, 0.0, camera.fy, camera.cy, 0.0, 0.0, 0.0, 1.0, 0.0]
         self.node_publishers["camera_info"].publish(cam_info)
 
-    def simulator_push_callback(
-        self, request: SimulatorPush.Request, response: SimulatorPush.Response
-    ) -> SimulatorPush.Response:
-        force_vector = np.array([request.force.x, request.force.y, request.force.z], dtype=float)
-        if request.relative:
+    def apply_push(self, force_vector: np.ndarray, relative: bool, duration: float = 0.5) -> None:
+        """Apply an external force to this robot's base body for ``duration`` seconds.
+
+        ``relative=True`` interprets the force in the robot's base frame (as the
+        teleop sends it: +x forward, +y left), otherwise in the world frame. The
+        force is (re)applied and finally cleared inside the simulation loop so it
+        does not race with ``mj_step``.
+        """
+        force_vector = np.asarray(force_vector, dtype=float)
+        if relative:
             rotation_matrix = np.zeros((3, 3), dtype=float)
             mujoco.mju_quat2Mat(rotation_matrix.reshape(9), self.data.xquat[self.robot.base_body_id])
             force_vector = rotation_matrix @ force_vector
 
         force = np.concatenate([force_vector, np.zeros(3, dtype=float)])
-        self.data.xfrc_applied[self.robot.base_body_id] = force
+        end_time = self.simulation.time + duration
 
         def apply_force() -> None:
-            self.data.xfrc_applied[self.robot.base_body_id] = force
-            if reset_event["end_time"] > self.simulation.time:
+            if self.simulation.time < end_time:
+                self.data.xfrc_applied[self.robot.base_body_id] = force
                 return
+            # Window over: clear only the force we applied, then unschedule.
             if np.all(self.data.xfrc_applied[self.robot.base_body_id] == force):
                 self.data.xfrc_applied[self.robot.base_body_id] = np.zeros(6)
-            self.simulation.early_events.remove(reset_event)
+            self.simulation.early_events.remove(push_event)
 
-        reset_event = {"frequency": 1, "handler": apply_force, "end_time": self.simulation.time + 0.5}
-        self.simulation.early_events.append(reset_event)
-        return response or SimulatorPush.Response()
+        push_event = {"frequency": 1, "handler": apply_force}
+        self.simulation.early_events.append(push_event)

@@ -56,10 +56,10 @@ mjlab_multi_command_node:
         -0.5,     # l_ankle_pitch
         0.0,      # l_ankle_roll
       ]
-      # Position actuator gains of the training model (legs 50, arms 25).
+      # Position actuator gains of the training model (legs 50, arms 6).
       kp: [
-        25.0, 25.0, 25.0, 25.0,   # right arm
-        25.0, 25.0, 25.0, 25.0,   # left arm
+        6.0, 6.0, 6.0, 6.0,   # right arm
+        6.0, 6.0, 6.0, 6.0,   # left arm
         50.0, 50.0, 50.0, 50.0, 50.0, 50.0,   # right leg
         50.0, 50.0, 50.0, 50.0, 50.0, 50.0,   # left leg
       ]
