@@ -1,4 +1,6 @@
+import csv
 import math
+from datetime import datetime
 
 import numpy as np
 import rclpy
@@ -22,6 +24,7 @@ from bitbots_rl_motion.nodes.rl_node import RLNode
 # zeroed unless it is the active type; the stand type carries no block of its own.
 VELOCITY, PATH, FOOTSTEP, GOAL_POSE, KICK, STAND = range(6)
 NUM_COMMAND_TYPES = 6
+COMMAND_TYPE_NAMES = ("velocity", "path", "footstep", "goal_pose", "kick", "stand")
 
 # Per-block widths of the command tail (stand contributes nothing).
 VELOCITY_DIM = 3
@@ -72,6 +75,15 @@ class MjLabMultiCommandNode(RLNode):
         self._control_dt = float(self.get_parameter("phase.control_dt").value)
         self._gait_frequency = float(self.get_parameter("phase.gait_frequency").value)
 
+        # Velocity command clip range, matching the training command sampling
+        # ranges. Incoming commands are clamped to these bounds before entering the
+        # observation so the policy is never asked for a velocity it never saw.
+        vel_x = self.declare_parameter("velocity.lin_vel_x", [-0.5, 0.8]).value
+        vel_y = self.declare_parameter("velocity.lin_vel_y", [-0.4, 0.4]).value
+        vel_yaw = self.declare_parameter("velocity.ang_vel_z", [-math.pi, math.pi]).value
+        self._velocity_low = np.array([vel_x[0], vel_y[0], vel_yaw[0]], dtype=np.float32)
+        self._velocity_high = np.array([vel_x[1], vel_y[1], vel_yaw[1]], dtype=np.float32)
+
         # Same topic as the other walking policies; the HCM arbitrates.
         self._joint_command_pub = self.create_publisher(JointCommand, "walking_motor_goals", 10)
 
@@ -100,9 +112,50 @@ class MjLabMultiCommandNode(RLNode):
         # Active command type for the current step, decided in allowed_states().
         self._active_type = STAND
 
+        # CSV log of the raw policy output, always written to a timestamped file in
+        # the current working directory. Each control step logs the ROS time, the
+        # active command type and the network's raw (pre-scaling) action.
+        self._action_log_path = f"multi_command_actions_{datetime.now():%Y%m%d_%H%M%S}.csv"
+        self._action_log_file = None
+        self._action_log_writer = None
+
         # Loading model.
         model = self.get_parameter("model").value
         self.load_model(model)
+
+        self._open_action_log()
+
+    # ------------------------------------------------------------------ #
+    # raw policy output logging
+    # ------------------------------------------------------------------ #
+    def _open_action_log(self) -> None:
+        try:
+            self._action_log_file = open(self._action_log_path, "w", newline="")
+        except OSError as e:
+            self.get_logger().error(f"Could not open action log '{self._action_log_path}': {e}")
+            self._action_log_file = None
+            return
+        self._action_log_writer = csv.writer(self._action_log_file)
+        num_joints = len(self.get_parameter("joints.ordered_relevant_joint_names").value)
+        self._action_log_writer.writerow(
+            ["stamp_ns", "command_type", *(f"action_{i}" for i in range(num_joints))]
+        )
+        self.get_logger().info(f"Logging raw policy output to {self._action_log_path}")
+
+    def _log_action(self, onnx_pred: np.ndarray) -> None:
+        if self._action_log_writer is None:
+            return
+        stamp_ns = self.get_clock().now().nanoseconds
+        self._action_log_writer.writerow(
+            [stamp_ns, COMMAND_TYPE_NAMES[self._active_type], *(f"{v:.6f}" for v in onnx_pred)]
+        )
+        self._action_log_file.flush()
+
+    def destroy_node(self) -> None:
+        if self._action_log_file is not None:
+            self._action_log_file.close()
+            self._action_log_file = None
+        super().destroy_node()
 
     # ------------------------------------------------------------------ #
     # gait clock (read by the footstep handler)
@@ -171,7 +224,9 @@ class MjLabMultiCommandNode(RLNode):
         kick = np.zeros(KICK_DIM, dtype=np.float32)
 
         if self._active_type == VELOCITY:
-            velocity = self._command_handler.get_command()
+            velocity = np.clip(
+                self._command_handler.get_command(), self._velocity_low, self._velocity_high
+            )
         elif self._active_type == PATH:
             path = self._path_handler.get_command()
         elif self._active_type == FOOTSTEP:
@@ -212,6 +267,7 @@ class MjLabMultiCommandNode(RLNode):
     def publisher(self, onnx_pred: np.ndarray) -> None:
         joint_command = self._joint_handler.get_joint_commands(onnx_pred)
         self._joint_command_pub.publish(joint_command)
+        self._log_action(onnx_pred)
 
     def allowed_states(self) -> bool:
         # The command handlers never gate the loop -- they return good defaults

@@ -37,15 +37,19 @@ class FootstepHandler(Handler):
 
     ``foot_sign`` is +1 for the left foot and -1 for the right, alternating with
     the footstep index; which foot lands footstep ``k`` follows the gait clock
-    parity (footstep 0, the first touchdown after a plan is received, is the left
-    foot). ``target_*`` are absolute (world-referenced) height and tilt -- zero on
-    flat ground -- and ``delta_yaw`` is the footstep heading relative to the robot.
+    parity. ``delta_yaw`` is the footstep heading relative to the robot.
 
     Input: a ``nav_msgs/Path`` on ``footstep.topic`` whose poses are the ordered
-    footstep targets in ``footstep.frame`` (odom by default); consecutive poses
-    alternate feet. The plan is anchored to the gait clock on receipt, so the
-    observation walks through it as the robot steps. Reaching the end of the plan
-    holds the last footstep (reads as standing on it).
+    **stance frames** (the centerline pose the robot walks through, one per
+    touchdown) in ``footstep.frame`` (odom by default). The per-foot rest offset
+    (the foot's resting pose relative to that stance frame -- a forward offset, a
+    lateral half stance width toward the foot's side, and a resting height) is
+    added *here*, chosen from the gait-clock parity, exactly as in training. This
+    is what keeps the ``foot_sign`` the policy sees and the side the target sits on
+    in agreement -- the sender does not, and cannot, know the gait phase, so it
+    must not bake the left/right offset in itself. The plan is anchored to the gait
+    clock on receipt, so the observation walks through it as the robot steps;
+    reaching the end holds the last footstep (reads as standing on it).
     """
 
     def __init__(self, node):
@@ -59,12 +63,23 @@ class FootstepHandler(Handler):
         self._max_pose_age = float(node.declare_parameter("footstep.max_pose_age", 0.5).value)
         assert self._num_observations > 0, "footstep.num_observations must be positive"
 
+        # Foot resting pose relative to the stance frame, from the training home
+        # keyframe: a forward offset, a lateral half stance width (added toward the
+        # active foot's side) and a resting height. The stance frame in the plan is
+        # the centerline; the foot target is this offset added to it.
+        self._rest_forward = float(node.declare_parameter("footstep.rest_forward", 0.0706).value)
+        self._rest_half_width = float(node.declare_parameter("footstep.rest_half_width", 0.0815).value)
+        self._rest_height = float(node.declare_parameter("footstep.rest_height", 0.0091).value)
+
         self._tf_buffer = Buffer(node=node)
 
         # Plan in the world frame: (M, 6) [x, y, z, roll, pitch, yaw]. None while
-        # no plan is set. ``_plan_base`` is the gait step index footstep 0 lands on.
+        # no plan is set. ``_plan_base`` is the gait step index footstep 0 lands on,
+        # and ``_plan_anchor`` is the robot's stance frame at receipt (the implicit
+        # footstep -1 the first plan step is measured against).
         self._plan: Optional[np.ndarray] = None
         self._plan_base = 0
+        self._plan_anchor: Optional[np.ndarray] = None
         # Receipt time (node clock) of the last non-empty plan, for "last command
         # wins". None while no plan is set.
         self._last_command_time: Optional[Time] = None
@@ -106,6 +121,12 @@ class FootstepHandler(Handler):
         self._plan = plan
         # Footstep 0 is the next touchdown: anchor it on the current gait step.
         self._plan_base = self._node.gait_step()
+        # Remember the robot's stance at receipt (footstep -1), so the first plan
+        # step is measured against where the robot actually starts.
+        if self._pose is not None:
+            self._plan_anchor = np.array([self._pose[0], self._pose[1], 0.0, 0.0, 0.0, self._pose[2]])
+        else:
+            self._plan_anchor = np.zeros(6)
         self._last_command_time = self._node.get_clock().now()
 
     def _transform_plan(self, plan: np.ndarray, frame: str, stamp) -> Optional[np.ndarray]:
@@ -161,8 +182,29 @@ class FootstepHandler(Handler):
         """
         return 1.0 if step % 2 == 0 else -1.0
 
+    def _stance(self, local_index: int) -> np.ndarray:
+        """Plan stance frame at ``local_index`` (0-based); ``-1`` is the anchor.
+
+        Indices past the end repeat the last stance (reads as standing on the goal);
+        ``-1`` returns the robot's stance at plan receipt (the implicit footstep the
+        first plan step is measured against).
+        """
+        assert self._plan is not None
+        if local_index < 0:
+            return self._plan_anchor if self._plan_anchor is not None else np.zeros(6)
+        return self._plan[min(local_index, len(self._plan) - 1)]
+
     def update(self, step: int) -> None:
-        """Rebuild the command observation for the next footsteps from ``step``."""
+        """Rebuild the command observation for the next footsteps from ``step``.
+
+        The plan is re-grounded on the robot's current base pose every step (an
+        approximation of the training-time support-foot re-grounding): the footstep
+        the support foot stands on is placed at the robot, and the upcoming
+        footsteps are chained onto it using the plan's shape. This keeps the
+        observed targets ~one step ahead of where the robot actually is, so a robot
+        that lags (or leads) the free-running gait clock never sees targets drift
+        far away and out of the training distribution.
+        """
         if self._plan is None or self._pose is None:
             self._command = np.zeros(self._num_observations * OBS_PER_FOOTSTEP, dtype=np.float32)
             return
@@ -170,19 +212,45 @@ class FootstepHandler(Handler):
         position, heading = self._pose[:2], float(self._pose[2])
         cos_h, sin_h = math.cos(heading), math.sin(heading)
 
+        # The footstep the support foot currently stands on, re-grounded onto the
+        # robot's base: the upcoming footsteps are chained relative to it.
+        base_index = step - self._plan_base
+        support = self._stance(base_index - 1)
+        support_yaw = float(support[5])
+        cos_sp, sin_sp = math.cos(support_yaw), math.sin(support_yaw)
+
         obs = np.zeros((self._num_observations, OBS_PER_FOOTSTEP), dtype=np.float32)
         for i in range(self._num_observations):
             global_step = step + i
-            plan_index = int(np.clip(global_step - self._plan_base, 0, len(self._plan) - 1))
-            target = self._plan[plan_index]
-            dx = target[0] - position[0]
-            dy = target[1] - position[1]
-            delta_yaw = _wrap_to_pi(float(target[5]) - heading)
+            foot_sign = self._foot_sign(global_step)
+            target = self._stance(base_index + i)
+
+            # Stance frame of this footstep relative to the support footstep, then
+            # anchored on the robot's current base pose.
+            dxw = target[0] - support[0]
+            dyw = target[1] - support[1]
+            rel_x = cos_sp * dxw + sin_sp * dyw
+            rel_y = -sin_sp * dxw + cos_sp * dyw
+            stance_x = position[0] + cos_h * rel_x - sin_h * rel_y
+            stance_y = position[1] + sin_h * rel_x + cos_h * rel_y
+            stance_yaw = _wrap_to_pi(heading + _wrap_to_pi(float(target[5]) - support_yaw))
+
+            # Foot target = re-grounded stance frame with the per-foot rest offset;
+            # height and tilt stay ground-referenced (taken from the plan directly).
+            cos_s, sin_s = math.cos(stance_yaw), math.sin(stance_yaw)
+            rest_lateral = foot_sign * self._rest_half_width
+            foot_x = stance_x + cos_s * self._rest_forward - sin_s * rest_lateral
+            foot_y = stance_y + sin_s * self._rest_forward + cos_s * rest_lateral
+            foot_z = float(target[2]) + self._rest_height
+
+            dx = foot_x - position[0]
+            dy = foot_y - position[1]
+            delta_yaw = _wrap_to_pi(stance_yaw - heading)
             obs[i] = [
-                self._foot_sign(global_step),
+                foot_sign,
                 cos_h * dx + sin_h * dy,
                 -sin_h * dx + cos_h * dy,
-                target[2],
+                foot_z,
                 target[3],
                 target[4],
                 math.cos(delta_yaw),

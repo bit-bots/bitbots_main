@@ -1,3 +1,4 @@
+import math
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -91,6 +92,10 @@ class Simulation(Node):
             for idx in self._find_robot_indices()
         ]
 
+        self._home_qpos, self._home_z = self._read_keyframe("home")
+        # The pose /reset_robot places the robot in: the multi-command policy's
+        # default (walkready) standing pose, not the sit pose the sim boots in.
+        self._reset_qpos, self._reset_z = self._read_keyframe("walkready")
         self._apply_home_keyframe()
 
         self.time = 0.0
@@ -114,6 +119,9 @@ class Simulation(Node):
         # simulator_push_callback. Global topic so it is reachable regardless of
         # any node namespace.
         self.create_service(SimulatorPush, "/simulator_push", self.simulator_push_callback)
+        # Reset all robots to the home keyframe at the origin (x=0, y=0, yaw=0,
+        # zero velocity). Global topic so experiment/tooling scripts can reach it.
+        self.create_service(Empty, "/reset_robot", self.reset_robot_callback)
 
         self.imu_frame_id = self.get_parameter("imu_frame").get_parameter_value().string_value
         self.camera_optical_frame_id = self.get_parameter("camera_optical_frame").get_parameter_value().string_value
@@ -126,46 +134,77 @@ class Simulation(Node):
             {"frequency": 32, "handler": lambda: self.publish(lambda robot: robot.publish_camera_event())},
         ]
 
-    def _apply_home_keyframe(self) -> None:
-        """Apply the 'home' keyframe joint values to all robots, leaving freejoints untouched.
+    def _read_keyframe(self, name: str) -> tuple[dict[str, float], float | None]:
+        """Read a named keyframe's joint values (and base height) from pi_plus.xml.
 
-        The keyframe is defined in pi_plus.xml. Since attached sub-model keyframes are not
-        merged into the compiled world model, we load the robot model separately to read them.
+        Attached sub-model keyframes are not merged into the compiled world model,
+        so the robot model is loaded separately to read them. Returns a map from
+        bare joint name to keyframe qpos plus the base z.
         """
+        joint_pos: dict[str, float] = {}
+        base_z: float | None = None
         robot_model_path = str(Path(self.package_path) / "xml" / "pi_plus.xml")
         robot_model = mujoco.MjModel.from_xml_path(robot_model_path)
-        key_id = mujoco.mj_name2id(robot_model, mujoco.mjtObj.mjOBJ_KEY, "home")
+        key_id = mujoco.mj_name2id(robot_model, mujoco.mjtObj.mjOBJ_KEY, name)
         if key_id < 0:
-            return
-
-        # Build a map from bare joint name → keyframe qpos value using the standalone robot model
-        home_qpos: dict[str, float] = {}
-        home_z: float | None = None
+            self.get_logger().warn(f"No '{name}' keyframe in the robot model.")
+            return joint_pos, base_z
         for i in range(robot_model.njnt):
             jnt = robot_model.joint(i)
             if jnt.type == mujoco.mjtJoint.mjJNT_FREE:
                 # qpos layout for freejoint: [x, y, z, qw, qx, qy, qz] — grab z (offset 2)
-                home_z = float(robot_model.key_qpos[key_id, jnt.qposadr[0] + 2])
+                base_z = float(robot_model.key_qpos[key_id, jnt.qposadr[0] + 2])
                 continue
-            home_qpos[jnt.name] = robot_model.key_qpos[key_id, jnt.qposadr[0]]
+            joint_pos[jnt.name] = robot_model.key_qpos[key_id, jnt.qposadr[0]]
+        return joint_pos, base_z
 
+    def _apply_home_keyframe(self) -> None:
+        """Apply the 'home' keyframe joint values to all robots, leaving freejoints untouched."""
         for robot_sim in self.robots:
             # Set z spawn height from keyframe while preserving x/y placement and orientation
-            if home_z is not None:
+            if self._home_z is not None:
                 freejoint_name = f"robot_floating_base_joint_{robot_sim.robot.index}"
                 freejoint_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT, freejoint_name)
                 if freejoint_id >= 0:
-                    self.data.qpos[self.model.joint(freejoint_id).qposadr[0] + 2] = home_z
+                    self.data.qpos[self.model.joint(freejoint_id).qposadr[0] + 2] = self._home_z
 
             for joint in robot_sim.robot.joints:
                 # joint.ros_name is the bare name (e.g. "r_hip_pitch_joint") matching the robot model
-                value = home_qpos.get(joint.ros_name)
+                value = self._home_qpos.get(joint.ros_name)
                 if value is None:
                     continue
                 self.data.qpos[joint.joint_instance.qposadr[0]] = value
                 # For position actuators ctrl is the target position — same as the initial qpos
                 self.data.ctrl[joint.actuator_instance.id] = value
         mujoco.mj_forward(self.model, self.data)
+
+    def _reset_robots(self, x: float = 0.0, y: float = 0.0, yaw: float = 0.0) -> None:
+        """Reset every robot to the walkready pose at ``(x, y)`` with heading ``yaw``.
+
+        The full base pose is set (position, orientation, zeroed velocity) along
+        with the multi-command policy's default (walkready) joint positions and
+        their actuator targets, so the robot starts each experiment standing in an
+        identical, at-rest state rather than in the sit pose.
+        """
+        half_yaw = 0.5 * yaw
+        base_quat = [math.cos(half_yaw), 0.0, 0.0, math.sin(half_yaw)]  # wxyz, yaw about z
+        for robot_sim in self.robots:
+            freejoint_name = f"robot_floating_base_joint_{robot_sim.robot.index}"
+            freejoint_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT, freejoint_name)
+            if freejoint_id >= 0:
+                qadr = int(self.model.jnt_qposadr[freejoint_id])
+                dadr = int(self.model.jnt_dofadr[freejoint_id])
+                self.data.qpos[qadr : qadr + 3] = [x, y, self._reset_z if self._reset_z is not None else 0.0]
+                self.data.qpos[qadr + 3 : qadr + 7] = base_quat
+                self.data.qvel[dadr : dadr + 6] = 0.0
+
+            for joint in robot_sim.robot.joints:
+                value = self._reset_qpos.get(joint.ros_name)
+                if value is None:
+                    continue
+                self.data.qpos[joint.joint_instance.qposadr[0]] = value
+                self.data.qvel[int(self.model.jnt_dofadr[joint.joint_instance.id])] = 0.0
+                self.data.ctrl[joint.actuator_instance.id] = value
 
     def _generate_default_world(self) -> str:
         template_path = Path(self.package_path) / "xml" / "kid_field.xml"
@@ -507,6 +546,18 @@ class Simulation(Node):
 
     def real_time_factor_callback(self, msg: Float32) -> None:
         self.real_time_factor = msg.data / 0.94  # add a small buffer to try to achieve the requested RTF
+
+    def reset_robot_callback(self, request: Empty.Request, response: Empty.Response) -> Empty.Response:
+        """Reset every robot to the home keyframe at the origin (x=0, y=0, yaw=0)."""
+
+        def reset() -> None:
+            self._reset_robots(0.0, 0.0, 0.0)
+            self.early_events.remove(reset_event)
+
+        # Run the state write inside the simulation loop so it does not race with mj_step.
+        reset_event = {"frequency": 1, "handler": reset}
+        self.early_events.append(reset_event)
+        return response
 
     def reset_ball_callback(self, request: Empty.Request, response: Empty.Response) -> Empty.Response:
         """Reset the ball to its initial pose and zero its velocity."""

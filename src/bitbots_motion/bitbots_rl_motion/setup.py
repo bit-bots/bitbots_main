@@ -32,6 +32,7 @@ setup(
             f"mjlab_getup_node = {package_name}.nodes.mjlab_getup_node:main",
             f"mjlab_path_node = {package_name}.nodes.mjlab_path_node:main",
             f"mjlab_multi_command_node = {package_name}.nodes.mjlab_multi_command_node:main",
+            f"multi_command_experiment = {package_name}.nodes.multi_command_experiment:main",
             f"kick_ball_node = {package_name}.nodes.kick_ball_node:main",
             f"phase_from_transform = {package_name}.nodes.phase_from_transform:main",
         ],

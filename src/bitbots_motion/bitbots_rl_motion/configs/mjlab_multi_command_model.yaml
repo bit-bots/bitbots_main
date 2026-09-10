@@ -100,6 +100,12 @@ mjlab_multi_command_node:
     # Velocity command: geometry_msgs/Twist on cmd_vel. vx/vy/wz are linear.x,
     # linear.y, angular.z. A non-zero value in any other component (linear.z,
     # angular.x, angular.y) is read as a stand request instead of a velocity.
+    # The [min, max] bounds are the training command sampling ranges; incoming
+    # commands are clamped to them so the policy stays in distribution.
+    velocity:
+      lin_vel_x: [-0.5, 0.8]
+      lin_vel_y: [-0.4, 0.4]
+      ang_vel_z: [-3.141592653589793, 3.141592653589793]
 
     # Path command: nav_msgs/Path input, transformed into path.frame on receipt;
     # an empty path stops path-following. Layout fixed by the trained policy
@@ -119,10 +125,13 @@ mjlab_multi_command_node:
       # the planner's in-flight republishes during the cancel round-trip.
       cancel_reaccept_delay: 1.0
 
-    # Goal-pose command: the path-planning goal pose (geometry_msgs/PoseStamped)
-    # on its own topic. Observation [dx_b, dy_b, cos(yaw_err), sin(yaw_err)].
+    # Goal-pose command: a goal pose (geometry_msgs/PoseStamped) the policy walks
+    # to directly, WITHOUT a planned path. On its own topic, distinct from the path
+    # planner's "goal_pose" input, so the two are independent -- sending to the
+    # planner's goal_pose yields a path (the path command), sending here goes
+    # straight to the policy. Observation [dx_b, dy_b, cos(yaw_err), sin(yaw_err)].
     goal_pose:
-      topic: "goal_pose"
+      topic: "goal_pose_command"
       frame: "odom"
       base_frame: "base_link"
       near_goal_threshold: 0.3

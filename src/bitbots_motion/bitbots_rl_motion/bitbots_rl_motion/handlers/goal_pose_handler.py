@@ -54,7 +54,9 @@ class GoalPoseHandler(Handler):
         # Training reads the base pose from the root link, so the base link (not
         # the base footprint) is used here.
         self._base_frame = str(node.declare_parameter("goal_pose.base_frame", "base_link").value)
-        topic = str(node.declare_parameter("goal_pose.topic", "goal_pose").value)
+        # Distinct from the path planner's "goal_pose" input: this goal goes
+        # straight to the policy, not through the planner (which would yield a path).
+        topic = str(node.declare_parameter("goal_pose.topic", "goal_pose_command").value)
 
         # Distance / orientation gate reported through ``is_at_goal``.
         self._near_goal_threshold = float(node.declare_parameter("goal_pose.near_goal_threshold", 0.3).value)
