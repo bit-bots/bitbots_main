@@ -136,18 +136,34 @@ class MjLabMultiCommandNode(RLNode):
             self._action_log_file = None
             return
         self._action_log_writer = csv.writer(self._action_log_file)
-        num_joints = len(self.get_parameter("joints.ordered_relevant_joint_names").value)
+        self._num_action_joints = len(self.get_parameter("joints.ordered_relevant_joint_names").value)
         self._action_log_writer.writerow(
-            ["stamp_ns", "command_type", *(f"action_{i}" for i in range(num_joints))]
+            ["stamp_ns", "command_type", "robot_state", *(f"action_{i}" for i in range(self._num_action_joints))]
         )
         self.get_logger().info(f"Logging raw policy output to {self._action_log_path}")
 
-    def _log_action(self, onnx_pred: np.ndarray) -> None:
+    def _log_action(self, onnx_pred: np.ndarray | None = None) -> None:
+        """Log one row of raw policy output.
+
+        ``onnx_pred`` is None when the policy did not run (e.g. the robot is not
+        walkable, such as while fallen); the action columns are then left empty so
+        the row still records the command type and robot state at that time.
+        """
         if self._action_log_writer is None:
             return
         stamp_ns = self.get_clock().now().nanoseconds
+        robot_state = self._robot_state_handler.get_state()
+        if onnx_pred is None:
+            actions = ["" for _ in range(self._num_action_joints)]
+        else:
+            actions = [f"{v:.6f}" for v in onnx_pred]
         self._action_log_writer.writerow(
-            [stamp_ns, COMMAND_TYPE_NAMES[self._active_type], *(f"{v:.6f}" for v in onnx_pred)]
+            [
+                stamp_ns,
+                COMMAND_TYPE_NAMES[self._active_type],
+                "" if robot_state is None else robot_state,
+                *actions,
+            ]
         )
         self._action_log_file.flush()
 
@@ -275,6 +291,9 @@ class MjLabMultiCommandNode(RLNode):
         # falls back to standing when nothing is commanded. Only the robot being
         # controllable actually gates it.
         if not self._robot_state_handler.is_walkable():
+            # The policy does not run in this state (e.g. fallen), so no action is
+            # produced -- still log the robot state so those periods are visible.
+            self._log_action(None)
             return False
         new_active = self._select_active_type()
         # Leaving path-following for any other command: tell the planner to drop

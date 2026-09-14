@@ -29,6 +29,10 @@ class RobotStateHandler(Handler):
     def has_data(self):
         return self._robot_state is not None
 
+    def get_state(self) -> Optional[int]:
+        """The last received ``RobotControlState.state``, or None if none yet."""
+        return self._robot_state
+
     def is_walkable(self):
         return self._robot_state in WALKABLE_STATES
 
