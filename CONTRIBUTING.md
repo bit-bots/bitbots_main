@@ -9,11 +9,19 @@ setup, coding style, and testing, see the
 - Branch off `main` and open a pull request back into `main`. Do not push to
   `main` directly.
 - Name branches `<type>/<short-description>` in lowercase kebab-case, using a
-  [commit type](#types), for example `fix/head-mover-camera-offset` or
-  `feat/penalty-kick-behavior`.
+  [commit type](#types) or a [branch prefix](#branch-prefixes), for example
+  `fix/head-mover-camera-offset` or `feat/penalty-kick-behavior`.
 - Keep one topic per branch. Unrelated fixes, cleanups, and formatter churn go
   into their own branch.
 - Merged branches are deleted automatically.
+
+### Branch prefixes
+
+Besides the [commit types](#types), branch names may start with these prefixes.
+
+| Prefix | Use for                                                                       |
+| ------ | ----------------------------------------------------------------------------- |
+| `temp` | Temporary branches, such as experiments or debugging, `temp/test-walk-params` |
 
 ## Titles and commit messages
 
@@ -45,6 +53,8 @@ The same format applies to commit subjects, PR titles, and issue titles.
 A [bot](.github/workflows/conventions.yml) comments on issues and PRs whose
 title or branch name does not follow these conventions, using the types and
 scopes from the tables below. The comment disappears once the problem is fixed.
+Run `pixi run install_hooks` once per clone to install git hooks that check
+commit subjects and branch names locally and explain how to fix them.
 
 ### Types
 
@@ -116,8 +126,7 @@ Use one of these scopes, or a package name when it is more precise, for example
 
 ## Labels
 
-The area of an issue or PR is its title [scope](#scopes), so there are no area
-labels. Labels are only used for:
+Set labels for:
 
 - **Kind** (issues): `bug`, `enhancement`, or `question`. The issue templates
   set these automatically, so you never add them by hand.

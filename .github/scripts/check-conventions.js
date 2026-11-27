@@ -1,7 +1,9 @@
 // Checks issue and PR titles and PR branch names against the conventions in
 // CONTRIBUTING.md and keeps one comment up to date that lists the problems.
-// The allowed types and scopes are read from the tables in CONTRIBUTING.md, so
-// that document stays the single source of truth.
+// The allowed types, scopes, and branch prefixes are read from the tables in
+// CONTRIBUTING.md, so that document stays the single source of truth. The
+// patterns mirror the ones in check_conventions.py, which runs as a local git
+// hook. Keep both in sync.
 
 const fs = require("node:fs");
 const path = require("node:path");
@@ -36,9 +38,11 @@ function loadConventions(repoRoot) {
     .split("\n")
     .filter((file) => path.basename(file) === "package.xml")
     .map((file) => path.basename(path.dirname(file)));
+  const types = tableKeys(doc, "Types");
   return {
-    types: tableKeys(doc, "Types"),
+    types,
     scopes: [...tableKeys(doc, "Scopes"), ...packages],
+    branchPrefixes: [...types, ...tableKeys(doc, "Branch prefixes")],
   };
 }
 
@@ -63,15 +67,17 @@ function checkTitle(title, { types, scopes }) {
   return problems;
 }
 
-function checkBranch(branch, { types }) {
+function checkBranch(branch, { branchPrefixes }) {
   const match = BRANCH_PATTERN.exec(branch);
   if (!match) {
     return [
       `The branch name \`${branch}\` does not match \`<type>/<short-description>\` in lowercase kebab-case.`,
     ];
   }
-  if (!types.includes(match.groups.type)) {
-    return [`The branch prefix \`${match.groups.type}/\` is not a known type. Use one of ${list(types)}.`];
+  if (!branchPrefixes.includes(match.groups.type)) {
+    return [
+      `The branch prefix \`${match.groups.type}/\` is not a known prefix. Use one of ${list(branchPrefixes)}.`,
+    ];
   }
   return [];
 }
@@ -99,6 +105,8 @@ async function run({ github, context, core }) {
     `This ${kind} does not follow our [contribution conventions](${guide}#titles-and-commit-messages):`,
     "",
     ...problems.map((problem) => `- ${problem}`),
+    "",
+    "Run `pixi run install_hooks` once to configure git to check commit messages and branch names before you push.",
     "",
     "This comment updates automatically and is removed once everything is fixed.",
   ].join("\n");

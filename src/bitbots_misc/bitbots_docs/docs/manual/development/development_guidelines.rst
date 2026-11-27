@@ -29,9 +29,14 @@ Continuous Integration (CI) also checks if the code is formatted correctly.
 Setting up pre-commit
 ~~~~~~~~~~~~~~~~~~~~~~
 
+Run this once per clone:
+
 .. code-block:: bash
 
-  pre-commit install
+  pixi run install_hooks
+
+It installs git hooks that run the checks through Pixi, so they use the same tools as CI.
+Besides formatting, the hooks check commit subjects and branch names against ``CONTRIBUTING.md`` and print how to fix them.
 
 Running pre-commit manually
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~

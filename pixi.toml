@@ -14,6 +14,8 @@ version = "0.1.0"
 zenoh = "ros2 run rmw_zenoh_cpp rmw_zenohd"
 deploy = {cmd = "scripts/deploy_robots.py", description = "Deploys the current environment."}
 
+install_hooks = {cmd = "scripts/install_git_hooks.sh", description = "Installs git hooks that run the pre-commit checks, including the commit and branch conventions."}
+
 # Default stage `pre-commit` enables ruff auto-formatting, stage `manual` disables ruff auto-formatting, only shows diff
 format = {cmd = "sh -c 'pre-commit run --all-files --hook-stage \"${PRE_COMMIT_STAGE:-pre-commit}\"'", description = "Runs code formatting and linting."}
 
