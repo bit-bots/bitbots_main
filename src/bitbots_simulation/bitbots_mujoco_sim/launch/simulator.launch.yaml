@@ -1,0 +1,13 @@
+# MuJoCo simulation. Publishes /clock, so all other nodes should run with simulation time.
+args:
+  web: {default: "false", description: Use the web based mjviser viewer instead of the native MuJoCo viewer}
+  use_namespace: {default: "false", description: Publish the robot topics in a namespace per robot}
+actions:
+  - node:
+      name: sim_interface
+      python: bitbots_mujoco_sim.main
+      params:
+        - {use_namespace: $(arg use_namespace), web: $(arg web)}
+      # The web viewer runs headless, so MuJoCo renders the cameras via EGL
+      env: {MUJOCO_GL: $(if $(arg web) egl glfw)}
+      required: true

@@ -102,6 +102,17 @@ pub fn find_package(name: &str) -> Result<PathBuf> {
         .ok_or_else(|| anyhow!("Package '{name}' not found in {}", workspace_root().join("src").display()))
 }
 
+/// Directories of all Python packages of the workspace (containing `<name>/__init__.py`)
+pub fn python_roots() -> Vec<String> {
+    let mut roots: Vec<String> = package_index()
+        .iter()
+        .filter(|(name, dir)| dir.join(name).join("__init__.py").exists())
+        .map(|(_, dir)| dir.display().to_string())
+        .collect();
+    roots.sort();
+    roots
+}
+
 /// Resolves an executable: cargo binaries of the workspace (newest of release/debug), then `PATH`
 pub fn find_executable(name: &str) -> Result<PathBuf> {
     if name.contains('/') {
@@ -328,11 +339,8 @@ fn node_spec(map: &serde_yaml_ng::Mapping, scope: &Scope) -> Result<NodeSpec> {
     let name = get_str(map, "name", scope)?.ok_or_else(|| anyhow!("Node without name in {}", scope.file.display()))?;
     let mut python_path = None;
     let (program, mut args) = if let Some(module) = get_str(map, "python", scope)? {
-        // Make the package of the module importable without installing it
-        let top = module.split('.').next().unwrap_or_default();
-        if let Ok(dir) = find_package(top) {
-            python_path = Some(dir.display().to_string());
-        }
+        // Make the Python packages of the workspace importable without installing them
+        python_path = Some(python_roots().join(":"));
         (
             find_executable("python").or_else(|_| find_executable("python3"))?,
             vec!["-u".to_string(), "-m".to_string(), module],

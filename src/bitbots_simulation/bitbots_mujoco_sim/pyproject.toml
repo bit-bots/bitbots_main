@@ -1,0 +1,13 @@
+[project]
+name = "bitbots_mujoco_sim"
+version = "1.0.0"
+description = "MuJoCo simulation of the robots and the field"
+requires-python = ">=3.12"
+dependencies = ["bitbots_core", "mujoco", "numpy", "transforms3d"]
+
+[project.scripts]
+bitbots_mujoco_sim = "bitbots_mujoco_sim.main:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"

@@ -4,70 +4,65 @@ from pathlib import Path
 
 import mujoco
 import numpy as np
-from ament_index_python.packages import get_package_share_directory
+from dataclasses import dataclass
+
+from bitbots_core import Node, Time, param
+from bitbots_core.msgs.bitbots_msgs import JointCommand, MoveBall, SimulatorPush
+from bitbots_core.msgs.foxglove import CameraCalibration, RawImage
+from bitbots_core.msgs.rosgraph_msgs import Clock
+from bitbots_core.msgs.sensor_msgs import Imu, JointState
+from bitbots_core.msgs.std_msgs import Float32
+from bitbots_core.msgs.std_srvs import Empty
+from bitbots_core.paths import find_package
 from mujoco import viewer
-from rclpy.node import Node
-from rclpy.time import Time
-from rosgraph_msgs.msg import Clock
-from sensor_msgs.msg import CameraInfo, Image, Imu, JointState
-from std_msgs.msg import Float32
-from std_srvs.srv import Empty
 from transforms3d.euler import euler2quat, quat2euler
 from transforms3d.quaternions import qmult
 
-from bitbots_msgs.msg import JointCommand
-from bitbots_msgs.srv import MoveBall, SimulatorPush
 from bitbots_mujoco_sim.robot import Robot
 
 BALL_JOINT_NAME = "ball-root"
+
+
+@dataclass
+class SimParams:
+    world_file: str = param("", "MuJoCo world file (empty: generated kid size field with one robot)", read_only=True)
+    use_namespace: bool = param(True, "Publish the robot topics in a namespace per robot", read_only=True)
+    web: bool = param(False, "Use the web based mjviser viewer instead of the native MuJoCo viewer", read_only=True)
+    # These default value are oriented on some real world data in standstill.
+    # They are a bit worse than what was observed there.
+    # No systematic bias could be observed, so they are kept at zero as of now.
+    imu_accelerometer_gaussian_stddev: float = param(0.05, "Accelerometer noise", min=0.0)
+    imu_gyro_gaussian_stddev: float = param(0.005, "Gyro noise", min=0.0)
+    imu_accelerometer_bias_stddev: float = param(0.0, "Accelerometer bias", min=0.0)
+    imu_gyro_bias_stddev: float = param(0.0, "Gyro bias", min=0.0)
+    # The orientation noise IRL seems to be extremely close to 0 in standstill.
+    # Further measurements may reveal some larger deviations, but for now we just use 0.
+    orientation_gaussian_stddev: float = param(0.0, "Orientation noise", min=0.0)
+    orientation_bias_stddev: float = param(0.0, "Orientation bias", min=0.0)
+    imu_frame: str = param("imu_frame", "Frame of the IMU messages", read_only=True)
+    camera_optical_frame: str = param("zed_left_camera_optical_frame", "Frame of the camera images", read_only=True)
 
 
 class Simulation(Node):
     """Manages the MuJoCo simulation state and its components."""
 
     def __init__(self):
-        super().__init__("sim_interface")
-        self.declare_parameter("world_file", "")
-        self.declare_parameter("use_namespace", True)
-        self.declare_parameter("web", False)
+        # The original ran its callbacks on a single threaded executor next to the simulation loop
+        super().__init__("sim_interface", mode="single")
+        self.config = self.params(SimParams).value
 
-        # These default value are oriented on some real world data in standstill.
-        # They are a bit worse than what was observed there.
-        # No systematic bias could be observed, so they are kept at zero as of now.
-        self.declare_parameter("imu_accelerometer_gaussian_stddev", 0.05)
-        self.declare_parameter("imu_gyro_gaussian_stddev", 0.005)
-
-        self.declare_parameter("imu_accelerometer_bias_stddev", 0.0)
-        self.declare_parameter("imu_gyro_bias_stddev", 0.0)
-
-        # The orientation noise IRL seems to be extremely close to 0 in standstill.
-        # Further measurements may reveal some larger deviations, but for now we just use 0.
-        self.declare_parameter("orientation_gaussian_stddev", 0.0)
-        self.declare_parameter("orientation_bias_stddev", 0.0)
-
-        self.declare_parameter("imu_frame", "imu_frame")
-        self.declare_parameter("camera_optical_frame", "zed_left_camera_optical_frame")
-
-        self.package_path = get_package_share_directory("bitbots_mujoco_sim")
-        world_file = self.get_parameter("world_file").get_parameter_value().string_value
+        self.package_path = str(find_package("bitbots_mujoco_sim"))
+        world_file = self.config.world_file
         if not world_file:
             world_file = self._generate_default_world()
 
-        self.use_namespace: bool = self.get_parameter("use_namespace").get_parameter_value().bool_value
-        self.imu_accelerometer_gaussian_stddev = (
-            self.get_parameter("imu_accelerometer_gaussian_stddev").get_parameter_value().double_value
-        )
-        self.imu_accelerometer_bias_stddev = (
-            self.get_parameter("imu_accelerometer_bias_stddev").get_parameter_value().double_value
-        )
-        self.imu_gyro_gaussian_stddev = (
-            self.get_parameter("imu_gyro_gaussian_stddev").get_parameter_value().double_value
-        )
-        self.imu_gyro_bias_stddev = self.get_parameter("imu_gyro_bias_stddev").get_parameter_value().double_value
-        self.orientation_gaussian_stddev = (
-            self.get_parameter("orientation_gaussian_stddev").get_parameter_value().double_value
-        )
-        self.orientation_bias_stddev = self.get_parameter("orientation_bias_stddev").get_parameter_value().double_value
+        self.use_namespace: bool = self.config.use_namespace
+        self.imu_accelerometer_gaussian_stddev = self.config.imu_accelerometer_gaussian_stddev
+        self.imu_accelerometer_bias_stddev = self.config.imu_accelerometer_bias_stddev
+        self.imu_gyro_gaussian_stddev = self.config.imu_gyro_gaussian_stddev
+        self.imu_gyro_bias_stddev = self.config.imu_gyro_bias_stddev
+        self.orientation_gaussian_stddev = self.config.orientation_gaussian_stddev
+        self.orientation_bias_stddev = self.config.orientation_bias_stddev
         self._rng = np.random.default_rng()
 
         self.model: mujoco.MjModel = mujoco.MjModel.from_xml_path(world_file)
@@ -96,24 +91,24 @@ class Simulation(Node):
         self._apply_home_keyframe()
 
         self.time = 0.0
-        self.time_message = Time(seconds=0, nanoseconds=0).to_msg()
+        self.time_message = Time(0).to_msg()
         self.timestep = self.model.opt.timestep
         self.step_number = 0
         self.paused = False
         self.real_time_factor = 1.0 / 0.94  # add a small buffer to try to achieve the requested RTF
         self.measured_rtf = 1.0
-        self.clock_publisher = self.create_publisher(Clock, "clock", 1)
-        self.create_subscription(Float32, "real_time_factor", self.real_time_factor_callback, 1)
+        self.clock_publisher = self.publisher("/clock", Clock, 1)
+        self.subscribe("real_time_factor", Float32, self.real_time_factor_callback, 1)
 
         # The ball is a free-floating body shared by all robots, so its reset lives on the
         # simulation node rather than per-robot. Use a global topic so the teleop keyboard
         # script reaches it regardless of any node namespace.
         self.ball_joint_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT, BALL_JOINT_NAME)
-        self.create_service(Empty, "/reset_ball", self.reset_ball_callback)
-        self.create_service(MoveBall, "/move_ball", self.move_ball_callback)
+        self.service("/reset_ball", Empty, lambda req: self.reset_ball_callback(req, Empty.Response()))
+        self.service("/move_ball", MoveBall, lambda req: self.move_ball_callback(req, MoveBall.Response()))
 
-        self.imu_frame_id = self.get_parameter("imu_frame").get_parameter_value().string_value
-        self.camera_optical_frame_id = self.get_parameter("camera_optical_frame").get_parameter_value().string_value
+        self.imu_frame_id = self.config.imu_frame
+        self.camera_optical_frame_id = self.config.camera_optical_frame
         self.camera_active = True
         self.early_events = []
         self.events = [
@@ -191,7 +186,7 @@ class Simulation(Node):
             self.paused = not self.paused
 
     def run(self) -> None:
-        if self.get_parameter("web").get_parameter_value().bool_value:
+        if self.config.web:
             self._run_web_viewer()
         else:
             self._run_native_viewer()
@@ -549,7 +544,7 @@ class Simulation(Node):
     def step(self) -> None:
         self.step_number += 1
         self.time += self.timestep
-        self.time_message = Time(seconds=int(self.time), nanoseconds=int(self.time % 1 * 1e9)).to_msg()
+        self.time_message = Time.from_seconds(self.time).to_msg()
         for event_config in self.early_events:
             if self.step_number % event_config["frequency"] == 0:
                 event_config["handler"]()
@@ -564,7 +559,7 @@ class Simulation(Node):
     def reset_ball_callback(self, request: Empty.Request, response: Empty.Response) -> Empty.Response:
         """Reset the ball to its initial pose and zero its velocity."""
         if self.ball_joint_id < 0:
-            self.get_logger().warn(f"No '{BALL_JOINT_NAME}' joint in the world; cannot reset ball.")
+            self.log.warning(f"No '{BALL_JOINT_NAME}' joint in the world; cannot reset ball.")
             return response
 
         qpos_adr = int(self.model.jnt_qposadr[self.ball_joint_id])
@@ -584,7 +579,7 @@ class Simulation(Node):
     def move_ball_callback(self, request: MoveBall.Request, response: MoveBall.Response) -> MoveBall.Response:
         """Move the ball by a relative offset (world frame) and zero its velocity."""
         if self.ball_joint_id < 0:
-            self.get_logger().warn(f"No '{BALL_JOINT_NAME}' joint in the world; cannot move ball.")
+            self.log.warning(f"No '{BALL_JOINT_NAME}' joint in the world; cannot move ball.")
             return response
 
         qpos_adr = int(self.model.jnt_qposadr[self.ball_joint_id])
@@ -625,14 +620,18 @@ class RobotSimulation:
             return f"{self.namespace}/{name}" if simulation.use_namespace else name
 
         self.node_publishers = {
-            "joint_states": self.simulation.create_publisher(JointState, _topic("joint_states"), 1),
-            "imu": self.simulation.create_publisher(Imu, _topic("imu/data"), 1),
-            "camera_proc": self.simulation.create_publisher(Image, _topic("zed/zed_node/rgb/image_rect_color"), 1),
-            "camera_info": self.simulation.create_publisher(CameraInfo, _topic("zed/zed_node/rgb/camera_info"), 1),
+            "joint_states": self.simulation.publisher(_topic("joint_states"), JointState, 1),
+            "imu": self.simulation.publisher(_topic("imu/data"), Imu, 1),
+            "camera_proc": self.simulation.publisher(_topic("zed/zed_node/rgb/image_rect_color"), RawImage, 1),
+            "camera_info": self.simulation.publisher(_topic("zed/zed_node/rgb/camera_info"), CameraCalibration, 1),
         }
 
-        self.simulation.create_subscription(JointCommand, _topic("joint_command"), self.joint_command_callback, 1)
-        self.simulation.create_service(SimulatorPush, _topic("simulator_push"), self.simulator_push_callback)
+        self.simulation.subscribe(_topic("joint_command"), JointCommand, self.joint_command_callback, 1)
+        self.simulation.service(
+            _topic("simulator_push"),
+            SimulatorPush,
+            lambda req: self.simulator_push_callback(req, SimulatorPush.Response()),
+        )
 
     @property
     def domain(self) -> int:
@@ -689,9 +688,9 @@ class RobotSimulation:
         if not self.simulation.camera_active:
             return
 
-        img = Image()
-        img.header.stamp = self.simulation.time_message
-        img.header.frame_id = self.simulation.camera_optical_frame_id
+        img = RawImage()
+        img.timestamp = Time.from_msg(self.simulation.time_message).to_timestamp()
+        img.frame_id = self.simulation.camera_optical_frame_id
         img.encoding = "bgra8"
         img.height = self.robot.camera.height
         img.width = self.robot.camera.width
@@ -699,17 +698,18 @@ class RobotSimulation:
         img.data = self.robot.camera.render()
         self.node_publishers["camera_proc"].publish(img)
 
-        cam_info = CameraInfo()
-        cam_info.header = img.header
+        cam_info = CameraCalibration()
+        cam_info.timestamp = img.timestamp
+        cam_info.frame_id = img.frame_id
         cam_info.height = self.robot.camera.height
         cam_info.width = self.robot.camera.width
 
         camera = self.robot.camera
         cam_info.distortion_model = "plumb_bob"
-        cam_info.d = [0.0, 0.0, 0.0, 0.0, 0.0]
-        cam_info.k = [camera.fx, 0.0, camera.cx, 0.0, camera.fy, camera.cy, 0.0, 0.0, 1.0]
-        cam_info.r = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
-        cam_info.p = [camera.fx, 0.0, camera.cx, 0.0, 0.0, camera.fy, camera.cy, 0.0, 0.0, 0.0, 1.0, 0.0]
+        cam_info.D = [0.0, 0.0, 0.0, 0.0, 0.0]
+        cam_info.K = [camera.fx, 0.0, camera.cx, 0.0, camera.fy, camera.cy, 0.0, 0.0, 1.0]
+        cam_info.R = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+        cam_info.P = [camera.fx, 0.0, camera.cx, 0.0, 0.0, camera.fy, camera.cy, 0.0, 0.0, 0.0, 1.0, 0.0]
         self.node_publishers["camera_info"].publish(cam_info)
 
     def simulator_push_callback(
