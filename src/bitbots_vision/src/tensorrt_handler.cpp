@@ -1,6 +1,12 @@
+#include <sys/stat.h>
+#include <unistd.h>
+
 #include <bitbots_vision/onnx_layernorm_decomposition.hpp>
 #include <bitbots_vision/rfdetr_processing.hpp>
 #include <bitbots_vision/tensorrt_handler.hpp>
+#include <cerrno>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -9,6 +15,7 @@
 #include <rclcpp/logging.hpp>
 #include <stdexcept>
 #include <system_error>
+#include <vector>
 
 namespace bitbots_vision {
 
@@ -52,6 +59,17 @@ void require_static_shape(const nvinfer1::Dims& dims, int expected_rank, const c
   }
 }
 
+std::vector<int64_t> dims_to_vector(const nvinfer1::Dims& dims) {
+  return std::vector<int64_t>(dims.d, dims.d + dims.nbDims);
+}
+
+/// Throws if `error` is set, naming the engine as the offender.
+void throw_on_contract_violation(const std::optional<std::string>& error) {
+  if (error) {
+    throw std::runtime_error("TensorRT engine " + *error);
+  }
+}
+
 int64_t dims_element_count(const nvinfer1::Dims& dims) {
   int64_t count = 1;
   for (int i = 0; i < dims.nbDims; ++i) {
@@ -60,29 +78,49 @@ int64_t dims_element_count(const nvinfer1::Dims& dims) {
   return count;
 }
 
-/// Writes `size` bytes to `path` through a temporary sibling file that is
-/// renamed into place, so readers never see a partially written file.
+/// Writes `size` bytes to `path` through a uniquely named temporary file in
+/// the same directory that is renamed into place, so readers never see a
+/// partially written file, even with several writers at once.
 /// Returns a description of the failure, or std::nullopt on success.
 std::optional<std::string> write_file_atomically(const std::filesystem::path& path, const void* data, size_t size) {
-  const std::filesystem::path tmp_path = path.string() + ".tmp";
-  std::error_code ignored;
-  {
-    std::ofstream out(tmp_path, std::ios::binary | std::ios::trunc);
-    if (!out) {
-      return "cannot open '" + tmp_path.string() + "' for writing";
-    }
-    out.write(static_cast<const char*>(data), static_cast<std::streamsize>(size));
-    out.close();
-    if (!out) {
-      std::filesystem::remove(tmp_path, ignored);
-      return "writing '" + tmp_path.string() + "' failed";
-    }
+  std::string tmp_template = path.string() + ".tmp.XXXXXX";
+  const int fd = mkstemp(tmp_template.data());  // creates the file exclusively
+  if (fd < 0) {
+    return "cannot create a temporary file next to '" + path.string() + "': " + std::strerror(errno);
   }
-  std::error_code ec;
-  std::filesystem::rename(tmp_path, path, ec);
-  if (ec) {
+  const std::filesystem::path tmp_path = tmp_template;
+  const auto fail = [&](const std::string& what) {
+    const std::string reason = what + ": " + std::strerror(errno);
+    std::error_code ignored;
     std::filesystem::remove(tmp_path, ignored);
-    return "renaming '" + tmp_path.string() + "' to '" + path.string() + "' failed: " + ec.message();
+    return reason;
+  };
+
+  // mkstemp creates the file readable by the owner only.
+  if (fchmod(fd, 0644) != 0) {
+    const std::string reason = fail("setting permissions of '" + tmp_path.string() + "' failed");
+    close(fd);
+    return reason;
+  }
+  const auto* bytes = static_cast<const char*>(data);
+  size_t written = 0;
+  while (written < size) {
+    const ssize_t n = write(fd, bytes + written, size - written);
+    if (n < 0 && errno == EINTR) {
+      continue;
+    }
+    if (n <= 0) {
+      const std::string reason = fail("writing '" + tmp_path.string() + "' failed");
+      close(fd);
+      return reason;
+    }
+    written += static_cast<size_t>(n);
+  }
+  if (close(fd) != 0) {
+    return fail("closing '" + tmp_path.string() + "' failed");
+  }
+  if (std::rename(tmp_path.c_str(), path.c_str()) != 0) {
+    return fail("renaming '" + tmp_path.string() + "' to '" + path.string() + "' failed");
   }
   return std::nullopt;
 }
@@ -184,9 +222,7 @@ void TensorRtHandler::build_or_load_engine(const std::string& model_path) {
 
   const nvinfer1::Dims input_dims = engine_->getBindingDimensions(input_binding_idx_);
   require_static_shape(input_dims, 4, "input");
-  if (input_dims.d[0] != 1 || input_dims.d[1] != 3) {
-    throw std::runtime_error("TensorRT engine input must have shape [1, 3, H, W], got " + dims_to_string(input_dims));
-  }
+  throw_on_contract_violation(processing::check_input_shape(dims_to_vector(input_dims)));
   net_h_ = input_dims.d[2];
   net_w_ = input_dims.d[3];
   if (net_h_ != 384 || net_w_ != 384) {
@@ -322,13 +358,10 @@ void TensorRtHandler::build_engine(const std::string& onnx_path, const std::stri
 void TensorRtHandler::allocate_buffers() {
   const nvinfer1::Dims dets_dims = engine_->getBindingDimensions(dets_binding_idx_);
   const nvinfer1::Dims labels_dims = engine_->getBindingDimensions(labels_binding_idx_);
-  // Expected: dets [1, N, 4], labels [1, N, C]
   require_static_shape(dets_dims, 3, "dets");
   require_static_shape(labels_dims, 3, "labels");
-  if (dets_dims.d[2] != 4 || labels_dims.d[1] != dets_dims.d[1]) {
-    throw std::runtime_error("TensorRT engine outputs must be dets [1, N, 4] and labels [1, N, C], got dets " +
-                             dims_to_string(dets_dims) + " and labels " + dims_to_string(labels_dims));
-  }
+  throw_on_contract_violation(
+      processing::check_detection_output_shapes(dims_to_vector(dets_dims), dims_to_vector(labels_dims)));
 
   num_dets_ = dets_dims.d[1];
   num_classes_ = labels_dims.d[2];
@@ -347,8 +380,8 @@ void TensorRtHandler::allocate_buffers() {
 
   if (line_mask_binding_idx_ >= 0) {
     const nvinfer1::Dims lm_dims = engine_->getBindingDimensions(line_mask_binding_idx_);
-    // Expected: [1, 1, H, W]
     require_static_shape(lm_dims, 4, "line_mask");
+    throw_on_contract_violation(processing::check_line_mask_output_shape(dims_to_vector(lm_dims)));
     line_mask_h_ = lm_dims.d[2];
     line_mask_w_ = lm_dims.d[3];
     line_mask_size_ = static_cast<size_t>(dims_element_count(lm_dims));

@@ -129,4 +129,66 @@ void suppress_candidates(cv::Mat& mask, const std::vector<Candidate>& candidates
   }
 }
 
+// ---------------------------------------------------------------------------
+// Model I/O shape contract
+// ---------------------------------------------------------------------------
+
+namespace {
+
+/// Marks an expected dimension that may take any positive value.
+constexpr int64_t kAnyDim = -1;
+
+std::string shape_to_string(const std::vector<int64_t>& shape) {
+  std::string out = "[";
+  for (size_t i = 0; i < shape.size(); ++i) {
+    out += (i > 0 ? ", " : "") + std::to_string(shape[i]);
+  }
+  return out + "]";
+}
+
+/// Whether `shape` has the rank of `expected` and agrees with it on every
+/// dimension that is fixed in both. Dynamic (negative) dimensions of `shape`
+/// match anything; zero-sized dimensions never match.
+bool shape_matches(const std::vector<int64_t>& shape, const std::vector<int64_t>& expected) {
+  if (shape.size() != expected.size()) {
+    return false;
+  }
+  for (size_t i = 0; i < shape.size(); ++i) {
+    if (shape[i] < 0) {
+      continue;
+    }
+    if (shape[i] == 0 || (expected[i] != kAnyDim && shape[i] != expected[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+}  // namespace
+
+std::optional<std::string> check_input_shape(const std::vector<int64_t>& input) {
+  if (!shape_matches(input, {1, 3, kAnyDim, kAnyDim})) {
+    return "input must have shape [1, 3, H, W], got " + shape_to_string(input);
+  }
+  return std::nullopt;
+}
+
+std::optional<std::string> check_detection_output_shapes(const std::vector<int64_t>& dets,
+                                                         const std::vector<int64_t>& labels) {
+  const bool valid = shape_matches(dets, {1, kAnyDim, 4}) && shape_matches(labels, {1, kAnyDim, kAnyDim}) &&
+                     (dets[1] < 0 || labels[1] < 0 || dets[1] == labels[1]);
+  if (!valid) {
+    return "detection outputs must have shapes dets [1, N, 4] and labels [1, N, C], got dets " + shape_to_string(dets) +
+           " and labels " + shape_to_string(labels);
+  }
+  return std::nullopt;
+}
+
+std::optional<std::string> check_line_mask_output_shape(const std::vector<int64_t>& line_mask) {
+  if (!shape_matches(line_mask, {1, 1, kAnyDim, kAnyDim})) {
+    return "line_mask output must have shape [1, 1, H, W], got " + shape_to_string(line_mask);
+  }
+  return std::nullopt;
+}
+
 }  // namespace bitbots_vision::processing
