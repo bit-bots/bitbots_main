@@ -22,7 +22,7 @@ pub mod env {
     pub const DOMAIN_ID: &str = "BB_DOMAIN_ID";
     /// Path to a zenoh JSON5 configuration file (must enable `timestamping` for latched topics)
     pub const ZENOH_CONFIG: &str = "BB_ZENOH_CONFIG";
-    /// Comma separated zenoh endpoints to connect to (default: the local router)
+    /// Comma separated zenoh endpoints to connect to (default: the local router). Empty: no router (in-process only).
     pub const ZENOH_CONNECT: &str = "BB_ZENOH_CONNECT";
     /// `1`/`true` to use simulation time from `/clock`
     pub const USE_SIM_TIME: &str = "BB_USE_SIM_TIME";
@@ -123,7 +123,8 @@ impl Context {
             None => zenoh_config_from_env()?,
         };
         let session = zenoh::open(config).await.map_err(|e| anyhow::anyhow!("Failed to open zenoh session: {e}"))?;
-        if !custom_config {
+        let standalone = std::env::var(env::ZENOH_CONNECT).is_ok_and(|v| v.trim().is_empty());
+        if !custom_config && !standalone {
             wait_for_router(&session).await;
         }
         let keys = Keys::new(domain);

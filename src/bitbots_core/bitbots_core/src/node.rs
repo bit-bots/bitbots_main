@@ -241,6 +241,21 @@ impl Node {
         self.0.ctx.session().liveliness().declare_token(key).await.map_err(|e| anyhow!("Failed to declare graph token: {e}"))
     }
 
+    /// Declares a graph token (for language bindings implementing their own endpoints)
+    pub async fn declare_graph_token(&self, kind: &str, name: &str, type_name: &str) -> Result<LivelinessToken> {
+        self.declare_token(kind, name, type_name, None).await
+    }
+
+    /// Whether the graph contains an entity of `kind` (`pub`, `sub`, `srv`, `act`, `node`) with `name`
+    pub async fn graph_contains(&self, kind: &str, name: &str) -> bool {
+        self.graph_has(kind, name).await
+    }
+
+    /// Waits (wall time) until the graph contains an entity
+    pub async fn wait_for_graph_entity(&self, kind: &str, name: &str, timeout: Duration) -> bool {
+        self.wait_for_graph(kind, name, timeout).await
+    }
+
     /// Whether the graph contains an entity of `kind` with `name`
     pub(crate) async fn graph_has(&self, kind: &str, name: &str) -> bool {
         let keys = self.0.ctx.keys();

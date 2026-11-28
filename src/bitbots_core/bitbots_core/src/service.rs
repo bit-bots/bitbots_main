@@ -45,7 +45,8 @@ impl<S: Service> ServiceRequest<S> {
     }
 }
 
-pub(crate) async fn declare_queue(node: &Node, key: String, name: &str) -> Result<(mpsc::Receiver<Query>, zenoh::query::Queryable<()>)> {
+/// Declares a queryable whose queries are queued into a channel (used by servers and language bindings)
+pub async fn declare_queue(node: &Node, key: String, name: &str) -> Result<(mpsc::Receiver<Query>, zenoh::query::Queryable<()>)> {
     let (tx, rx) = mpsc::channel(QUEUE);
     let name_owned = name.to_string();
     let queryable = node

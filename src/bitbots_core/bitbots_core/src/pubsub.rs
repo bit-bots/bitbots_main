@@ -390,6 +390,15 @@ impl RawSubscriber {
         }
     }
 
+    /// Waits until a new sample was pushed into the queue (does not take it).
+    /// Used by executors that take samples on another thread (Python bindings).
+    pub async fn wait_push(&self) {
+        if !self.is_empty() {
+            return;
+        }
+        self.queue.notify.notified().await;
+    }
+
     /// Takes the next sample if available
     pub fn try_recv(&self) -> Option<RawSample> {
         self.queue.pop()
