@@ -201,6 +201,11 @@ class Viz:
             handle.wxyz, handle.position, handle.visible = pose[0], pose[1], True
             self.label_handles[frame].visible = self.show_labels.value
         if self.urdf_vis is not None:
+            if self.joints_changed:
+                # Forward kinematics and the scene update are expensive, so they run at the render rate and not for
+                # every joint state message
+                self.joints_changed = False
+                self.urdf_vis.update_cfg(self.joint_cfg)
             pose = self.frame_pose(self.urdf_root)
             if pose is not None:
                 self.robot_root.wxyz, self.robot_root.position = pose
@@ -220,13 +225,14 @@ class Viz:
         self.urdf_vis = ViserUrdf(self.server, Path(path), root_node_name="/robot")
         self.joint_names = list(self.urdf_vis.get_actuated_joint_names())
         self.joint_cfg = np.zeros(len(self.joint_names))
+        self.joints_changed = True
         self.node.subscribe("/joint_states", sensor_msgs.JointState, self.on_joint_states, Qos.sensor())
 
     def on_joint_states(self, msg: sensor_msgs.JointState) -> None:
         for name, pos in zip(msg.name, msg.position, strict=False):
             if name in self.joint_names:
                 self.joint_cfg[self.joint_names.index(name)] = pos
-        self.urdf_vis.update_cfg(self.joint_cfg)
+        self.joints_changed = True
 
     # ------------------------------------------------------------------ topic discovery
 
