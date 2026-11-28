@@ -57,12 +57,15 @@ fails to load at runtime (e.g. the engine cannot be built), ``VisionNode`` logs 
 can be loaded at all, the node keeps running but publishes nothing and repeatedly logs an error saying so.
 
 On first construction for a given model directory, ``TensorRtHandler`` builds a TensorRT engine from
-``<model_dir>/onnx/rfdetr.onnx`` and caches it next to it as
-``rfdetr_trt<tensorrt version>_r<build revision>.engine`` -- this can take several minutes on a Jetson.
+``<model_dir>/onnx/rfdetr.onnx`` and caches it as
+``$XDG_CACHE_HOME/bitbots_vision/tensorrt/<model_dir name>/rfdetr_trt<tensorrt version>_r<build revision>.engine``
+(``~/.cache`` if ``XDG_CACHE_HOME`` is unset) -- this can take several minutes on a Jetson. The cache lives
+outside the model directory because that is part of the Pixi environment, which Pixi wipes whenever it
+reinstalls it.
 Subsequent runs load the cached engine directly, which is much faster. The cache is rebuilt automatically if
 the ``.onnx`` file is newer than the cached engine, or if the cached engine cannot be read or deserialized. The
 cache is written to a temporary file that is then renamed into place, so an interrupted write never leaves a
-truncated engine behind. If the model directory is not writable, a warning is logged and the engine is rebuilt
+truncated engine behind. If the cache directory cannot be written, a warning is logged and the engine is rebuilt
 on every start. Because the file name encodes the TensorRT version and the
 engine build revision (``kEngineBuildRevision`` in ``tensorrt_handler.cpp``, to be incremented whenever the
 build settings change), stale engines are never loaded. A TensorRT engine is also tied to the GPU it was built

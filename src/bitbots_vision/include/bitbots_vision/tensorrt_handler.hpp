@@ -8,8 +8,10 @@
 #include <bitbots_vision/model_config.hpp>
 #include <bitbots_vision/rfdetr_config.hpp>
 #include <bitbots_vision/rfdetr_handler_interface.hpp>
+#include <filesystem>
 #include <memory>
 #include <opencv2/core.hpp>
+#include <optional>
 #include <rclcpp/logger.hpp>
 #include <rclcpp/logging.hpp>
 #include <string>
@@ -28,7 +30,8 @@ namespace bitbots_vision {
 ///
 /// On first construction for a given model directory, a TensorRT engine is
 /// built from `<model_dir>/onnx/rfdetr.onnx` and cached to
-/// `<model_dir>/onnx/rfdetr_trt<version>_r<revision>.engine` (this can take
+/// `<cache>/bitbots_vision/tensorrt/<model_dir name>/rfdetr_trt<version>_r<revision>.engine`,
+/// where `<cache>` is `$XDG_CACHE_HOME` or `~/.cache` (this can take
 /// several minutes on a Jetson); subsequent runs load the cached engine
 /// directly (a few seconds). The cache is rebuilt automatically if the .onnx
 /// file is newer than the cached engine or if the cached engine cannot be
@@ -168,7 +171,8 @@ class TensorRtHandler : public RfdetrHandlerInterface {
   /// why) if the cache cannot be read or deserialized, so it gets rebuilt.
   bool load_cached_engine(const std::string& engine_cache_path);
   /// Build the engine from the ONNX model into `engine_` and try to cache it.
-  void build_engine(const std::string& onnx_path, const std::string& engine_cache_path);
+  /// Without a cache path, the engine is built but not cached.
+  void build_engine(const std::string& onnx_path, const std::optional<std::filesystem::path>& engine_cache_path);
   void allocate_buffers();
   /// Free all CUDA resources. Used by the destructor and when construction
   /// fails part way, since the destructor does not run in that case.

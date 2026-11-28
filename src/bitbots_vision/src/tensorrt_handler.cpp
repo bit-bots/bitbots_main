@@ -78,6 +78,24 @@ int64_t dims_element_count(const nvinfer1::Dims& dims) {
   return count;
 }
 
+/// Directory under which cached engines are stored, following the XDG base
+/// directory spec: `$XDG_CACHE_HOME/bitbots_vision/tensorrt`, or
+/// `$HOME/.cache/bitbots_vision/tensorrt` if XDG_CACHE_HOME is unset. Kept
+/// outside the model directory, which lives inside the Pixi environment and
+/// is wiped whenever Pixi reinstalls it. Returns std::nullopt if neither
+/// variable is set, since there is then no sensible place for the cache.
+std::optional<std::filesystem::path> engine_cache_root() {
+  const char* xdg_cache_home = std::getenv("XDG_CACHE_HOME");
+  if (xdg_cache_home != nullptr && *xdg_cache_home != '\0') {
+    return std::filesystem::path(xdg_cache_home) / "bitbots_vision" / "tensorrt";
+  }
+  const char* home = std::getenv("HOME");
+  if (home != nullptr && *home != '\0') {
+    return std::filesystem::path(home) / ".cache" / "bitbots_vision" / "tensorrt";
+  }
+  return std::nullopt;
+}
+
 /// Writes `size` bytes to `path` through a uniquely named temporary file in
 /// the same directory that is renamed into place, so readers never see a
 /// partially written file, even with several writers at once.
@@ -177,15 +195,28 @@ void TensorRtHandler::release_cuda_resources() {
 
 void TensorRtHandler::build_or_load_engine(const std::string& model_path) {
   const std::string onnx_path = model_path + "/onnx/rfdetr.onnx";
-  // The cache name encodes the TensorRT version and the engine build
-  // revision, so an engine built by another TensorRT version or with
-  // outdated build settings is never loaded.
-  const std::string engine_cache_path = model_path + "/onnx/rfdetr_trt" + std::to_string(NV_TENSORRT_MAJOR) + "." +
-                                        std::to_string(NV_TENSORRT_MINOR) + "." + std::to_string(NV_TENSORRT_PATCH) +
-                                        "_r" + std::to_string(kEngineBuildRevision) + ".engine";
-
   if (!std::filesystem::exists(onnx_path)) {
     throw std::runtime_error("ONNX model file not found: " + onnx_path);
+  }
+
+  // Engines are cached per model, under the model directory's name (the
+  // model package name). The file name encodes the TensorRT version and the
+  // engine build revision, so an engine built by another TensorRT version or
+  // with outdated build settings is never loaded.
+  std::filesystem::path model_dir = std::filesystem::path(model_path).lexically_normal();
+  if (model_dir.filename().empty()) {  // trailing slash
+    model_dir = model_dir.parent_path();
+  }
+  std::optional<std::filesystem::path> engine_cache_path;
+  if (const auto cache_root = engine_cache_root()) {
+    engine_cache_path =
+        *cache_root / model_dir.filename() /
+        ("rfdetr_trt" + std::to_string(NV_TENSORRT_MAJOR) + "." + std::to_string(NV_TENSORRT_MINOR) + "." +
+         std::to_string(NV_TENSORRT_PATCH) + "_r" + std::to_string(kEngineBuildRevision) + ".engine");
+  } else {
+    RCLCPP_WARN(logger_,
+                "Neither XDG_CACHE_HOME nor HOME is set, so the TensorRT engine cannot be cached -- it will be "
+                "rebuilt on every start");
   }
 
   runtime_.reset(nvinfer1::createInferRuntime(trt_logger_));
@@ -194,10 +225,10 @@ void TensorRtHandler::build_or_load_engine(const std::string& model_path) {
   }
 
   const bool cache_is_fresh =
-      std::filesystem::exists(engine_cache_path) &&
-      std::filesystem::last_write_time(engine_cache_path) >= std::filesystem::last_write_time(onnx_path);
+      engine_cache_path && std::filesystem::exists(*engine_cache_path) &&
+      std::filesystem::last_write_time(*engine_cache_path) >= std::filesystem::last_write_time(onnx_path);
 
-  if (!cache_is_fresh || !load_cached_engine(engine_cache_path)) {
+  if (!cache_is_fresh || !load_cached_engine(*engine_cache_path)) {
     build_engine(onnx_path, engine_cache_path);
   }
 
@@ -253,7 +284,8 @@ bool TensorRtHandler::load_cached_engine(const std::string& engine_cache_path) {
   return true;
 }
 
-void TensorRtHandler::build_engine(const std::string& onnx_path, const std::string& engine_cache_path) {
+void TensorRtHandler::build_engine(const std::string& onnx_path,
+                                   const std::optional<std::filesystem::path>& engine_cache_path) {
   RCLCPP_INFO(logger_, "Building TensorRT engine from %s (this can take several minutes)...", onnx_path.c_str());
 
   std::unique_ptr<nvinfer1::IBuilder, TrtDeleter> builder(nvinfer1::createInferBuilder(trt_logger_));
@@ -335,14 +367,23 @@ void TensorRtHandler::build_engine(const std::string& onnx_path, const std::stri
 
   // The engine works without the cache, so a failed write only costs a
   // rebuild on the next start -- but say so, since that rebuild is slow.
-  const auto write_error = write_file_atomically(engine_cache_path, serialized->data(), serialized->size());
-  if (write_error) {
-    RCLCPP_WARN(logger_,
-                "Could not cache the TensorRT engine (%s) -- it will be rebuilt on every start until the model "
-                "directory is writable",
-                write_error->c_str());
-  } else {
-    RCLCPP_INFO(logger_, "Cached TensorRT engine to %s", engine_cache_path.c_str());
+  if (engine_cache_path) {
+    std::optional<std::string> write_error;
+    std::error_code mkdir_error;
+    std::filesystem::create_directories(engine_cache_path->parent_path(), mkdir_error);
+    if (mkdir_error) {
+      write_error = "cannot create '" + engine_cache_path->parent_path().string() + "': " + mkdir_error.message();
+    } else {
+      write_error = write_file_atomically(*engine_cache_path, serialized->data(), serialized->size());
+    }
+    if (write_error) {
+      RCLCPP_WARN(logger_,
+                  "Could not cache the TensorRT engine (%s) -- it will be rebuilt on every start until the cache "
+                  "directory is writable",
+                  write_error->c_str());
+    } else {
+      RCLCPP_INFO(logger_, "Cached TensorRT engine to %s", engine_cache_path->c_str());
+    }
   }
 
   engine_.reset(runtime_->deserializeCudaEngine(serialized->data(), serialized->size()));
