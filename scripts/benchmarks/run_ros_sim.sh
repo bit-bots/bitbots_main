@@ -11,4 +11,4 @@ python $B/probe_ros.py 20 &
 python $B/cpu.py rmw_zenohd 20 &
 python $B/cpu_tree.py 'ros2 launch' 20
 wait
-kill -INT $(jobs -p) 2>/dev/null; sleep 5
+kill -TERM $(jobs -p) 2>/dev/null; sleep 5

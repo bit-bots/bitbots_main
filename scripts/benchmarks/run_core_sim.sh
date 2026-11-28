@@ -10,4 +10,4 @@ python $B/probe_core.py 20 &
 python $B/cpu.py 'bb router' 20 &
 python $B/cpu_tree.py 'bb launch' 20
 wait
-kill -INT $(jobs -p) 2>/dev/null; sleep 5
+kill -TERM $(jobs -p) 2>/dev/null; sleep 5
