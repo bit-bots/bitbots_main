@@ -569,6 +569,17 @@ async fn supervise(
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .process_group(0);
+        let launcher = std::process::id() as libc::pid_t;
+        // SAFETY: only async signal safe calls between fork and exec
+        unsafe {
+            cmd.pre_exec(move || {
+                // Nodes terminate with the launcher, even when it is killed without a chance to stop them
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) != 0 || libc::getppid() != launcher {
+                    libc::_exit(1);
+                }
+                Ok(())
+            });
+        }
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => {
@@ -637,9 +648,14 @@ pub async fn run(specs: Vec<NodeSpec>) -> Result<()> {
     let all_done = futures_join(handles);
     tokio::pin!(all_done);
     let mut rx2 = rx.clone();
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut sigterm = signal(SignalKind::terminate())?;
+    let mut sighup = signal(SignalKind::hangup())?;
     tokio::select! {
         () = &mut all_done => return Ok(()),
         _ = tokio::signal::ctrl_c() => {}
+        _ = sigterm.recv() => {}
+        _ = sighup.recv() => {}
         () = wait_stop(&mut rx2) => {}
     }
     eprintln!("Stopping all nodes...");
