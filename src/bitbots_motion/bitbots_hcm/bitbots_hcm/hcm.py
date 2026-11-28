@@ -9,11 +9,10 @@ in the main thread with a fixed rate in clock time.
 import math
 import threading
 
+from bitbots_core import Node, Time
 from bitbots_core.msgs.bitbots_msgs import Animation, JointCommand, RobotControlState
 from bitbots_core.msgs.builtin_interfaces import Time as TimeMsg
 from bitbots_core.msgs.sensor_msgs import Imu, JointState
-
-from bitbots_core import Node, Time
 from bitbots_hcm.humanoid_control_module import HardwareControlManager
 
 # Walk goals that change less than this (per joint) are not considered as motion

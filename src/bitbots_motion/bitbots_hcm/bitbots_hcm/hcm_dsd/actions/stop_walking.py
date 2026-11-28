@@ -1,5 +1,4 @@
 from bitbots_core.msgs.geometry_msgs import Twist
-
 from bitbots_hcm.hcm_dsd.actions import AbstractHCMActionElement
 
 

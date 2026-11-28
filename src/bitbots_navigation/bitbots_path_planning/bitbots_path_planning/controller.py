@@ -1,12 +1,12 @@
 import math
 
-from bitbots_core.geometry import numpify
-from bitbots_core.msgs.geometry_msgs import PointStamped, Pose, PoseStamped, Twist
-from bitbots_core.msgs.nav_msgs import Path
 from transforms3d.euler import quat2euler
 
 from bitbots_core import LookupError as TransformException
 from bitbots_core import TfBuffer, Time
+from bitbots_core.geometry import numpify
+from bitbots_core.msgs.geometry_msgs import PointStamped, Pose, PoseStamped, Twist
+from bitbots_core.msgs.nav_msgs import Path
 from bitbots_path_planning import NodeWithConfig
 
 

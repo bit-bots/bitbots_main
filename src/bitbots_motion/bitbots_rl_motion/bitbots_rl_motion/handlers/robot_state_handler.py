@@ -1,5 +1,4 @@
 from bitbots_core.msgs.bitbots_msgs import RobotControlState
-
 from bitbots_rl_motion.handlers import Handler
 
 WALKABLE_STATES = (

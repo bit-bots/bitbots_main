@@ -1,7 +1,7 @@
 import numpy as np
-from bitbots_core.msgs.bitbots_msgs import JointCommand
 
 from bitbots_core import Node
+from bitbots_core.msgs.bitbots_msgs import JointCommand
 from bitbots_rl_motion.handlers.command_handler import CommandHandler
 from bitbots_rl_motion.handlers.gravity_handler import GravityHandler
 from bitbots_rl_motion.handlers.gyro_handler import GyroHandler

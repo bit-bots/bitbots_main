@@ -2,10 +2,10 @@ import math
 from enum import Enum
 
 import numpy as np
-from bitbots_utils.transforms import quat2fused
 
 from bitbots_core import Duration, Time
 from bitbots_hcm.hcm_dsd.decisions import AbstractHCMDecisionElement
+from bitbots_utils.transforms import quat2fused
 
 
 class FallDirection(Enum):

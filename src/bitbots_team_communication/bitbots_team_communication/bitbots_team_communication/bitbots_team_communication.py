@@ -5,6 +5,11 @@ import threading
 from dataclasses import dataclass, field
 
 import transforms3d
+from numpy import double
+
+import bitbots_team_communication.robocup_extension_pb2 as Proto  # noqa: N812
+from bitbots_core import Duration, Node, Time, param
+from bitbots_core import LookupError as TransformException
 from bitbots_core.msgs.bitbots_msgs import Strategy, TeamData
 from bitbots_core.msgs.builtin_interfaces import Time as TimeMsg
 from bitbots_core.msgs.game_controller_hsl_interfaces import GameState
@@ -18,11 +23,6 @@ from bitbots_core.msgs.geometry_msgs import (
 )
 from bitbots_core.msgs.soccer_vision_3d_msgs import Robot, RobotArray
 from bitbots_core.msgs.std_msgs import Float32, Header
-from numpy import double
-
-import bitbots_team_communication.robocup_extension_pb2 as Proto  # noqa: N812
-from bitbots_core import Duration, Node, Time, param
-from bitbots_core import LookupError as TransformException
 from bitbots_team_communication.communication import SocketCommunication
 from bitbots_team_communication.converter.robocup_protocol_converter import RobocupProtocolConverter, TeamColor
 

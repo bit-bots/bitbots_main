@@ -4,6 +4,8 @@ This script publishes dummy values for ball, goalpost, position and obstacles fo
 """
 
 import numpy
+
+from bitbots_core import Node, Qos
 from bitbots_core.msgs.bitbots_msgs import Strategy
 from bitbots_core.msgs.game_controller_hsl_interfaces import GameState
 from bitbots_core.msgs.geometry_msgs import (
@@ -16,8 +18,6 @@ from bitbots_core.msgs.geometry_msgs import (
 )
 from bitbots_core.msgs.soccer_vision_3d_msgs import Robot, RobotArray
 from bitbots_core.msgs.soccer_vision_attribute_msgs import Robot as RobotAttributes
-
-from bitbots_core import Node, Qos
 
 
 def pose_with_covariance(x, y, z=0.0):

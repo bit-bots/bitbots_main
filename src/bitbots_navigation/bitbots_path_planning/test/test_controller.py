@@ -2,13 +2,13 @@ import math
 from unittest.mock import Mock
 
 import pytest
+
+from bitbots_core import Node, TfBuffer, Time
 from bitbots_core.msgs.geometry_msgs import PoseStamped, Twist
 from bitbots_core.msgs.nav_msgs import Path
 from bitbots_path_planning import NodeWithConfig
 from bitbots_path_planning import parameters as gen_params
 from bitbots_path_planning.controller import Controller
-
-from bitbots_core import Node, TfBuffer, Time
 
 
 def test_default_setup(node, tf2_buffer, config):

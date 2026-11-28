@@ -2,7 +2,6 @@ import bitbots_core.msgs.soccer_vision_3d_msgs as sv3dm
 from bitbots_core.msgs.geometry_msgs import PointStamped, PoseStamped, PoseWithCovarianceStamped, Twist
 from bitbots_core.msgs.nav_msgs import Path
 from bitbots_core.msgs.std_msgs import Bool, Empty
-
 from bitbots_path_planning import NodeWithConfig
 from bitbots_path_planning.controller import Controller
 from bitbots_path_planning.planner import VisibilityPlanner

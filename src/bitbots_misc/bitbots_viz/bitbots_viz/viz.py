@@ -31,9 +31,9 @@ from typing import Any
 
 import numpy as np
 import viser
-from bitbots_core.msgs import foxglove, geometry_msgs, nav_msgs, sensor_msgs, soccer_vision_3d_msgs, std_msgs
 
 from bitbots_core import LookupError, Node, Qos
+from bitbots_core.msgs import foxglove, geometry_msgs, nav_msgs, sensor_msgs, soccer_vision_3d_msgs, std_msgs
 
 # Latched topic with the address of the viser server (bb-web embeds the visualization from there)
 ADDRESS_TOPIC = "/viz/address"

@@ -6,9 +6,9 @@ from typing import Literal
 
 import numpy as np
 import onnxruntime as rt
-from bitbots_core.paths import find_package
 
 from bitbots_core import Node, param
+from bitbots_core.paths import find_package
 from bitbots_rl_motion.handlers import Handler
 from bitbots_rl_motion.handlers.phase import PhaseHandler
 from bitbots_rl_motion.handlers.previous_action import PreviousActionHandler

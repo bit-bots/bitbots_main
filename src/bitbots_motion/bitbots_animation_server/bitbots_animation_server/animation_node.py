@@ -5,18 +5,18 @@ import traceback
 from dataclasses import dataclass
 
 import numpy as np
-from bitbots_core.msgs.bitbots_msgs import AddAnimation, JointCommand, PlayAnimation
-from bitbots_core.msgs.bitbots_msgs import Animation as AnimationMsg
-from bitbots_core.msgs.sensor_msgs import Imu, JointState
-from bitbots_core.msgs.std_msgs import Header
-from bitbots_core.msgs.std_srvs import SetBool
-from bitbots_utils.transforms import quat2fused
 from simpleeval import simple_eval
 
 from bitbots_animation_server.animation import Animation, parse
 from bitbots_animation_server.resource_manager import ResourceManager
 from bitbots_animation_server.spline_animator import SplineAnimator
 from bitbots_core import GoalHandle, Node, param
+from bitbots_core.msgs.bitbots_msgs import AddAnimation, JointCommand, PlayAnimation
+from bitbots_core.msgs.bitbots_msgs import Animation as AnimationMsg
+from bitbots_core.msgs.sensor_msgs import Imu, JointState
+from bitbots_core.msgs.std_msgs import Header
+from bitbots_core.msgs.std_srvs import SetBool
+from bitbots_utils.transforms import quat2fused
 
 # A hashable definition for the id of the goals
 UUID = int

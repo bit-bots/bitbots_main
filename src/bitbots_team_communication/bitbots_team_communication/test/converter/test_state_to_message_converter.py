@@ -1,9 +1,10 @@
 import math
 from unittest.mock import Mock
 
-import bitbots_team_communication.robocup_extension_pb2 as Proto  # noqa: N812
 import numpy
 import pytest
+
+import bitbots_team_communication.robocup_extension_pb2 as Proto  # noqa: N812
 from bitbots_core.msgs.bitbots_msgs import Strategy
 from bitbots_core.msgs.builtin_interfaces import Time
 from bitbots_core.msgs.game_controller_hsl_interfaces import GameState
@@ -22,9 +23,8 @@ from bitbots_core.msgs.soccer_vision_3d_msgs import Robot, RobotArray
 from bitbots_core.msgs.soccer_vision_attribute_msgs import Confidence
 from bitbots_core.msgs.soccer_vision_attribute_msgs import Robot as RobotAttributes
 from bitbots_core.msgs.std_msgs import Header
-from bitbots_team_communication.converter.robocup_protocol_converter import RobocupProtocolConverter, TeamColor
-
 from bitbots_team_communication.bitbots_team_communication import TeamCommunication
+from bitbots_team_communication.converter.robocup_protocol_converter import RobocupProtocolConverter, TeamColor
 
 own_team_id = 1
 own_team_color = TeamColor(own_team_id)

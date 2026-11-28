@@ -1,8 +1,7 @@
 from abc import ABC, abstractmethod
 
-from bitbots_core.msgs.bitbots_msgs import PlayAnimation
-
 from bitbots_core import GoalStatus
+from bitbots_core.msgs.bitbots_msgs import PlayAnimation
 from bitbots_hcm.hcm_dsd.actions import AbstractHCMActionElement
 
 

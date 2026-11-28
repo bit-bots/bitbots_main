@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 import sys
 
-from bitbots_core.msgs.bitbots_msgs import PlayAnimation
-
 from bitbots_core import Node
+from bitbots_core.msgs.bitbots_msgs import PlayAnimation
 
 
 def anim_run(anim=None, hcm=False):

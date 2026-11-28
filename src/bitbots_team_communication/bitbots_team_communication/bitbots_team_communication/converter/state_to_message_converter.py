@@ -3,14 +3,14 @@ from collections.abc import Callable, MutableSequence
 
 import numpy as np
 import transforms3d
+from jaxtyping import Float64
+
+import bitbots_team_communication.robocup_extension_pb2 as Proto  # noqa: N812
 from bitbots_core.msgs.bitbots_msgs import Strategy
 from bitbots_core.msgs.builtin_interfaces import Time
 from bitbots_core.msgs.game_controller_hsl_interfaces import GameState
 from bitbots_core.msgs.geometry_msgs import PointStamped, PoseStamped, PoseWithCovarianceStamped, Quaternion, Twist
 from bitbots_core.msgs.soccer_vision_3d_msgs import Robot, RobotArray
-from jaxtyping import Float64
-
-import bitbots_team_communication.robocup_extension_pb2 as Proto  # noqa: N812
 
 # Row-major 6x6 covariance (fixed size field of a message or an array)
 Covariance = MutableSequence[float] | Float64[np.ndarray, "36"]

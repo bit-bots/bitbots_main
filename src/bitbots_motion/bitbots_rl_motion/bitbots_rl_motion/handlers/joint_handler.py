@@ -1,7 +1,7 @@
 import numpy as np
+
 from bitbots_core.msgs.bitbots_msgs import JointCommand
 from bitbots_core.msgs.sensor_msgs import JointState
-
 from bitbots_rl_motion.handlers import Handler
 
 

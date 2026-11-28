@@ -1,16 +1,16 @@
 #! /usr/bin/env python3
 
 import numpy as np
+
+from bitbots_ball_filter.parameters import Params
+from bitbots_core import LookupError as TransformException
+from bitbots_core import Node
 from bitbots_core.geometry import msgify, numpify
 from bitbots_core.msgs.foxglove import CameraCalibration
 from bitbots_core.msgs.geometry_msgs import Point, PointStamped, PoseStamped, PoseWithCovarianceStamped
 from bitbots_core.msgs.soccer_vision_3d_msgs import Ball, BallArray
 from bitbots_core.msgs.std_msgs import Header
 from bitbots_core.msgs.std_srvs import Trigger
-
-from bitbots_ball_filter.parameters import Params
-from bitbots_core import LookupError as TransformException
-from bitbots_core import Node
 
 
 class BallFilter:

@@ -3,10 +3,10 @@
 import sys
 import threading
 
-from bitbots_core.msgs.bitbots_msgs import Strategy, TeamData
 from transforms3d.euler import quat2euler
 
 from bitbots_core import Node, Time
+from bitbots_core.msgs.bitbots_msgs import Strategy, TeamData
 
 S_TO_NS = 1_000_000_000
 

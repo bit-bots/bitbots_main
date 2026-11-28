@@ -1,6 +1,5 @@
-from bitbots_core.msgs.bitbots_msgs import RobotControlState
-
 from bitbots_core import Time
+from bitbots_core.msgs.bitbots_msgs import RobotControlState
 from bitbots_hcm.hcm_dsd.decisions import AbstractHCMDecisionElement
 
 

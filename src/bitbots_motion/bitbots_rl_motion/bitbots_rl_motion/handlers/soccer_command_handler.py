@@ -1,11 +1,11 @@
 import math
 
 import numpy as np
-from bitbots_core.msgs.bitbots_msgs import Kick
-from bitbots_core.msgs.geometry_msgs import PoseStamped, PoseWithCovarianceStamped
 
 from bitbots_core import Duration, Time
 from bitbots_core import LookupError as TfLookupError
+from bitbots_core.msgs.bitbots_msgs import Kick
+from bitbots_core.msgs.geometry_msgs import PoseStamped, PoseWithCovarianceStamped
 from bitbots_rl_motion.handlers import Handler
 
 

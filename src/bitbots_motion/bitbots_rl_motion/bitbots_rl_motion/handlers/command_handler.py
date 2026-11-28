@@ -1,6 +1,6 @@
 import numpy as np
-from bitbots_core.msgs.geometry_msgs import Twist
 
+from bitbots_core.msgs.geometry_msgs import Twist
 from bitbots_rl_motion.handlers import Handler
 
 

@@ -10,6 +10,7 @@ import tempfile
 from pathlib import Path
 
 import pytest
+
 from bitbots_core.msgs import foxglove, geometry_msgs, get_type, sensor_msgs, std_msgs
 from bitbots_core.msgs.bitbots_localization import ResetFilter
 from bitbots_core.msgs.bitbots_msgs import Kick, RobotControlState
@@ -186,6 +187,7 @@ def test_repeated_field_list_api():
 
 def test_numpify_msgify_roundtrip():
     import numpy as np
+
     from bitbots_core.geometry import msgify, numpify
     from bitbots_core.msgs.geometry_msgs import Point, Quaternion
 

@@ -1,4 +1,6 @@
-import sys, numpy as np
+import sys
+
+import numpy as np
 from PIL import Image
 
 img = np.asarray(Image.open(sys.argv[1]).convert("L")).astype(float)

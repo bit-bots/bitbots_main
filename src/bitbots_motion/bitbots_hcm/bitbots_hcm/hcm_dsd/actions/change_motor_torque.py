@@ -1,5 +1,4 @@
 from bitbots_core.msgs.bitbots_msgs import JointTorque
-
 from bitbots_hcm.hcm_dsd.actions import AbstractHCMActionElement
 
 

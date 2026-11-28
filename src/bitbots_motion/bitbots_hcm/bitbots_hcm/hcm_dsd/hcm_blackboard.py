@@ -1,11 +1,11 @@
 import numpy
+
+from bitbots_core import ActionClient, Future, Node, Time
 from bitbots_core.msgs.bitbots_msgs import TTS, JointTorque, PlayAnimation, RobotControlState, SetTeachingMode
 from bitbots_core.msgs.geometry_msgs import Twist
 from bitbots_core.msgs.livelybot_msg import PowerSwitch
 from bitbots_core.msgs.sensor_msgs import Imu, JointState
 from bitbots_core.msgs.std_msgs import Empty as EmptyMsg
-
-from bitbots_core import ActionClient, Future, Node, Time
 from bitbots_hcm.type_utils import T_RobotControlState
 
 

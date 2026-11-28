@@ -2,8 +2,9 @@
 
 from unittest.mock import MagicMock
 
-import bitbots_team_communication.robocup_extension_pb2 as Proto  # noqa: N812
 import pytest
+
+import bitbots_team_communication.robocup_extension_pb2 as Proto  # noqa: N812
 from bitbots_core.msgs.soccer_vision_attribute_msgs import Robot as RobotAttributes
 from bitbots_team_communication.converter.robocup_protocol_converter import RobocupProtocolConverter, TeamColor
 

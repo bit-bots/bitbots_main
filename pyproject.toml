@@ -17,3 +17,7 @@ ignore = ["E501", "UP007", "F722", "UP037"]
 # - pep8-naming conventions (`N`)
 # - pyupgrade prefer newer language constructs (`UP`)
 select = ["F", "E", "B", "W", "I001", "N", "UP"]
+
+[tool.ruff.lint.isort]
+# Explicit, so that all ruff versions (pixi and pre-commit) sort the workspace packages the same way
+known-first-party = ["bitbots_*", "dynamic_stack_decider", "game_controller_hsl", "piplus_*"]

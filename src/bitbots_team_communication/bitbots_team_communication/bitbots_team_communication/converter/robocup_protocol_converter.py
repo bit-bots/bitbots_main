@@ -1,9 +1,8 @@
 from enum import IntEnum
 
+import bitbots_team_communication.robocup_extension_pb2 as Proto  # noqa: N812
 from bitbots_core.msgs.bitbots_msgs import RobotRelative, Strategy
 from bitbots_core.msgs.soccer_vision_attribute_msgs import Robot as RobotAttributes
-
-import bitbots_team_communication.robocup_extension_pb2 as Proto  # noqa: N812
 from bitbots_team_communication.converter.message_to_team_data_converter import MessageToTeamDataConverter
 from bitbots_team_communication.converter.state_to_message_converter import StateToMessageConverter
 

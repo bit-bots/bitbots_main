@@ -1,8 +1,7 @@
 import threading
 
-from bitbots_utils.perf_timer import configure_output
-
 from bitbots_mujoco_sim.simulation import Simulation
+from bitbots_utils.perf_timer import configure_output
 
 
 def main():

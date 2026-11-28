@@ -1,9 +1,9 @@
 import math
 
 import numpy as np
-from bitbots_utils.transforms import quat2fused
 
 from bitbots_hcm.hcm_dsd.decisions import AbstractHCMDecisionElement
+from bitbots_utils.transforms import quat2fused
 
 
 class Fallen(AbstractHCMDecisionElement):

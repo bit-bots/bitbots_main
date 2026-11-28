@@ -9,13 +9,12 @@ import termios
 import threading
 import tty
 
+from bitbots_core import Node
 from bitbots_core.msgs.bitbots_msgs import HeadMode, JointCommand, MoveBall, PlayAnimation, SimulatorPush
 from bitbots_core.msgs.geometry_msgs import Twist, Vector3
 from bitbots_core.msgs.livelybot_msg import PowerSwitch
 from bitbots_core.msgs.sensor_msgs import JointState
 from bitbots_core.msgs.std_srvs import Empty
-
-from bitbots_core import Node
 
 msg = """
 Bit-Bots Teleop

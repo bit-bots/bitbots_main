@@ -7,6 +7,7 @@ os.environ["BB_ZENOH_CONNECT"] = ""  # in-process only
 os.environ.setdefault("BB_DOMAIN_ID", str(600 + os.getpid() % 1000))
 
 import pytest  # noqa: E402
+
 from bitbots_rl_motion.nodes.kick_ball_node import KickBallNode  # noqa: E402
 from bitbots_rl_motion.nodes.mjlab_getup_node import MjLabGetupNode  # noqa: E402
 from bitbots_rl_motion.nodes.mjlab_walk_node import MjLabWalkNode  # noqa: E402

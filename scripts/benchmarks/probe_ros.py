@@ -2,14 +2,14 @@
 
 import statistics
 import sys
-import time
-
 import threading
+import time
 
 import rclpy
 from rclpy.node import Node as RosNode
-from bitbots_msgs.msg import JointCommand
 from rosgraph_msgs.msg import Clock
+
+from bitbots_msgs.msg import JointCommand
 
 rclpy.init()
 node = RosNode("bench_probe")

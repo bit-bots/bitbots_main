@@ -1,5 +1,4 @@
 from bitbots_core.msgs.std_msgs import Bool
-
 from bitbots_rl_motion.handlers import Handler
 
 

@@ -3,6 +3,7 @@
 import os
 from dataclasses import dataclass, field
 
+from bitbots_core import Node, Time, param
 from bitbots_core.geometry import numpify
 from bitbots_core.msgs.bitbots_msgs import ManualPenalize, RobotControlState, SetTeachingMode
 from bitbots_core.msgs.builtin_interfaces import Time as TimeMsg
@@ -10,13 +11,11 @@ from bitbots_core.msgs.diagnostic_msgs import DiagnosticArray, DiagnosticStatus
 from bitbots_core.msgs.sensor_msgs import Imu, JointState
 from bitbots_core.msgs.std_msgs import Bool, Float32
 from bitbots_core.msgs.std_srvs import Empty, SetBool
-from bitbots_tts.speak import speak
-from dynamic_stack_decider.dsd import DSD
-
-from bitbots_core import Node, Time, param
 from bitbots_hcm import hcm_dsd
 from bitbots_hcm.hcm_dsd.hcm_blackboard import HcmBlackboard
 from bitbots_hcm.type_utils import T_RobotControlState
+from bitbots_tts.speak import speak
+from dynamic_stack_decider.dsd import DSD
 
 
 @dataclass

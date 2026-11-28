@@ -5,6 +5,11 @@ from pathlib import Path
 
 import mujoco
 import numpy as np
+from mujoco import viewer
+from transforms3d.euler import euler2quat, quat2euler
+from transforms3d.quaternions import qmult
+
+from bitbots_core import Node, Time, param
 from bitbots_core.msgs.bitbots_msgs import JointCommand, MoveBall, SimulatorPush
 from bitbots_core.msgs.foxglove import CameraCalibration, RawImage
 from bitbots_core.msgs.rosgraph_msgs import Clock
@@ -12,11 +17,6 @@ from bitbots_core.msgs.sensor_msgs import Imu, JointState
 from bitbots_core.msgs.std_msgs import Float32
 from bitbots_core.msgs.std_srvs import Empty
 from bitbots_core.paths import find_package
-from mujoco import viewer
-from transforms3d.euler import euler2quat, quat2euler
-from transforms3d.quaternions import qmult
-
-from bitbots_core import Node, Time, param
 from bitbots_mujoco_sim.robot import Robot
 
 BALL_JOINT_NAME = "ball-root"

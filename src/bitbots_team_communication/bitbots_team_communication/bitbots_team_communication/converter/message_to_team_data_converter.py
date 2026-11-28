@@ -2,11 +2,11 @@ from collections.abc import Iterable, MutableSequence, Sequence
 
 import numpy as np
 import transforms3d
-from bitbots_core.msgs.bitbots_msgs import RobotRelative, RobotRelativeArray, TeamData
-from bitbots_core.msgs.geometry_msgs import PoseWithCovariance
 from jaxtyping import Float64
 
 import bitbots_team_communication.robocup_extension_pb2 as Proto  # noqa: N812
+from bitbots_core.msgs.bitbots_msgs import RobotRelative, RobotRelativeArray, TeamData
+from bitbots_core.msgs.geometry_msgs import PoseWithCovariance
 
 # Row-major 6x6 covariance (fixed size field of a message or an array)
 Covariance = MutableSequence[float] | Float64[np.ndarray, "36"]

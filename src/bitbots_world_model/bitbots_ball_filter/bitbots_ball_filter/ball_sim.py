@@ -1,9 +1,9 @@
 #! /usr/bin/env python3
 import numpy as np
-from bitbots_core.msgs.geometry_msgs import PoseWithCovarianceStamped
-from bitbots_core.msgs.soccer_vision_3d_msgs import Ball, BallArray
 
 from bitbots_core import Node
+from bitbots_core.msgs.geometry_msgs import PoseWithCovarianceStamped
+from bitbots_core.msgs.soccer_vision_3d_msgs import Ball, BallArray
 
 
 class SimBall:

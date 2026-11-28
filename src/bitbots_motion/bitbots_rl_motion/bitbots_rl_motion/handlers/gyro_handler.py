@@ -1,6 +1,6 @@
 import numpy as np
-from bitbots_core.msgs.sensor_msgs import Imu
 
+from bitbots_core.msgs.sensor_msgs import Imu
 from bitbots_rl_motion.handlers import Handler
 
 

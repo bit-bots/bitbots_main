@@ -6,10 +6,9 @@ from pathlib import Path
 os.environ["BB_ZENOH_CONNECT"] = ""  # in-process only
 os.environ.setdefault("BB_DOMAIN_ID", str(700 + os.getpid() % 1000))
 
+from bitbots_core import Node  # noqa: E402
 from bitbots_core.msgs.bitbots_msgs import JointCommand, RobotControlState  # noqa: E402
 from bitbots_hcm.hcm import HcmNode  # noqa: E402
-
-from bitbots_core import Node  # noqa: E402
 
 CONFIG = Path(__file__).resolve().parents[2] / "config" / "hcm_piplus.yaml"
 

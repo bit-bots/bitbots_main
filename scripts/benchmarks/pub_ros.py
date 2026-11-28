@@ -1,9 +1,12 @@
 """ROS 2 input publisher: line point cloud (30 Hz) or robot arrays (200 Hz)."""
 
-import sys, numpy as np, rclpy
+import sys
+
+import numpy as np
+import rclpy
+import soccer_vision_3d_msgs.msg as sv3dm
 from rclpy.node import Node
 from sensor_msgs.msg import PointCloud2, PointField
-import soccer_vision_3d_msgs.msg as sv3dm
 
 mode = sys.argv[1]
 rclpy.init()

@@ -1,8 +1,12 @@
 """Core stack input publisher: same workloads as pub_ros.py."""
 
-import sys, numpy as np
+import sys
+
+import numpy as np
+
 from bitbots_core import Node
-from bitbots_core.msgs import foxglove, soccer_vision_3d_msgs as sv3dm
+from bitbots_core.msgs import foxglove
+from bitbots_core.msgs import soccer_vision_3d_msgs as sv3dm
 
 mode = sys.argv[1]
 node = Node("bench_pub", [])

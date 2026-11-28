@@ -9,12 +9,12 @@ os.environ["BB_ZENOH_CONNECT"] = ""  # in-process only
 os.environ.setdefault("BB_DOMAIN_ID", str(500 + os.getpid() % 1000))
 
 import pytest  # noqa: E402
+
+from bitbots_core import GoalStatus, Node, Qos, run_async  # noqa: E402
 from bitbots_core.msgs.bitbots_localization import ResetFilter  # noqa: E402
 from bitbots_core.msgs.bitbots_msgs import Kick  # noqa: E402
 from bitbots_core.msgs.geometry_msgs import TransformStamped  # noqa: E402
 from bitbots_core.msgs.std_msgs import Int32  # noqa: E402
-
-from bitbots_core import GoalStatus, Node, Qos, run_async  # noqa: E402
 
 
 def test_threaded_callbacks_run_concurrently():

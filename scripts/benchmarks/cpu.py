@@ -1,6 +1,8 @@
 """Prints the CPU time (s) used by the process matching argv[1] (exact comm or cmdline substring) over argv[2] seconds."""
 
-import os, sys, time
+import os
+import sys
+import time
 
 
 def find(pattern):

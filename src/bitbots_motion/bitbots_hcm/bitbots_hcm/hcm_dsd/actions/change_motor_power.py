@@ -1,5 +1,4 @@
 from bitbots_core.msgs.livelybot_msg import PowerSwitch
-
 from bitbots_hcm.hcm_dsd.actions import AbstractHCMActionElement
 
 
