@@ -3,7 +3,7 @@ import re
 from typing import Optional
 
 import yaml
-from rclpy.node import Node
+from bitbots_core import Node
 
 from dynamic_stack_decider.tree import ActionTreeElement, DecisionTreeElement, SequenceTreeElement, Tree
 
@@ -207,7 +207,7 @@ class DsdParser:
                 )
 
             if parameter_value.startswith("%"):
-                parameter_value = self.node.get_parameter(parameter_value[1:]).value if self.node is not None else None
+                parameter_value = self.node.get_param(parameter_value[1:]) if self.node is not None else None
                 parameter_dict[parameter_key] = parameter_value
             elif parameter_value.startswith("*"):
                 # This is a reference to the value specified in the subtree

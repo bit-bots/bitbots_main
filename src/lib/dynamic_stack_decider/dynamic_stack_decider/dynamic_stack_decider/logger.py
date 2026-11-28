@@ -1,5 +1,5 @@
-from rclpy import logging
+import logging
 
 
 def get_logger():
-    return logging.get_logger("dynamic_stack_decider")
+    return logging.getLogger("dynamic_stack_decider")
