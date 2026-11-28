@@ -1,0 +1,14 @@
+[project]
+name = "game_controller_hsl"
+version = "1.0.0"
+description = "Client of the RoboCup Humanoid League game controller (UDP), publishes the game state"
+requires-python = ">=3.12"
+dependencies = ["bitbots_core", "construct", "transforms3d"]
+
+[project.scripts]
+game_controller = "game_controller_hsl.receiver:main"
+sim_gamestate = "game_controller_hsl.sim_gamestate:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
