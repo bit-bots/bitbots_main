@@ -190,6 +190,7 @@ class JoyNode(Node):
         turn = msg.axes[self.config["walking"]["stick_left"]]
         if self.config["walking"]["duo_turn"]:
             turn -= msg.axes[self.config["walking"]["stick_right"]]
+            turn /= 2 # renormalize
         turn *= self.config["walking"]["gain_turn"]
 
         if turn != 0:
@@ -217,6 +218,7 @@ class JoyNode(Node):
 
         # head movement with right joystick
         if self.get_parameter("head").get_parameter_value().bool_value:
+            self.set_head_mode(HeadMode.DONT_MOVE)
             yaw_goal = float(
                 self.denormalize_joy(self.config["head"]["gain_yaw"], self.config["head"]["stick_yaw"], msg, -1)
             )
