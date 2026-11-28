@@ -1090,6 +1090,11 @@ impl NativePublisher {
         self.publisher.publish_bytes(data.as_bytes().to_vec(), stamp_ns).map_err(to_py_err)
     }
 
+    /// Whether any subscriber currently matches this publisher
+    fn has_subscribers(&self) -> bool {
+        self.publisher.has_subscribers()
+    }
+
     #[getter]
     fn topic(&self) -> String {
         self.publisher.topic().to_string()

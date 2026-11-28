@@ -1,0 +1,30 @@
+# MuJoCo simulation with the motion stack (core stack). Drive it with the keyboard teleop:
+#   python src/bitbots_misc/bitbots_teleop/scripts/teleop_keyboard.py
+args:
+  web: {default: "true", description: Use the web based simulation viewer (headless) instead of the native one}
+  rl_motion: {default: "true", description: Start the RL motion nodes (walking, kicking, getting up)}
+env:
+  BB_USE_SIM_TIME: "true"
+actions:
+  - include:
+      file: $(find bitbots_mujoco_sim)/launch/simulator.launch.yaml
+      args: {web: $(arg web)}
+  - include:
+      file: $(find bitbots_robot_description)/launch/load_robot_description.launch.yaml
+      args: {sim: "true"}
+  - include:
+      file: $(find bitbots_base_footprint)/launch/base_footprint.launch.yaml
+      args: {sim: "true"}
+  - include:
+      file: $(find bitbots_odometry)/launch/odometry.launch.yaml
+      args: {sim: "true"}
+  - include:
+      file: $(find bitbots_animation_server)/launch/animation.launch.yaml
+      args: {sim: "true"}
+  - include:
+      file: $(find bitbots_hcm)/launch/hcm.launch.yaml
+      args: {sim: "true"}
+  - include:
+      file: $(find bitbots_rl_motion)/launch/rl_motion.launch.yaml
+      args: {sim: "true"}
+      if: $(arg rl_motion)

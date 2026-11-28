@@ -209,6 +209,15 @@ impl RawPublisher {
     pub fn id(&self) -> u64 {
         self.0.id
     }
+
+    /// Whether any subscriber currently matches this publisher (e.g. to skip expensive debug messages)
+    pub fn has_subscribers(&self) -> bool {
+        let status = match &self.0.zpub {
+            ZPublisher::Plain(p) => p.matching_status().wait(),
+            ZPublisher::Latched(p) => p.matching_status().wait(),
+        };
+        status.map(|s| s.matching()).unwrap_or(true)
+    }
 }
 
 /// Typed publisher
@@ -224,6 +233,11 @@ impl<T> Clone for Publisher<T> {
 }
 
 impl<T: Msg> Publisher<T> {
+    /// Whether any subscriber currently matches this publisher
+    pub fn has_subscribers(&self) -> bool {
+        self.raw.has_subscribers()
+    }
+
     pub(crate) async fn declare(node: &Node, topic: &str, qos: Qos) -> Result<Self> {
         Ok(Self { raw: RawPublisher::declare(node, topic, T::TYPE_NAME, qos).await?, _type: PhantomData })
     }

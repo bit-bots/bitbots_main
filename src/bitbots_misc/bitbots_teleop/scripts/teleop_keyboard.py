@@ -9,17 +9,13 @@ import termios
 import threading
 import tty
 
-import rclpy
-from geometry_msgs.msg import Twist, Vector3
-from livelybot_msg.msg import PowerSwitch
-from rclpy.action import ActionClient
-from rclpy.node import Node
-from sensor_msgs.msg import JointState
-from std_srvs.srv import Empty
+from bitbots_core.msgs.bitbots_msgs import HeadMode, JointCommand, MoveBall, PlayAnimation, SimulatorPush
+from bitbots_core.msgs.geometry_msgs import Twist, Vector3
+from bitbots_core.msgs.livelybot_msg import PowerSwitch
+from bitbots_core.msgs.sensor_msgs import JointState
+from bitbots_core.msgs.std_srvs import Empty
 
-from bitbots_msgs.action import PlayAnimation
-from bitbots_msgs.msg import HeadMode, JointCommand
-from bitbots_msgs.srv import MoveBall, SimulatorPush
+from bitbots_core import Node
 
 msg = """
 Bit-Bots Teleop
@@ -116,12 +112,13 @@ ball_move_bindings = {
 class TeleopKeyboard(Node):
     def __init__(self):
         # create node
-        super().__init__("TeleopKeyboard")
+        # Callbacks run single threaded in a background thread, the keyboard loop in the main thread
+        super().__init__("TeleopKeyboard", mode="single")
 
         self.settings = termios.tcgetattr(sys.stdin)
 
         # Walking Part
-        self.pub = self.create_publisher(Twist, "cmd_vel", 1)
+        self.pub = self.publisher("cmd_vel", Twist, 1)
 
         self.head_yaw_pos = 0
         self.head_pitch_pos = 0
@@ -140,12 +137,12 @@ class TeleopKeyboard(Node):
         self.push_force_y = 0.0
 
         # Head Part
-        self.create_subscription(JointState, "joint_states", self.joint_state_cb, 1)
-        self.head_mode_pub = self.create_publisher(HeadMode, "head_mode", 1)
-        if self.get_parameter("use_sim_time").get_parameter_value().bool_value:
-            self.head_pub = self.create_publisher(JointCommand, "head_motor_goals", 1)
+        self.subscribe("joint_states", JointState, self.joint_state_cb, 1)
+        self.head_mode_pub = self.publisher("head_mode", HeadMode, 1)
+        if self.clock.is_sim_time:
+            self.head_pub = self.publisher("head_motor_goals", JointCommand, 1)
         else:
-            self.head_pub = self.create_publisher(JointCommand, "joint_command", 1)
+            self.head_pub = self.publisher("joint_command", JointCommand, 1)
 
         self.head_msg = JointCommand()
         self.head_msg.max_torques = [-1.0] * 2
@@ -159,23 +156,23 @@ class TeleopKeyboard(Node):
         self.head_yaw_step = 0.05
         self.head_pitch_step = 0.05
 
-        self.power_switch_pub = self.create_publisher(PowerSwitch, "/power_switch_control", 10)
+        self.power_switch_pub = self.publisher("/power_switch_control", PowerSwitch, 10)
 
-        self.reset_robot = self.create_client(Empty, "/reset_pose")
-        self.reset_ball = self.create_client(Empty, "/reset_ball")
-        self.move_ball = self.create_client(MoveBall, "/move_ball")
-        self.simulator_push = self.create_client(SimulatorPush, "/simulator_push")
+        self.reset_robot = self.client("/reset_pose", Empty)
+        self.reset_ball = self.client("/reset_ball", Empty)
+        self.move_ball = self.client("/move_ball", MoveBall)
+        self.simulator_push = self.client("/simulator_push", SimulatorPush)
 
         self.frame_prefix = "" if os.environ.get("ROS_NAMESPACE") is None else os.environ.get("ROS_NAMESPACE") + "/"
 
-        self.animation_client = ActionClient(self, PlayAnimation, "animation")
-        if not self.animation_client.wait_for_server(timeout_sec=5.0):
-            self.get_logger().error("Animation action server not available after waiting 5 seconds")
+        self.animation_client = self.action_client("animation", PlayAnimation)
+        if not self.animation_client.wait_for_server(timeout=5.0):
+            self.log.error("Animation action server not available after waiting 5 seconds")
 
         # The kick is currently disabled
         # self.kick_client = ActionClient(self, Kick, "dynamic_kick")
         # if not self.kick_client.wait_for_server(timeout_sec=0.1):
-        #    self.get_logger().error("Kick action server not available after waiting 5 seconds")
+        #    self.log.error("Kick action server not available after waiting 5 seconds")
 
         print(msg)
 
@@ -363,12 +360,10 @@ class TeleopKeyboard(Node):
 
 
 if __name__ == "__main__":
-    rclpy.init(args=None)
     node = TeleopKeyboard()
     # necessary so that sleep in loop() is not blocking
-    thread = threading.Thread(target=rclpy.spin, args=(node,), daemon=True)
+    thread = threading.Thread(target=node.spin, daemon=True)
     thread.start()
     node.loop()
 
-    node.destroy_node()
-    rclpy.shutdown()
+    node.shutdown()

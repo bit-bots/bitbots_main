@@ -124,6 +124,14 @@ class Publisher(Generic[M]):
         """Publishes a message (serialized in Rust)."""
         self._native.publish(msg)
 
+    def has_subscribers(self) -> bool:
+        """Whether any subscriber currently matches (e.g. to skip expensive debug messages)."""
+        return self._native.has_subscribers()
+
+    def get_subscription_count(self) -> int:
+        """1 if any subscriber matches, else 0 (rclpy compatible check for ``!= 0``)."""
+        return int(self._native.has_subscribers())
+
 
 class Future(Generic[T]):
     """Result of an asynchronous call. Callbacks are run by ``spin``."""

@@ -439,6 +439,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "bitbots_extrinsic_calibration"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bitbots_core",
+ "nalgebra",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "bitbots_launch"
 version = "0.1.0"
 dependencies = [

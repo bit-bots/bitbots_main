@@ -1,0 +1,17 @@
+[package]
+name = "bitbots_extrinsic_calibration"
+description = "Publishes the calibrated camera and IMU frames (offsets can be changed at runtime)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "extrinsic_calibration"
+path = "src/main.rs"
+
+[dependencies]
+bitbots_core.workspace = true
+tokio.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+nalgebra.workspace = true

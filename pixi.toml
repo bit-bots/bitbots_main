@@ -12,6 +12,7 @@ version = "0.1.0"
 
 [tasks]
 zenoh = "ros2 run rmw_zenoh_cpp rmw_zenohd"
+sim = {cmd = "bb launch bitbots_bringup sim_motion.launch.yaml", description = "Starts the MuJoCo simulation with the motion stack (core stack). Drive with: python src/bitbots_misc/bitbots_teleop/scripts/teleop_keyboard.py"}
 viz = {cmd = "python -m bitbots_viz", cwd = "src/bitbots_misc/bitbots_viz", description = "Starts the viser based 3D visualization on http://localhost:8080 (replaces RViz2)."}
 web = {cmd = "bb-web", description = "Starts the web based introspection on http://localhost:8090 (replaces rqt)."}
 router = {cmd = "bb router", description = "Runs the zenoh router of the core stack (needed for discovery between processes)."}

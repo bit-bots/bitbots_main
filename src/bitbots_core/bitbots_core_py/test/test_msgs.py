@@ -172,3 +172,13 @@ def test_no_memory_growth_with_cached_views():
     gc.collect()
     after = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     assert after - before < 10_000, f"max RSS grew by {after - before} KiB"
+
+
+def test_repeated_field_list_api():
+    js = sensor_msgs.JointState(name=["a", "b", "a"], position=[1.0, 2.0])
+    assert js.name.index("b") == 1 and js.name.index("a", 1) == 2
+    assert js.name.count("a") == 2 and "b" in js.name and "c" not in js.name
+    assert list(reversed(js.position)) == [2.0, 1.0]
+    assert js.position + [3.0] == [1.0, 2.0, 3.0] and [0.0] + js.position == [0.0, 1.0, 2.0]
+    with pytest.raises(ValueError):
+        js.name.index("c")

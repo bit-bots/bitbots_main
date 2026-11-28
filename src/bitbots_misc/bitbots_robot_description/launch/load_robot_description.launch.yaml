@@ -10,3 +10,6 @@ actions:
       params:
         - urdf_file: $(find piplus_description)/urdf/pi_plus_22dof.urdf.xacro
       respawn: true
+  - include:
+      file: $(find bitbots_extrinsic_calibration)/launch/calibration.launch.yaml
+      args: {sim: $(arg sim)}

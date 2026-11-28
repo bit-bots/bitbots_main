@@ -470,6 +470,61 @@ impl RepeatedField {
         self.ops.replace_range(0, len, PyTuple::empty(py).as_any())
     }
 
+    /// Index of the first element equal to `value` (like `list.index`)
+    #[pyo3(signature = (value, start = 0, stop = None))]
+    fn index(&self, py: Python<'_>, value: &Bound<'_, PyAny>, start: isize, stop: Option<isize>) -> PyResult<usize> {
+        let len = self.ops.len()? as isize;
+        let clamp = |i: isize| if i < 0 { (i + len).max(0) } else { i.min(len) } as usize;
+        let (start, stop) = (clamp(start), clamp(stop.unwrap_or(len)));
+        for i in start..stop {
+            if self.ops.get(py, i)?.bind(py).eq(value)? {
+                return Ok(i);
+            }
+        }
+        Err(pyo3::exceptions::PyValueError::new_err("value is not in the list"))
+    }
+
+    /// Number of elements equal to `value`
+    fn count(&self, py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<usize> {
+        let mut n = 0;
+        for i in 0..self.ops.len()? {
+            if self.ops.get(py, i)?.bind(py).eq(value)? {
+                n += 1;
+            }
+        }
+        Ok(n)
+    }
+
+    fn __contains__(&self, py: Python<'_>, value: &Bound<'_, PyAny>) -> PyResult<bool> {
+        Ok(self.count(py, value)? > 0)
+    }
+
+    fn __reversed__(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let mut items = self.items(py)?;
+        items.reverse();
+        Ok(PyList::new(py, items)?.try_iter()?.into_any().unbind())
+    }
+
+    /// Concatenation returns a plain list
+    fn __add__(&self, py: Python<'_>, other: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        let list = PyList::new(py, self.items(py)?)?;
+        for item in other.try_iter()? {
+            list.append(item?)?;
+        }
+        Ok(list.into_any().unbind())
+    }
+
+    fn __radd__(&self, py: Python<'_>, other: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        let list = PyList::empty(py);
+        for item in other.try_iter()? {
+            list.append(item?)?;
+        }
+        for item in self.items(py)? {
+            list.append(item)?;
+        }
+        Ok(list.into_any().unbind())
+    }
+
     /// Returns the elements as a plain Python list
     fn to_list(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         Ok(PyList::new(py, self.items(py)?)?.into_any().unbind())
