@@ -1,0 +1,12 @@
+<launch>
+    <!-- Original ROS 2 equivalent of bitbots_bringup/launch/sim_motion.launch.yaml (built from main) -->
+    <include file="$(find-pkg-share bitbots_mujoco_sim)/launch/simulator.launch">
+        <arg name="web" value="true"/>
+    </include>
+    <include file="$(find-pkg-share bitbots_robot_description)/launch/load_robot_description.launch">
+        <arg name="sim" value="true"/>
+    </include>
+    <include file="$(find-pkg-share bitbots_bringup)/launch/motion.launch">
+        <arg name="sim" value="true"/>
+    </include>
+</launch>

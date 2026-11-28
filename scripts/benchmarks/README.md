@@ -9,3 +9,7 @@ Run inside the pixi environment from the repository root, with `B=scripts/benchm
   (`THREADS` sets the rayon pool of the Rust node)
 - `run_{ros,core}_rf.sh`: robot filter with a high rate robot detection input
 - `attr.py`: cost of message construction and field access in Python
+- `run_{core,ros}_sim.sh`: MuJoCo sim with the motion stack while walking; prints the CPU usage of every launched
+  node (`cpu_tree.py`), the HCM hop latency (`walking_motor_goals` -> `joint_command`, matched by stamp) and the real
+  time factor (`probe_{core,ros}.py`). The ROS variant needs the original stack built from `main` in a separate
+  worktree `$W` (`git worktree add $W main`, then `colcon build` there) and uses `ros_sim_motion.launch`.

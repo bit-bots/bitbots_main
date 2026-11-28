@@ -1,5 +1,6 @@
 import sys, numpy as np
 from PIL import Image
+
 img = np.asarray(Image.open(sys.argv[1]).convert("L")).astype(float)
 h, w = img.shape
 truth = (-1.0, 0.6, 0.4)
