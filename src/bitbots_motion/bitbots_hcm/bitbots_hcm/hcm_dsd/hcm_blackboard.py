@@ -1,4 +1,3 @@
-
 import numpy
 from bitbots_core.msgs.bitbots_msgs import TTS, JointTorque, PlayAnimation, RobotControlState, SetTeachingMode
 from bitbots_core.msgs.geometry_msgs import Twist

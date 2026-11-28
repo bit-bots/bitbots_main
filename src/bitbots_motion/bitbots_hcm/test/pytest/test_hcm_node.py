@@ -34,3 +34,21 @@ def test_hcm_starts_and_routes_goals():
         assert isinstance(hcm.current_state, int)
     finally:
         node.shutdown()
+
+
+def test_complain_speaks_with_core_publisher():
+    """The fallen branch complains before waiting; a failing speak action blocked standing up."""
+    from bitbots_core.msgs.bitbots_msgs import TTS
+    from bitbots_hcm.hcm_dsd.actions.speak import Complain, Speak
+
+    node = Node("hcm_speak_test", args=[], mode="single")
+    try:
+        blackboard = type("Blackboard", (), {"node": node, "speak_publisher": node.publisher("speak", TTS, 10)})()
+        popped = []
+        for cls, params in ((Speak, {"text": "hello_world"}), (Complain, {})):
+            action = cls(blackboard, None, params)
+            action.pop = lambda: popped.append(True)
+            action.perform()
+        assert len(popped) == 2
+    finally:
+        node.shutdown()
