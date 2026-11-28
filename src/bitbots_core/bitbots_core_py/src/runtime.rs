@@ -402,6 +402,13 @@ impl NativeNode {
         Ok(block_on(py, async move { node.graph_contains(&kind, &name).await }))
     }
 
+    /// All graph entities (nodes, publishers, subscribers, services, actions) as JSON list
+    fn graph_entities(&self, py: Python<'_>) -> PyResult<String> {
+        let ctx = self.node.context().clone();
+        let entities = block_on(py, async move { bitbots_core::graph::snapshot(&ctx).await }).map_err(to_py_err)?;
+        serde_json::to_string(&entities).map_err(to_py_err)
+    }
+
     /// Waits (wall time) until an entity is available
     fn wait_for_graph(&self, py: Python<'_>, kind: &str, name: &str, timeout: f64) -> PyResult<bool> {
         let name = self.node.resolve(name).map_err(to_py_err)?;

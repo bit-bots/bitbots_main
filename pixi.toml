@@ -12,6 +12,8 @@ version = "0.1.0"
 
 [tasks]
 zenoh = "ros2 run rmw_zenoh_cpp rmw_zenohd"
+viz = {cmd = "python -m bitbots_viz", cwd = "src/bitbots_misc/bitbots_viz", description = "Starts the viser based 3D visualization on http://localhost:8080 (replaces RViz2)."}
+web = {cmd = "bb-web", description = "Starts the web based introspection on http://localhost:8090 (replaces rqt)."}
 router = {cmd = "bb router", description = "Runs the zenoh router of the core stack (needed for discovery between processes)."}
 deploy = {cmd = "scripts/deploy_robots.py", description = "Deploys the current environment."}
 

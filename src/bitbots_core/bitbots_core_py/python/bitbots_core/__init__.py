@@ -393,6 +393,16 @@ class Node:
         """Calls ``callback()`` every ``period`` seconds of clock time (simulation time aware)."""
         return self._native.create_timer(period, callback)
 
+    def graph(self) -> list[dict[str, Any]]:
+        """All entities of the communication graph (``kind``: node, pub, sub, srv, act)."""
+        import json
+
+        return json.loads(self._native.graph_entities())
+
+    def topics(self) -> dict[str, str]:
+        """Published topics and their types."""
+        return {e["name"]: e["type_name"] for e in self.graph() if e["kind"] == "pub"}
+
     def destroy(self, handle: int) -> None:
         """Removes a subscription or timer."""
         self._native.destroy(handle)
