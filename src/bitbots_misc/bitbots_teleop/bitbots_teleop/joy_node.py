@@ -36,30 +36,26 @@ HEAD_CONTROL_MODES = tuple(HeadControlMode)
 def compute_kick_from_stick(
     raw_x: float,
     raw_y: float,
-    deadzone: float,
     min_strength: float,
     max_strength: float,
 ) -> Optional[tuple[float, float, float]]:
     """Compute unit kick direction (x, y) in robot frame and kick strength from joystick axes.
 
-    Returns None when the stick deflection magnitude is within the deadzone.
+    Returns None when the stick input is exactly zero.
     """
-    if not (0.0 <= deadzone < 1.0):
-        raise ValueError(f"Kick deadzone must satisfy 0.0 <= deadzone < 1.0, got {deadzone}")
     if not (0.0 <= min_strength <= max_strength):
         raise ValueError(
             f"Kick strength range must satisfy 0.0 <= min_strength <= max_strength, got [{min_strength}, {max_strength}]"
         )
 
-    magnitude = math.hypot(raw_x, raw_y)
-    if magnitude <= deadzone:
+    if raw_x == 0.0 and raw_y == 0.0:
         return None
 
+    magnitude = math.hypot(raw_x, raw_y)
     dir_x = raw_x / magnitude
     dir_y = raw_y / magnitude
     clamped_magnitude = min(magnitude, 1.0)
-    normalized = (clamped_magnitude - deadzone) / (1.0 - deadzone)
-    strength = min_strength + normalized * (max_strength - min_strength)
+    strength = min_strength + clamped_magnitude * (max_strength - min_strength)
     return (dir_x, dir_y, strength)
 
 
@@ -92,7 +88,6 @@ class JoyNode(Node):
             self.declare_parameter(f"{controller_type}.kick.btn_kick", 5)
             self.declare_parameter(f"{controller_type}.kick.stick_x", 4)
             self.declare_parameter(f"{controller_type}.kick.stick_y", 3)
-            self.declare_parameter(f"{controller_type}.kick.deadzone", 0.1)
             self.declare_parameter(f"{controller_type}.kick.min_strength", 1.0)
             self.declare_parameter(f"{controller_type}.kick.max_strength", 5.0)
             self.declare_parameter(f"{controller_type}.kick.timeout", -1.0)
@@ -165,9 +160,6 @@ class JoyNode(Node):
             "stick_y": self.get_parameter(f"{selected_controller_type}.kick.stick_y")
             .get_parameter_value()
             .integer_value,
-            "deadzone": self.get_parameter(f"{selected_controller_type}.kick.deadzone")
-            .get_parameter_value()
-            .double_value,
             "min_strength": self.get_parameter(f"{selected_controller_type}.kick.min_strength")
             .get_parameter_value()
             .double_value,
@@ -301,8 +293,6 @@ class JoyNode(Node):
         for key in ("btn_kick", "stick_x", "stick_y"):
             if kick_cfg[key] < 0:
                 raise ValueError(f"Kick parameter '{key}' must be non-negative, got {kick_cfg[key]}")
-        if not (0.0 <= kick_cfg["deadzone"] < 1.0):
-            raise ValueError(f"Kick deadzone must satisfy 0.0 <= deadzone < 1.0, got {kick_cfg['deadzone']}")
         if kick_cfg["min_strength"] < 0.0 or kick_cfg["max_strength"] < kick_cfg["min_strength"]:
             raise ValueError(
                 f"Kick strength range must satisfy 0.0 <= min_strength <= max_strength, "
@@ -334,7 +324,6 @@ class JoyNode(Node):
         kick_cmd = compute_kick_from_stick(
             raw_x,
             raw_y,
-            kick_cfg["deadzone"],
             kick_cfg["min_strength"],
             kick_cfg["max_strength"],
         )
@@ -541,19 +530,16 @@ class JoyNode(Node):
         msg.head_mode = mode
         self.head_mode_pub.publish(msg)
 
-    def denormalize_joy(self, gain, axis, msg: Joy, deadzone=0.0):
-        if abs(msg.axes[axis]) > deadzone:
-            return gain * msg.axes[axis]
-        else:
-            return 0
+    def denormalize_joy(self, gain, axis, msg: Joy):
+        return gain * msg.axes[axis]
 
     def joy_cb(self, msg: Joy):
         # forward and sideward walking with left joystick
         self.walk_msg.linear.x = float(
-            self.denormalize_joy(self.config["walking"]["gain_x"], self.config["walking"]["stick_x"], msg, 0.01)
+            self.denormalize_joy(self.config["walking"]["gain_x"], self.config["walking"]["stick_x"], msg)
         )
         self.walk_msg.linear.y = float(
-            self.denormalize_joy(self.config["walking"]["gain_y"], self.config["walking"]["stick_y"], msg, 0.01)
+            self.denormalize_joy(self.config["walking"]["gain_y"], self.config["walking"]["stick_y"], msg)
         )
 
         # angular walking with shoulder buttons
@@ -602,8 +588,8 @@ class JoyNode(Node):
                     throttle_duration_sec=5.0,
                 )
             else:
-                yaw_goal = float(self.denormalize_joy(self.config["head"]["gain_yaw"], stick_yaw_idx, msg, -1))
-                pitch_goal = float(self.denormalize_joy(self.config["head"]["gain_pitch"], stick_pitch_idx, msg, -1))
+                yaw_goal = float(self.denormalize_joy(self.config["head"]["gain_yaw"], stick_yaw_idx, msg))
+                pitch_goal = float(self.denormalize_joy(self.config["head"]["gain_pitch"], stick_pitch_idx, msg))
 
                 self.head_msg.joint_names = ["head_yaw_joint", "head_pitch_joint"]
                 self.head_msg.positions = [yaw_goal, pitch_goal]

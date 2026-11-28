@@ -41,42 +41,44 @@ def _make_joy(axes=None, buttons=None) -> Joy:
     return msg
 
 
-def test_compute_kick_from_stick_centered_and_deadzone():
-    assert compute_kick_from_stick(0.0, 0.0, 0.1, 1.0, 5.0) is None
-    assert compute_kick_from_stick(0.05, 0.05, 0.1, 1.0, 5.0) is None
-    assert compute_kick_from_stick(0.1, 0.0, 0.1, 1.0, 5.0) is None
+def test_compute_kick_from_stick_exact_zero():
+    assert compute_kick_from_stick(0.0, 0.0, 1.0, 5.0) is None
+    # Non-zero inputs are not filtered out by a deadzone in joy_node
+    res = compute_kick_from_stick(0.05, 0.0, 1.0, 5.0)
+    assert res is not None
+    assert res == pytest.approx((1.0, 0.0, 1.2))
 
 
 def test_compute_kick_from_stick_cardinal_directions():
     # +x forward
-    res = compute_kick_from_stick(1.0, 0.0, 0.1, 1.0, 5.0)
+    res = compute_kick_from_stick(1.0, 0.0, 1.0, 5.0)
     assert res is not None
     assert res == pytest.approx((1.0, 0.0, 5.0))
 
     # +y left
-    res = compute_kick_from_stick(0.0, 1.0, 0.1, 1.0, 5.0)
+    res = compute_kick_from_stick(0.0, 1.0, 1.0, 5.0)
     assert res is not None
     assert res == pytest.approx((0.0, 1.0, 5.0))
 
     # -y right
-    res = compute_kick_from_stick(0.0, -1.0, 0.1, 1.0, 5.0)
+    res = compute_kick_from_stick(0.0, -1.0, 1.0, 5.0)
     assert res is not None
     assert res == pytest.approx((0.0, -1.0, 5.0))
 
     # -x backward
-    res = compute_kick_from_stick(-1.0, 0.0, 0.1, 1.0, 5.0)
+    res = compute_kick_from_stick(-1.0, 0.0, 1.0, 5.0)
     assert res is not None
     assert res == pytest.approx((-1.0, 0.0, 5.0))
 
 
 def test_compute_kick_from_stick_linear_strength_and_diagonal_clamp():
-    # Midpoint between deadzone=0.1 and 1.0 is magnitude=0.55 -> strength=3.0
-    res = compute_kick_from_stick(0.55, 0.0, 0.1, 1.0, 5.0)
+    # Midpoint magnitude=0.5 -> strength=3.0
+    res = compute_kick_from_stick(0.5, 0.0, 1.0, 5.0)
     assert res is not None
     assert res == pytest.approx((1.0, 0.0, 3.0))
 
     # Square-gated diagonal (1.0, 1.0) has magnitude sqrt(2) > 1.0 -> clamped to max_strength
-    res = compute_kick_from_stick(1.0, 1.0, 0.1, 1.0, 5.0)
+    res = compute_kick_from_stick(1.0, 1.0, 1.0, 5.0)
     assert res is not None
     expected_coord = math.sqrt(0.5)
     assert res == pytest.approx((expected_coord, expected_coord, 5.0))
@@ -84,13 +86,9 @@ def test_compute_kick_from_stick_linear_strength_and_diagonal_clamp():
 
 def test_compute_kick_from_stick_invalid_parameters():
     with pytest.raises(ValueError):
-        compute_kick_from_stick(1.0, 0.0, -0.1, 1.0, 5.0)
+        compute_kick_from_stick(1.0, 0.0, -1.0, 5.0)
     with pytest.raises(ValueError):
-        compute_kick_from_stick(1.0, 0.0, 1.0, 1.0, 5.0)
-    with pytest.raises(ValueError):
-        compute_kick_from_stick(1.0, 0.0, 0.1, -1.0, 5.0)
-    with pytest.raises(ValueError):
-        compute_kick_from_stick(1.0, 0.0, 0.1, 5.0, 1.0)
+        compute_kick_from_stick(1.0, 0.0, 5.0, 1.0)
 
 
 @pytest.fixture
@@ -126,9 +124,9 @@ def test_joy_node_rl_kick_rising_edge_and_lifecycle(rclpy_context):
         goal_handle.get_result_async.return_value = result_future
         mock_client.send_goal_async.return_value = send_future
 
-        # Press kick with stick deflected halfway forward-left (x=0.55, y=0.0)
+        # Press kick with stick deflected halfway forward (x=0.5, y=0.0)
         axes = [0.0] * 8
-        axes[4] = 0.55  # stick_x (+forward)
+        axes[4] = 0.5  # stick_x (+forward)
         axes[3] = 0.0  # stick_y (+left)
         buttons = [0] * 11
         buttons[5] = 1  # btn_kick
@@ -482,7 +480,6 @@ def test_controller_yaml_loads_for_all_profiles(rclpy_context):
                 "btn_kick",
                 "stick_x",
                 "stick_y",
-                "deadzone",
                 "min_strength",
                 "max_strength",
                 "timeout",

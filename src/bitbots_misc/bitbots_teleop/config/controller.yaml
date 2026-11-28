@@ -22,7 +22,6 @@
         btn_kick: 5
         stick_x: 4
         stick_y: 3
-        deadzone: 0.1
         min_strength: 1.0
         max_strength: 5.0
         timeout: -1.0
@@ -54,7 +53,6 @@
         btn_kick: 5
         stick_x: 4
         stick_y: 3
-        deadzone: 0.1
         min_strength: 1.0
         max_strength: 5.0
         timeout: -1.0
