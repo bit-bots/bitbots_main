@@ -40,6 +40,10 @@ pub struct ContextOptions {
     pub use_sim_time: Option<bool>,
     /// Zenoh config to use instead of the default/env configuration
     pub zenoh_config: Option<zenoh::Config>,
+    /// Observing tool (CLI, web UI): connects as zenoh client through the router instead of joining the peer
+    /// mesh. Graph queries of a new peer miss entities until its direct connections are established, a client
+    /// gets complete answers from the router right away. Ignored without a router.
+    pub tool: bool,
 }
 
 pub(crate) struct ContextInner {
@@ -59,8 +63,8 @@ fn env_flag(name: &str) -> Option<bool> {
     std::env::var(name).ok().map(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
 }
 
-/// Builds the zenoh configuration from the environment
-pub fn zenoh_config_from_env() -> Result<zenoh::Config> {
+/// Builds the zenoh configuration from the environment (`tool`: see [`ContextOptions::tool`])
+pub fn zenoh_config_from_env(tool: bool) -> Result<zenoh::Config> {
     if let Ok(path) = std::env::var(env::ZENOH_CONFIG) {
         return zenoh::Config::from_file(&path).map_err(|e| anyhow::anyhow!("Invalid zenoh config {path}: {e}"));
     }
@@ -71,6 +75,13 @@ pub fn zenoh_config_from_env() -> Result<zenoh::Config> {
     let set = |config: &mut zenoh::Config, key: &str, value: String| {
         config.insert_json5(key, &value).map_err(|e| anyhow::anyhow!("Invalid zenoh config {key}={value}: {e}"))
     };
+    if tool && !endpoints.is_empty() {
+        set(&mut config, "mode", "\"client\"".into())?;
+        set(&mut config, "connect/endpoints", serde_json::to_string(&endpoints)?)?;
+        set(&mut config, "scouting/multicast/enabled", "false".into())?;
+        set(&mut config, "timestamping/enabled", "{ router: true, peer: true, client: true }".into())?;
+        return Ok(config);
+    }
     // Same topology as rmw_zenoh: peers find each other through the router (gossip) and connect directly
     // on the same host. The router forwards between peers that are not directly connected (e.g. other
     // hosts). Multicast scouting is disabled to avoid cross-talk between robots.
@@ -126,7 +137,7 @@ impl Context {
         let custom_config = options.zenoh_config.is_some();
         let config = match options.zenoh_config {
             Some(c) => c,
-            None => zenoh_config_from_env()?,
+            None => zenoh_config_from_env(options.tool)?,
         };
         let session = zenoh::open(config).await.map_err(|e| anyhow::anyhow!("Failed to open zenoh session: {e}"))?;
         let standalone = std::env::var(env::ZENOH_CONNECT).is_ok_and(|v| v.trim().is_empty());
@@ -182,9 +193,14 @@ impl Context {
             .map_err(|e| anyhow::anyhow!("{e}"))?;
         // Unique domain so parallel tests do not interfere
         let domain = 1_000_000 + (std::process::id() % 1_000_000);
-        Self::new(ContextOptions { domain: Some(domain), use_sim_time: Some(use_sim_time), zenoh_config: Some(config) })
-            .await
-            .context("Failed to create local context")
+        Self::new(ContextOptions {
+            domain: Some(domain),
+            use_sim_time: Some(use_sim_time),
+            zenoh_config: Some(config),
+            tool: false,
+        })
+        .await
+        .context("Failed to create local context")
     }
 
     pub fn session(&self) -> &Session {

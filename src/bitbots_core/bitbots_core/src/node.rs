@@ -512,10 +512,27 @@ where
     F: FnOnce(Node) -> Fut,
     Fut: std::future::Future<Output = Result<()>>,
 {
+    run_impl(default_name, args, false, main)
+}
+
+/// Like [`run_with_args`] for observing tools such as the web UI (see [`ContextOptions::tool`])
+pub fn run_tool_with_args<F, Fut>(default_name: &str, args: NodeArgs, main: F) -> Result<()>
+where
+    F: FnOnce(Node) -> Fut,
+    Fut: std::future::Future<Output = Result<()>>,
+{
+    run_impl(default_name, args, true, main)
+}
+
+fn run_impl<F, Fut>(default_name: &str, args: NodeArgs, tool: bool, main: F) -> Result<()>
+where
+    F: FnOnce(Node) -> Fut,
+    Fut: std::future::Future<Output = Result<()>>,
+{
     let options = NodeOptions::from_args(default_name, &args);
     let runtime = crate::rt::build_runtime(&options.name, args.worker_threads, args.rt_priority, &args.cpus)?;
     runtime.block_on(async move {
-        let ctx = Context::new(ContextOptions { use_sim_time: args.use_sim_time, ..Default::default() }).await?;
+        let ctx = Context::new(ContextOptions { use_sim_time: args.use_sim_time, tool, ..Default::default() }).await?;
         let node = Node::new(&ctx, options).await.context("Failed to create node")?;
         crate::log::init(&node, args.log_level.as_deref());
         tracing::info!("Started {} (domain {}, {:?})", node.fqn(), ctx.domain(), ctx.clock());

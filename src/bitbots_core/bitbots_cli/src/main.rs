@@ -219,7 +219,9 @@ fn main() -> Result<()> {
         if let Command::Router { listen } = cli.command {
             return tools::router(listen).await;
         }
-        let ctx = Context::new(ContextOptions { use_sim_time: Some(cli.use_sim_time), ..Default::default() }).await?;
+        let ctx =
+            Context::new(ContextOptions { use_sim_time: Some(cli.use_sim_time), tool: true, ..Default::default() })
+                .await?;
         let mut options = NodeOptions::new(&format!("bb_cli_{}", std::process::id()));
         options.language = "cli";
         let node = Node::new(&ctx, options).await?;

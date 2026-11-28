@@ -46,7 +46,7 @@ pub mod time;
 pub use bitbots_msgs as msgs;
 pub use bitbots_params_derive::Params;
 pub use context::Context;
-pub use node::{Node, NodeArgs, NodeOptions, run, run_with_args};
+pub use node::{Node, NodeArgs, NodeOptions, run, run_tool_with_args, run_with_args};
 pub use pubsub::{Publisher, Qos, Subscriber};
 pub use rt::compute;
 pub use time::{Clock, Time};
