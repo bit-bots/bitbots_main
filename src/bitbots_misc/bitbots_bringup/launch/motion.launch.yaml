@@ -1,0 +1,28 @@
+# Motion stack: hardware interface (unless simulated), base footprint, odometry, animation server, RL motion, HCM
+args:
+  sim: {default: "false", description: Run in simulation (no hardware interface, simulation time)}
+  viz: {default: "false", description: Visualization only (disables the hardware checks of the HCM)}
+  rl_motion: {default: "true", description: Start the RL motion nodes (walking, kicking, getting up)}
+  hardware: {default: "true", description: Start the hardware interface (false to run it separately, e.g. emulated)}
+env:
+  BB_USE_SIM_TIME: $(arg sim)
+actions:
+  - include:
+      file: $(find bitbots_livelybot)/launch/lowlevel.launch.yaml
+      if: $(and $(arg hardware) $(not $(or $(arg sim) $(arg viz))))
+  - include:
+      file: $(find bitbots_base_footprint)/launch/base_footprint.launch.yaml
+      args: {sim: $(arg sim)}
+  - include:
+      file: $(find bitbots_odometry)/launch/odometry.launch.yaml
+      args: {sim: $(arg sim)}
+  - include:
+      file: $(find bitbots_animation_server)/launch/animation.launch.yaml
+      args: {sim: $(arg sim)}
+  - include:
+      file: $(find bitbots_rl_motion)/launch/rl_motion.launch.yaml
+      args: {sim: $(arg sim)}
+      if: $(arg rl_motion)
+  - include:
+      file: $(find bitbots_hcm)/launch/hcm.launch.yaml
+      args: {sim: $(arg sim), viz: $(arg viz)}

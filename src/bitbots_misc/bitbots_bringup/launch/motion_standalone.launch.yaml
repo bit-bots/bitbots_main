@@ -1,0 +1,22 @@
+# Motion stack on the robot without the high level software (behavior, vision, ...):
+#   pixi run -e robot motion
+args:
+  sim: {default: "false", description: Run in simulation (use sim_motion.launch.yaml to also start the simulator)}
+  viz: {default: "false", description: Visualization only (no hardware, the HCM ignores the hardware checks)}
+  rl_motion: {default: "true", description: Start the RL motion nodes (walking, kicking, getting up)}
+  hardware: {default: "true", description: Start the hardware interface (false to run it separately, e.g. emulated)}
+env:
+  BB_USE_SIM_TIME: $(arg sim)
+actions:
+  - include:
+      file: $(find bitbots_parameter_blackboard)/launch/parameter_blackboard.launch.yaml
+      args: {sim: $(arg sim)}
+  - include:
+      file: $(find bitbots_robot_description)/launch/load_robot_description.launch.yaml
+      args: {sim: $(arg sim)}
+  - include:
+      file: $(find bitbots_diagnostic)/launch/aggregator.launch.yaml
+      args: {sim: $(arg sim)}
+  - include:
+      file: $(find bitbots_bringup)/launch/motion.launch.yaml
+      args: {sim: $(arg sim), viz: $(arg viz), rl_motion: $(arg rl_motion), hardware: $(arg hardware)}

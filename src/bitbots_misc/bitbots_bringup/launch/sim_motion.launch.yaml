@@ -14,21 +14,8 @@ actions:
       file: $(find bitbots_robot_description)/launch/load_robot_description.launch.yaml
       args: {sim: "true"}
   - include:
-      file: $(find bitbots_base_footprint)/launch/base_footprint.launch.yaml
-      args: {sim: "true"}
-  - include:
-      file: $(find bitbots_odometry)/launch/odometry.launch.yaml
-      args: {sim: "true"}
-  - include:
-      file: $(find bitbots_animation_server)/launch/animation.launch.yaml
-      args: {sim: "true"}
-  - include:
-      file: $(find bitbots_hcm)/launch/hcm.launch.yaml
-      args: {sim: "true"}
-  - include:
-      file: $(find bitbots_rl_motion)/launch/rl_motion.launch.yaml
-      args: {sim: "true"}
-      if: $(arg rl_motion)
+      file: $(find bitbots_bringup)/launch/motion.launch.yaml
+      args: {sim: "true", rl_motion: $(arg rl_motion)}
   # The visualization has to run on simulation time as well, so it is started here
   - node:
       name: bitbots_viz
