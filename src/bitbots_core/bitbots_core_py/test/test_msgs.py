@@ -124,3 +124,51 @@ def test_wire_compatible_with_reference_protobuf():
         assert geometry_msgs.PoseWithCovarianceStamped.deserialize(ref.SerializeToString()) == msg
     finally:
         sys.path.remove(str(tmp))
+
+
+def test_cached_views_keep_path_semantics():
+    msg = geometry_msgs.PoseStamped()
+    assert msg.pose is msg.pose  # cached view
+    pos = msg.pose.position
+    msg.pose = geometry_msgs.Pose(position=geometry_msgs.Point(x=3.0))
+    assert pos.x == 3.0  # views follow the field path, also after reassignment
+    pos.x = 4.0
+    assert msg.pose.position.x == 4.0
+    copy = msg.copy()
+    copy.pose.position.x = 5.0
+    assert msg.pose.position.x == 4.0  # copies have their own storage and caches
+
+
+def test_cached_list_element_views():
+    path = foxglove.PosesInFrame()
+    path.poses.extend([foxglove.Pose(), foxglove.Pose()])
+    second = path.poses[1]
+    second.position.x = 2.0
+    del path.poses[0]
+    # Element views are index based (like before caching): index 1 no longer exists
+    with pytest.raises(IndexError):
+        _ = second.position.x
+    assert path.poses[0].position.x == 2.0
+    path.poses.append(foxglove.Pose(position=foxglove.Vector3(x=7.0)))
+    assert second.position.x == 7.0  # index 1 exists again
+
+
+def test_no_memory_growth_with_cached_views():
+    import gc
+    import resource
+
+    def churn():
+        for _ in range(50_000):
+            m = geometry_msgs.PoseStamped()
+            m.pose.position.x = 1.0
+            m.header.frame_id = "map"
+            _ = list(foxglove.PosesInFrame(poses=[foxglove.Pose()]).poses)
+
+    churn()
+    gc.collect()
+    before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    for _ in range(3):
+        churn()
+    gc.collect()
+    after = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    assert after - before < 10_000, f"max RSS grew by {after - before} KiB"
