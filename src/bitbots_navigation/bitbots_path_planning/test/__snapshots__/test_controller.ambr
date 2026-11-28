@@ -1,4 +1,0 @@
-# serializer version: 1
-# name: test_step_cmd_vel_smoothing
-  'geometry_msgs.msg.Twist(linear=geometry_msgs.msg.Vector3(x=0.27245665348331916, y=0.17712659288099233, z=0.0), angular=geometry_msgs.msg.Vector3(x=0.0, y=0.0, z=0.8))'
-# ---
