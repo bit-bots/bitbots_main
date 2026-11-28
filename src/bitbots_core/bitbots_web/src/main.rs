@@ -10,6 +10,9 @@
 //! - `GET  /api/interface?type=`           fields of a message type
 //! - `WS   /api/echo?topic=&rate=`         decoded messages of a topic as JSON (throttled)
 //! - `WS   /api/logs`                      log records of all nodes
+//! - `GET  /api/config`                    where the 3D visualization (viser, embedded in the Viz tab) runs
+//!   (announced by the visualization on the latched `/viz/address`)
+//! - `GET  /assets/...`                    logo and fonts (embedded, so the UI works offline)
 
 #![allow(clippy::disallowed_methods)] // Tool timing (throttling, statistics windows) uses wall time
 
@@ -19,7 +22,7 @@ use anyhow::Result;
 use axum::{
     Json, Router,
     extract::{
-        Query, State,
+        Path, Query, State,
         ws::{Message, WebSocket, WebSocketUpgrade},
     },
     http::{StatusCode, header},
@@ -40,12 +43,18 @@ struct Args {
     /// Address to listen on
     #[arg(long, default_value = "0.0.0.0:8090")]
     listen: SocketAddr,
+    /// Fixed URL of the 3D visualization (default: the address the visualization announces)
+    #[arg(long)]
+    viz_url: Option<String>,
     #[command(flatten)]
     node: bitbots_core::NodeArgs,
 }
 
 struct AppState {
     node: Node,
+    viz_url: Option<String>,
+    /// Address announced by the visualization (`{"host", "port"}` as JSON)
+    viz_address: bitbots_core::Subscriber<bitbots_msgs::std_msgs::String>,
     /// Latest statistics of every node
     stats: Mutex<HashMap<String, (NodeStats, std::time::Instant)>>,
 }
@@ -54,6 +63,49 @@ type Shared = Arc<AppState>;
 
 fn error(status: StatusCode, e: impl std::fmt::Display) -> Response {
     (status, Json(json!({ "error": e.to_string() }))).into_response()
+}
+
+/// Static files compiled into the binary
+const ASSETS: &[(&str, &str, &[u8])] = &[
+    ("bitbots-logo.png", "image/png", include_bytes!("../static/assets/bitbots-logo.png")),
+    ("fonts/fira-sans-400.woff2", "font/woff2", include_bytes!("../static/assets/fonts/fira-sans-400.woff2")),
+    ("fonts/fira-sans-500.woff2", "font/woff2", include_bytes!("../static/assets/fonts/fira-sans-500.woff2")),
+    ("fonts/fira-sans-600.woff2", "font/woff2", include_bytes!("../static/assets/fonts/fira-sans-600.woff2")),
+    ("fonts/fira-sans-700.woff2", "font/woff2", include_bytes!("../static/assets/fonts/fira-sans-700.woff2")),
+    ("fonts/fira-sans-800.woff2", "font/woff2", include_bytes!("../static/assets/fonts/fira-sans-800.woff2")),
+    ("fonts/jetbrains-mono-400.woff2", "font/woff2", include_bytes!("../static/assets/fonts/jetbrains-mono-400.woff2")),
+    ("fonts/jetbrains-mono-500.woff2", "font/woff2", include_bytes!("../static/assets/fonts/jetbrains-mono-500.woff2")),
+];
+
+async fn asset(Path(path): Path<String>) -> Response {
+    match ASSETS.iter().find(|(name, _, _)| *name == path) {
+        Some((_, mime, bytes)) => {
+            ([(header::CONTENT_TYPE, *mime), (header::CACHE_CONTROL, "public, max-age=86400")], *bytes).into_response()
+        }
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+const VIZ_ADDRESS_TOPIC: &str = "/viz/address";
+
+/// Where the visualization runs. A missing host means the host serving this UI.
+async fn api_config(State(s): State<Shared>) -> Response {
+    if let Some(url) = &s.viz_url {
+        return Json(json!({ "viz_running": true, "viz_url": url })).into_response();
+    }
+    let entities = match graph::snapshot(s.node.context()).await {
+        Ok(e) => e,
+        Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    // The latched address outlives the visualization, so it also has to be in the graph
+    let running = entities.iter().any(|e| e.kind == "pub" && e.name == VIZ_ADDRESS_TOPIC);
+    let address: Option<Value> = s.viz_address.latest().and_then(|m| serde_json::from_str(&m.data).ok());
+    let Some(address) = address.filter(|_| running) else {
+        return Json(json!({ "viz_running": false })).into_response();
+    };
+    let own_host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
+    let host = address["host"].as_str().filter(|h| *h != own_host.trim());
+    Json(json!({ "viz_running": true, "viz_port": address["port"], "viz_host": host })).into_response()
 }
 
 async fn index() -> Html<&'static str> {
@@ -300,9 +352,10 @@ async fn collect_stats(s: Shared) -> Result<()> {
 
 fn main() -> Result<()> {
     let args = Args::parse();
-    let listen = args.listen;
-    bitbots_core::run_with_args("bb_web", args.node, move |node| async move {
-        let state = Arc::new(AppState { node, stats: Mutex::default() });
+    let (listen, viz_url) = (args.listen, args.viz_url);
+    bitbots_core::run_tool_with_args("bb_web", args.node, move |node| async move {
+        let viz_address = node.subscriber(VIZ_ADDRESS_TOPIC, Qos::latched()).await?;
+        let state = Arc::new(AppState { node, viz_url, viz_address, stats: Mutex::default() });
         tokio::spawn(collect_stats(state.clone()));
         let app = Router::new()
             .route("/", get(index))
@@ -314,12 +367,9 @@ fn main() -> Result<()> {
             .route("/api/interface", get(api_interface))
             .route("/api/echo", get(ws_echo))
             .route("/api/logs", get(ws_logs))
-            .route(
-                "/favicon.ico",
-                get(|| async {
-                    ([(header::CONTENT_TYPE, "image/svg+xml")], "<svg xmlns='http://www.w3.org/2000/svg'/>")
-                }),
-            )
+            .route("/api/config", get(api_config))
+            .route("/assets/{*path}", get(asset))
+            .route("/favicon.ico", get(|| asset(Path("bitbots-logo.png".to_string()))))
             .with_state(state);
         let listener = tokio::net::TcpListener::bind(listen).await?;
         tracing::info!("Web UI on http://{listen}");

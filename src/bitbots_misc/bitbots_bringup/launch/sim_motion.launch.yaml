@@ -3,6 +3,7 @@
 args:
   web: {default: "true", description: Use the web based simulation viewer (headless) instead of the native one}
   rl_motion: {default: "true", description: Start the RL motion nodes (walking, kicking, getting up)}
+  viz: {default: "false", description: Start the 3D visualization on port 8080 (also embedded in bb-web)}
 env:
   BB_USE_SIM_TIME: "true"
 actions:
@@ -28,3 +29,9 @@ actions:
       file: $(find bitbots_rl_motion)/launch/rl_motion.launch.yaml
       args: {sim: "true"}
       if: $(arg rl_motion)
+  # The visualization has to run on simulation time as well, so it is started here
+  - node:
+      name: bitbots_viz
+      python: bitbots_viz
+      args: [--fixed-frame, odom, --urdf, $(find piplus_description)/urdf/pi_plus_22dof.urdf.xacro]
+      if: $(arg viz)

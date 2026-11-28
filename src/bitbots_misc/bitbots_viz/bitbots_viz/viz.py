@@ -19,17 +19,31 @@ click on the field for the position, click again for the direction.
 from __future__ import annotations
 
 import argparse
+import base64
 import io
+import json
 import math
+import socket
 import threading
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import numpy as np
 import viser
-from bitbots_core.msgs import foxglove, geometry_msgs, nav_msgs, sensor_msgs, soccer_vision_3d_msgs
+from bitbots_core.msgs import foxglove, geometry_msgs, nav_msgs, sensor_msgs, soccer_vision_3d_msgs, std_msgs
 
 from bitbots_core import LookupError, Node, Qos
+
+# Latched topic with the address of the viser server (bb-web embeds the visualization from there)
+ADDRESS_TOPIC = "/viz/address"
+
+# Colors of the Bit-Bots website (bit-bots.de)
+CYAN_DARK = (0, 167, 172)
+CANVAS = (226, 245, 246)
+PITCH = (205, 238, 240)
+GRID_CELL = (170, 214, 218)
+GRID_SECTION = (63, 63, 63)
 
 _NUMPY_TYPES = {
     1: np.uint8,
@@ -74,11 +88,50 @@ def yaw_quat(yaw: float) -> geometry_msgs.Quaternion:
     return geometry_msgs.Quaternion(z=math.sin(yaw / 2), w=math.cos(yaw / 2))
 
 
+def apply_theme(server: viser.ViserServer) -> None:
+    """Applies the style of the Bit-Bots website (logo, brand color, light pitch colored background)."""
+    logo = (Path(__file__).parent / "assets" / "bitbots-logo.png").read_bytes()
+    logo_url = "data:image/png;base64," + base64.b64encode(logo).decode()
+    server.gui.configure_theme(
+        titlebar_content=viser.theme.TitlebarConfig(
+            buttons=(),
+            image=viser.theme.TitlebarImage(
+                image_url_light=logo_url, image_url_dark=logo_url, image_alt="Bit-Bots", href=None
+            ),
+        ),
+        control_layout="collapsible",
+        dark_mode=False,
+        show_logo=False,
+        show_share_button=False,  # needs internet access
+        brand_color=CYAN_DARK,
+    )
+    # Vertical gradient from the website's canvas color to its pitch color
+    t = np.linspace(0.0, 1.0, 64)[:, None, None]
+    gradient = (np.array(CANVAS) * (1 - t) + np.array(PITCH) * t).astype(np.uint8)
+    server.scene.set_background_image(np.repeat(gradient, 2, axis=1), format="png")
+
+
 class Viz:
     def __init__(self, node: Node, port: int, fixed_frame: str, urdf: str | None) -> None:
         self.node = node
         self.server = viser.ViserServer(port=port, label="Bit-Bots")
-        self.server.scene.add_grid("/ground", width=12, height=9, cell_size=0.5, plane="xy")
+        apply_theme(self.server)
+        # viser takes the next free port if the requested one is in use, so announce the actual one
+        self.address_publisher = node.publisher(ADDRESS_TOPIC, std_msgs.String, Qos.latched_qos())
+        address = {"host": socket.gethostname(), "port": self.server.get_port()}
+        self.address_publisher.publish(std_msgs.String(data=json.dumps(address)))
+        if self.server.get_port() != port:
+            node.log.warning(f"Port {port} is in use, the visualization runs on port {self.server.get_port()}")
+        self.server.scene.add_grid(
+            "/ground",
+            width=12,
+            height=9,
+            cell_size=0.5,
+            plane="xy",
+            cell_color=GRID_CELL,
+            section_color=GRID_SECTION,
+            section_size=1.0,
+        )
         self.frames: set[str] = set()
         self.frame_handles: dict[str, Any] = {}
         self.label_handles: dict[str, Any] = {}
@@ -161,7 +214,6 @@ class Viz:
         except ImportError:
             self.node.log.warning("yourdfpy is not installed, the robot model is not shown")
             return
-        from pathlib import Path
 
         self.urdf_root = "base_link"
         self.robot_root = self.server.scene.add_frame("/robot", show_axes=False)
