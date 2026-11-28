@@ -186,7 +186,7 @@ mod tests {
         assert!((arm.rotation.euler_angles().2 - 0.5).abs() < 1e-12);
         assert!((tfs["hand"].rotation.euler_angles().2 - 1.1).abs() < 1e-12, "mimic: 2 * 0.5 + 0.1");
         assert!((tfs["slider"].translation.x - 0.3).abs() < 1e-12);
-        assert!((model.fixed[0].2.rotation.euler_angles().2 - 1.5707963).abs() < 1e-6);
+        assert!((model.fixed[0].2.rotation.euler_angles().2 - std::f64::consts::FRAC_PI_2).abs() < 1e-6);
     }
 
     #[test]

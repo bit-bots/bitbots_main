@@ -91,10 +91,12 @@ Ported (in this branch):
 | `bitbots_core/*` | Rust, Python | runtime, CLI (`bb`), launch, blackboard server, web UI (`bb-web`) |
 | `bitbots_msgs` | protobuf | interfaces of all packages (also the not yet ported ones) |
 | `bitbots_misc/bitbots_bringup` | launch | `sim_motion.launch.yaml`; the other launch files follow with their packages |
+| `bitbots_misc/bitbots_diagnostic` | Rust | diagnostic aggregator (replaces the ROS `diagnostic_aggregator`), analyzers unchanged |
 | `bitbots_misc/bitbots_extrinsic_calibration` | Rust | |
 | `bitbots_misc/bitbots_parameter_blackboard` | config | node replaced by `bitbots_blackboard_server` |
 | `bitbots_misc/bitbots_robot_description` | Rust | robot state publisher (replaces `robot_state_publisher`) |
 | `bitbots_misc/bitbots_teleop` | Python | keyboard teleop; the joystick node follows with the joystick driver |
+| `bitbots_lowlevel/bitbots_livelybot` | Rust | hardware interface from `lib/livelybot_hardware_sdk`: motors, Yesense IMU, power board (see its README) |
 | `bitbots_misc/bitbots_tts` | Python | `speak()` helper; the TTS node follows with the audio packages |
 | `bitbots_misc/bitbots_utils` | Python | rotation helpers and performance timing; ROS parameter helpers replaced by `bitbots_core` |
 | `bitbots_misc/bitbots_viz` | Python | 3D visualization (replaces RViz2) |
@@ -116,7 +118,7 @@ To port (from `ros2-migration-basis`):
 | Package | Language | Notes |
 |---|---|---|
 | `bitbots_behavior/bitbots_blackboard`, `bitbots_body_behavior` | Python | uses the DSD |
-| `bitbots_misc/bitbots_diagnostic`, `system_monitor` | Python | |
+| `bitbots_misc/system_monitor` | Python | |
 | `bitbots_misc/bitbots_education` | Python | |
 | `bitbots_misc/bitbots_ipm` | Python | with `lib/ipm`, `lib/soccer_ipm` |
 | `bitbots_misc/bitbots_player_state` | Python | |
@@ -129,8 +131,8 @@ To port (from `ros2-migration-basis`):
 | `bitbots_world_model/bitbots_ball_filter` | Python | |
 | `lib/game_controller_hsl` | Python | UDP code stays, only the node interfaces change |
 | `lib/audio_common` | C++ | audio |
-| `lib/imu_tools` | C++ | IMU filter of the hardware interface |
-| `lib/livelybot_hardware_sdk` | C++ | hardware interface, ported last and validated on the robot |
+| `lib/imu_tools` | C++ | IMU filters (not used by the Pi Plus, its Yesense IMU computes the orientation) |
+| `lib/livelybot_hardware_sdk` | C++ | rest of the SDK: service tools (set zero, timeout, board update), OLED display |
 | `lib/zed-ros2-*` | C++ | camera driver (ZED SDK), ported last |
 | `lib/soccer_field_map_generator` | Python | tool to generate the field maps; only its packaging is ROS 2 |
 | `lib/udp_bridge` | Python | possibly replaced by a zenoh router link between robot and PC |
