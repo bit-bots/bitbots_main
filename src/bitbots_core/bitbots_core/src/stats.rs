@@ -95,7 +95,11 @@ struct Source {
     age: Latency,
     last_seq: Option<u64>,
     lost: u64,
+    idle_windows: u32,
 }
+
+/// Sources without samples for this many windows are forgotten (publisher gone)
+const MAX_IDLE_WINDOWS: u32 = 10;
 
 #[derive(Default)]
 struct SubscriberInner {
@@ -152,6 +156,10 @@ impl SubscriberStats {
 
     fn snapshot(&self, window_s: f64) -> proto::SubscriberStats {
         let mut inner = self.inner.lock();
+        for s in inner.sources.values_mut() {
+            s.idle_windows = if s.window_messages == 0 { s.idle_windows + 1 } else { 0 };
+        }
+        inner.sources.retain(|_, s| s.idle_windows < MAX_IDLE_WINDOWS);
         let sources = inner
             .sources
             .iter_mut()

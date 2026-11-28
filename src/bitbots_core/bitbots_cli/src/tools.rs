@@ -75,8 +75,10 @@ pub async fn echo(node: &Node, topic: &str, once: bool, field: Option<&str>, max
     }
 }
 
-pub async fn publish(node: &Node, topic: &str, type_name: &str, data: &str, rate: Option<f64>, times: Option<usize>, latched: bool) -> Result<()> {
-    let payload = dynamic::from_json(type_name, dynamic::parse_yaml(data)?)?;
+#[allow(clippy::too_many_arguments)]
+pub async fn publish(node: &Node, topic: &str, type_name: &str, data: &str, rate: Option<f64>, times: Option<usize>, latched: bool, stamp: bool) -> Result<()> {
+    let mut value = dynamic::parse_yaml(data)?;
+    let payload = dynamic::from_json(type_name, value.clone())?;
     let qos = if latched { Qos::latched() } else { Qos::default() };
     let publisher = node.raw_publisher(topic, type_name, qos).await?;
     // Give subscribers time to discover the publisher
@@ -85,7 +87,14 @@ pub async fn publish(node: &Node, topic: &str, type_name: &str, data: &str, rate
     let mut interval = tokio::time::interval(Duration::from_secs_f64(1.0 / rate.unwrap_or(1.0)));
     loop {
         interval.tick().await;
-        publisher.publish_bytes(payload.clone(), None)?;
+        if stamp && value.get("header").is_some() {
+            let t = node.clock().now().to_msg();
+            value["header"]["stamp"] = serde_json::json!({ "sec": t.sec, "nanosec": t.nanosec });
+            let payload = dynamic::from_json(type_name, value.clone())?;
+            publisher.publish_bytes(payload, Some(node.clock().now().as_nanos()))?;
+        } else {
+            publisher.publish_bytes(payload.clone(), None)?;
+        }
         sent += 1;
         if times.is_some_and(|t| sent >= t) || (rate.is_none() && times.is_none()) {
             break;

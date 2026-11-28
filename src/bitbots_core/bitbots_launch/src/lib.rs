@@ -289,7 +289,13 @@ fn flatten_params(prefix: &str, v: &Yaml, out: &mut Vec<String>) {
 
 fn node_spec(map: &serde_yaml_ng::Mapping, scope: &Scope) -> Result<NodeSpec> {
     let name = get_str(map, "name", scope)?.ok_or_else(|| anyhow!("Node without name in {}", scope.file.display()))?;
+    let mut python_path = None;
     let (program, mut args) = if let Some(module) = get_str(map, "python", scope)? {
+        // Make the package of the module importable without installing it
+        let top = module.split('.').next().unwrap_or_default();
+        if let Ok(dir) = find_package(top) {
+            python_path = Some(dir.display().to_string());
+        }
         (find_executable("python").or_else(|_| find_executable("python3"))?, vec!["-u".to_string(), "-m".to_string(), module])
     } else {
         let exec = get_str(map, "exec", scope)?.unwrap_or_else(|| name.clone());
@@ -334,6 +340,10 @@ fn node_spec(map: &serde_yaml_ng::Mapping, scope: &Scope) -> Result<NodeSpec> {
         args.extend(["--cpus".into(), cpus.join(",")]);
     }
     let mut env = scope.env.clone();
+    if let Some(dir) = python_path {
+        let existing = env.get("PYTHONPATH").cloned().or_else(|| std::env::var("PYTHONPATH").ok()).unwrap_or_default();
+        env.insert("PYTHONPATH".into(), if existing.is_empty() { dir } else { format!("{dir}:{existing}") });
+    }
     if let Some(Yaml::Mapping(e)) = map.get("env") {
         for (k, v) in e {
             env.insert(yaml_to_string(k), substitute(&yaml_to_string(v), scope)?);

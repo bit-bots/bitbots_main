@@ -1,68 +1,57 @@
+from dataclasses import dataclass
+
 import numpy as np
-import rclpy
-import soccer_vision_3d_msgs.msg as sv3dm
-import soccer_vision_attribute_msgs.msg as svam
-import tf2_geometry_msgs
-import tf2_ros as tf2
-from bitbots_tf_buffer import Buffer
-from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
-from rclpy.duration import Duration
-from rclpy.experimental.events_executor import EventsExecutor
-from rclpy.node import Node
-from rclpy.time import Time
-from ros2_numpy import numpify
-from std_msgs.msg import Header
-
-from bitbots_msgs.msg import TeamData
+from bitbots_core import LookupError as TfLookupError
+from bitbots_core import Node, Time, param
+from bitbots_core.geometry import do_transform_pose, numpify
+from bitbots_core.msgs import soccer_vision_3d_msgs as sv3dm
+from bitbots_core.msgs import soccer_vision_attribute_msgs as svam
+from bitbots_core.msgs.bitbots_msgs import TeamData
+from bitbots_core.msgs.std_msgs import Header
 
 
-class RobotFilter(Node):
-    def __init__(self):
-        super().__init__("bitbots_robot_filter")
+@dataclass
+class Params:
+    robot_observation_topic: str = param("robots_relative", "Robot detections of the vision", read_only=True)
+    team_data_topic: str = param("team_data", "Team communication data", read_only=True)
+    robots_publish_topic: str = param("robots_relative_filtered", "Filtered robots", read_only=True)
+    filter_frame: str = param("map", "Frame in which the robots are filtered", read_only=True)
+    robot_dummy_size: float = param(0.4, "Size of the robots created from team data (m)", min=0.0)
+    robot_merge_distance: float = param(0.5, "Detections closer than this (m) are merged", min=0.0)
+    robot_storage_time: float = param(10e9, "Time (ns) after which detections are forgotten", min=0.0)
+    team_data_timeout: float = param(1e9, "Time (ns) after which team data is ignored", min=0.0)
 
-        self.tf_buffer = Buffer(Duration(seconds=10.0), self)
+
+class RobotFilter:
+    def __init__(self, node: Node):
+        self.node = node
+        self.tf_buffer = node.tf
 
         self.robots: list[tuple[sv3dm.Robot, Time]] = list()
         self.team: dict[int, TeamData] = dict()
 
-        self.filter_frame = self.declare_parameter("filter_frame", "map").value
-        self.robot_dummy_size = self.declare_parameter("robot_dummy_size", 0.4).value
-        self.robot_merge_distance = self.declare_parameter("robot_merge_distance", 0.5).value
-        self.robot_storage_time = self.declare_parameter("robot_storage_time", 10e9).value
-        self.team_data_timeout = self.declare_parameter("team_data_timeout", 1e9).value
+        params = node.params(Params).value
+        self.filter_frame = params.filter_frame
+        self.robot_dummy_size = params.robot_dummy_size
+        self.robot_merge_distance = params.robot_merge_distance
+        self.robot_storage_time = params.robot_storage_time
+        self.team_data_timeout = params.team_data_timeout
 
-        self.create_subscription(
-            sv3dm.RobotArray,
-            self.declare_parameter("robot_observation_topic", "robots_relative").value,
-            self._robot_vision_callback,
-            5,
-            callback_group=MutuallyExclusiveCallbackGroup(),
-        )
-
-        self.create_subscription(
-            TeamData,
-            self.declare_parameter("team_data_topic", "team_data").value,
-            self._team_data_callback,
-            5,
-            callback_group=MutuallyExclusiveCallbackGroup(),
-        )
-
-        self.robot_obstacle_publisher = self.create_publisher(
-            sv3dm.RobotArray, self.declare_parameter("robots_publish_topic", "robots_relative_filtered").value, 1
-        )
-
-        self.create_timer(1 / 20, self.publish_obstacles, callback_group=MutuallyExclusiveCallbackGroup())
+        node.subscribe(params.robot_observation_topic, sv3dm.RobotArray, self._robot_vision_callback, 5)
+        node.subscribe(params.team_data_topic, TeamData, self._team_data_callback, 5)
+        self.robot_obstacle_publisher = node.publisher(params.robots_publish_topic, sv3dm.RobotArray, 1)
+        node.timer(1 / 20, self.publish_obstacles)
 
     def publish_obstacles(self):
         # Set current timestamp and frame
         dummy_header = Header()
-        dummy_header.stamp = self.get_clock().now().to_msg()
+        dummy_header.stamp = self.node.now().to_msg()
         dummy_header.frame_id = self.filter_frame
 
         # Cleanup robot obstacles
         self.robots = list(
             filter(
-                lambda robot: abs((self.get_clock().now() - Time.from_msg(robot[1])).nanoseconds)
+                lambda robot: abs((self.node.now() - Time.from_msg(robot[1])).nanoseconds)
                 < self.robot_storage_time,
                 self.robots,
             )
@@ -80,7 +69,7 @@ class RobotFilter(Node):
             return robot
 
         def is_team_data_fresh(msg: TeamData) -> bool:
-            return (self.get_clock().now() - Time.from_msg(msg.header.stamp)).nanoseconds < self.team_data_timeout
+            return (self.node.now() - Time.from_msg(msg.header.stamp)).nanoseconds < self.team_data_timeout
 
         # We don't need the time stamps and we want a new list, so the team data is only applied temporarily
         robots = [robot_msg for robot_msg, _ in self.robots]
@@ -94,16 +83,16 @@ class RobotFilter(Node):
     def _robot_vision_callback(self, msg: sv3dm.RobotArray):
         try:
             transform = self.tf_buffer.lookup_transform(
-                self.filter_frame, msg.header.frame_id, msg.header.stamp, Duration(seconds=1.0)
+                self.filter_frame, msg.header.frame_id, Time.from_msg(msg.header.stamp), timeout=1.0
             )
-        except (tf2.ConnectivityException, tf2.LookupException, tf2.ExtrapolationException) as e:
-            self.get_logger().warn(str(e))
+        except TfLookupError as e:
+            self.node.log.warning(str(e))
             return
 
         robot: sv3dm.Robot
         for robot in msg.robots:
             # Transfrom robot to map frame
-            robot.bb.center = tf2_geometry_msgs.do_transform_pose(robot.bb.center, transform)
+            robot.bb.center = do_transform_pose(robot.bb.center, transform)
             # Update robots that are close together
             cleaned_robots = []
             old_robot: sv3dm.Robot
@@ -121,13 +110,11 @@ class RobotFilter(Node):
         self.team[msg.robot_id] = msg
 
 
-def main(args=None):
-    rclpy.init(args=args)
-    node = RobotFilter()
-    executor = EventsExecutor()
-    executor.add_node(node)
-    try:
-        executor.spin()
-    except KeyboardInterrupt:
-        pass
-    node.destroy_node()
+def main():
+    node = Node("bitbots_robot_filter")
+    RobotFilter(node)
+    node.spin()
+
+
+if __name__ == "__main__":
+    main()

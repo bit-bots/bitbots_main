@@ -107,6 +107,9 @@ enum TopicCmd {
         /// Publish latched and keep running
         #[arg(long)]
         latched: bool,
+        /// Set `header.stamp` to the current time for every message
+        #[arg(long)]
+        stamp: bool,
     },
     /// Measures the publishing rate
     Hz {
@@ -221,8 +224,8 @@ fn main() -> Result<()> {
                 TopicCmd::Echo { topic, once, field, max_array, json } => {
                     tools::echo(&node, &topic, once, field.as_deref(), max_array, json).await
                 }
-                TopicCmd::Pub { topic, type_name, data, rate, times, latched } => {
-                    tools::publish(&node, &topic, &type_name, &data, rate, times, latched).await
+                TopicCmd::Pub { topic, type_name, data, rate, times, latched, stamp } => {
+                    tools::publish(&node, &topic, &type_name, &data, rate, times, latched, stamp).await
                 }
                 TopicCmd::Hz { topic, window } => tools::measure(&node, &topic, tools::Measure::Rate, window).await,
                 TopicCmd::Bw { topic, window } => tools::measure(&node, &topic, tools::Measure::Bandwidth, window).await,
