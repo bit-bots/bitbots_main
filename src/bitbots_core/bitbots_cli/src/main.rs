@@ -1,6 +1,6 @@
 //! `bb`: command line tools of the Bit-Bots stack.
 
-mod dynamic;
+
 mod record;
 mod tools;
 
@@ -185,7 +185,7 @@ fn main() -> Result<()> {
             return Ok(());
         }
         Command::Interface(InterfaceCmd::Show { type_name }) => {
-            print!("{}", dynamic::describe(type_name)?);
+            print!("{}", bitbots_core::dynamic::describe(type_name)?);
             return Ok(());
         }
         Command::Launch { package_or_path, rest, print } => {

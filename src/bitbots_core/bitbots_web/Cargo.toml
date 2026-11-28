@@ -1,0 +1,24 @@
+[package]
+name = "bitbots_web"
+description = "Web based introspection and tooling (rqt replacement): graph, topics, plots, parameters, services, logs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "bb-web"
+path = "src/main.rs"
+
+[dependencies]
+bitbots_core.workspace = true
+bitbots_msgs.workspace = true
+tokio.workspace = true
+axum.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+clap.workspace = true
+prost.workspace = true
+parking_lot.workspace = true
+zenoh.workspace = true

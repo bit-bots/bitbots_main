@@ -27,6 +27,7 @@
 pub mod action;
 pub mod blackboard;
 pub mod context;
+pub mod dynamic;
 pub mod geometry;
 pub mod graph;
 pub mod log;

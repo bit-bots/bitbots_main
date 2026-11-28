@@ -117,3 +117,29 @@ fn describe_into(desc: &MessageDescriptor, indent: usize, out: &mut String) {
         }
     }
 }
+
+/// JSON template of a message with all (nested) fields set to their defaults (for forms and `bb topic pub`)
+pub fn template(type_name: &str) -> Result<serde_json::Value> {
+    fn build(desc: &MessageDescriptor, depth: usize) -> serde_json::Value {
+        let mut map = serde_json::Map::new();
+        for field in desc.fields() {
+            let value = if field.is_list() {
+                serde_json::Value::Array(Vec::new())
+            } else {
+                match field.kind() {
+                    prost_reflect::Kind::Message(m) if depth < 8 => build(&m, depth + 1),
+                    prost_reflect::Kind::Message(_) => serde_json::json!({}),
+                    prost_reflect::Kind::Bool => serde_json::json!(false),
+                    prost_reflect::Kind::String => serde_json::json!(""),
+                    prost_reflect::Kind::Bytes => serde_json::json!(""),
+                    prost_reflect::Kind::Enum(e) => serde_json::json!(e.default_value().name()),
+                    prost_reflect::Kind::Double | prost_reflect::Kind::Float => serde_json::json!(0.0),
+                    _ => serde_json::json!(0),
+                }
+            };
+            map.insert(field.name().to_string(), value);
+        }
+        serde_json::Value::Object(map)
+    }
+    Ok(build(&descriptor(type_name)?, 0))
+}

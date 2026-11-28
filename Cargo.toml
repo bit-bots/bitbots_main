@@ -9,6 +9,7 @@ members = [
     "src/bitbots_core/bitbots_cli",
     "src/bitbots_core/bitbots_launch",
     "src/bitbots_core/bitbots_blackboard_server",
+    "src/bitbots_core/bitbots_web",
     # Ported packages
     "src/bitbots_navigation/bitbots_localization",
 ]

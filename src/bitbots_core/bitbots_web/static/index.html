@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bit-Bots Introspection</title>
+<style>
+:root { --bg:#f6f7f9; --panel:#fff; --fg:#1d2330; --muted:#6b7385; --line:#dde1e8; --accent:#2f6fde; --ok:#1e9e5a; --warn:#d88a00; --bad:#d23c3c; --code:#f0f2f5; }
+@media (prefers-color-scheme: dark) { :root { --bg:#14171d; --panel:#1c2029; --fg:#e4e7ee; --muted:#8b93a6; --line:#2c3240; --accent:#6c9cff; --ok:#3cc47c; --warn:#f0a92e; --bad:#ff6b6b; --code:#151820; } }
+* { box-sizing: border-box; }
+body { margin:0; font:14px/1.4 system-ui, sans-serif; background:var(--bg); color:var(--fg); }
+header { display:flex; gap:4px; align-items:center; padding:8px 16px; background:var(--panel); border-bottom:1px solid var(--line); position:sticky; top:0; z-index:2; flex-wrap:wrap; }
+header h1 { font-size:16px; margin:0 16px 0 0; }
+nav button { border:0; background:none; color:var(--muted); padding:6px 12px; border-radius:6px; cursor:pointer; font:inherit; }
+nav button.active { background:var(--accent); color:#fff; }
+main { padding:16px; max-width:1500px; margin:0 auto; }
+section { display:none; } section.active { display:block; }
+.panel { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:12px; margin-bottom:12px; overflow:auto; }
+table { border-collapse:collapse; width:100%; } th, td { text-align:left; padding:4px 8px; border-bottom:1px solid var(--line); white-space:nowrap; }
+th { color:var(--muted); font-weight:500; } td.num { text-align:right; font-variant-numeric:tabular-nums; }
+tr.click { cursor:pointer; } tr.click:hover, tr.sel { background:color-mix(in srgb, var(--accent) 12%, transparent); }
+input, select, textarea, button.btn { font:inherit; color:var(--fg); background:var(--code); border:1px solid var(--line); border-radius:6px; padding:4px 8px; }
+button.btn { background:var(--accent); color:#fff; border:0; cursor:pointer; } textarea { width:100%; font-family:ui-monospace, monospace; }
+pre { background:var(--code); padding:8px; border-radius:6px; margin:0; max-height:60vh; overflow:auto; font-size:12px; }
+.row { display:flex; gap:12px; flex-wrap:wrap; } .row > * { flex:1 1 420px; min-width:0; }
+.muted { color:var(--muted); } .ok { color:var(--ok); } .warn { color:var(--warn); } .bad { color:var(--bad); }
+.toolbar { display:flex; gap:8px; align-items:center; margin-bottom:8px; flex-wrap:wrap; }
+svg text { fill:var(--fg); font-size:11px; } svg .node rect { fill:var(--panel); stroke:var(--accent); } svg .edge { fill:none; stroke-width:1.5; }
+canvas { width:100%; height:220px; background:var(--code); border-radius:6px; }
+.log { font-family:ui-monospace, monospace; font-size:12px; white-space:pre-wrap; } .lvl1 { color:var(--muted); } .lvl3 { color:var(--warn); } .lvl4, .lvl5 { color:var(--bad); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Bit-Bots Introspection</h1>
+  <nav id="tabs"><button data-tab="graph" class="active">Graph</button><button data-tab="topics">Topics</button><button data-tab="params">Parameters</button><button data-tab="services">Services</button><button data-tab="logs">Logs</button></nav>
+  <span id="status" class="muted" style="margin-left:auto"></span>
+</header>
+<main>
+<section id="graph" class="active">
+  <div class="panel"><svg id="graph-svg" width="100%" height="300"></svg></div>
+  <div class="panel"><table id="edges"><thead><tr><th>Topic</th><th>From</th><th>To</th><th>Hz</th><th>kB/s</th><th>transport ms</th><th>age ms (max)</th><th>queue ms</th><th>lost</th><th>dropped</th></tr></thead><tbody></tbody></table>
+  <p class="muted">transport: send → receive (wall time) · age: header stamp → receive (latency since header creation) · queue: waiting in the subscriber queue · dropped: queue overflow (subscriber too slow)</p></div>
+</section>
+<section id="topics">
+  <div class="row">
+    <div class="panel"><div class="toolbar"><input id="topic-filter" placeholder="filter topics"></div><table id="topic-table"><thead><tr><th>Topic</th><th>Type</th><th>Hz</th><th>kB/s</th></tr></thead><tbody></tbody></table></div>
+    <div>
+      <div class="panel"><div class="toolbar"><b id="echo-title" class="muted">select a topic</b><span id="echo-meta" class="muted"></span></div><pre id="echo"></pre></div>
+      <div class="panel"><div class="toolbar">Plot field <input id="plot-field" placeholder="e.g. pose.pose.position.x" style="flex:1"><button class="btn" id="plot-clear">clear</button></div><canvas id="plot"></canvas></div>
+      <div class="panel"><div class="toolbar">Publish <input id="pub-topic" placeholder="/topic"><input id="pub-type" placeholder="geometry_msgs.Twist"><button class="btn" id="pub-template">template</button><button class="btn" id="pub-send">publish</button></div><textarea id="pub-data" rows="6">{}</textarea><div id="pub-result" class="muted"></div></div>
+    </div>
+  </div>
+</section>
+<section id="params">
+  <div class="panel"><div class="toolbar">Node <select id="param-node"></select><input id="param-filter" placeholder="filter"><button class="btn" id="param-reload">reload</button><span id="param-result" class="muted"></span></div>
+  <table id="param-table"><thead><tr><th>Parameter</th><th>Value</th><th>Constraints</th><th>Description</th></tr></thead><tbody></tbody></table></div>
+</section>
+<section id="services">
+  <div class="row">
+    <div class="panel"><table id="srv-table"><thead><tr><th>Name</th><th>Type</th><th>Node</th></tr></thead><tbody></tbody></table></div>
+    <div class="panel"><div class="toolbar"><b id="srv-title" class="muted">select a service</b><button class="btn" id="srv-call">call</button></div><textarea id="srv-request" rows="10">{}</textarea><pre id="srv-response"></pre></div>
+  </div>
+</section>
+<section id="logs">
+  <div class="panel"><div class="toolbar"><select id="log-level"><option value="1">debug</option><option value="2" selected>info</option><option value="3">warning</option><option value="4">error</option></select><input id="log-filter" placeholder="filter text or node"><label><input type="checkbox" id="log-follow" checked> follow</label><button class="btn" id="log-clear">clear</button></div><div id="log" class="log"></div></div>
+</section>
+</main>
+<script>
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const fmt = (v, d = 1) => v == null ? '–' : Number(v).toFixed(d);
+const latencyClass = (ms) => ms == null ? 'muted' : ms < 20 ? 'ok' : ms < 100 ? 'warn' : 'bad';
+async function api(path, body) {
+  const r = await fetch(path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {});
+  const j = await r.json(); if (!r.ok) throw new Error(j.error || r.statusText); return j;
+}
+let current = 'graph';
+document.querySelectorAll('#tabs button').forEach((b) => b.onclick = () => {
+  document.querySelectorAll('#tabs button').forEach((x) => x.classList.toggle('active', x === b));
+  document.querySelectorAll('section').forEach((s) => s.classList.toggle('active', s.id === b.dataset.tab));
+  current = b.dataset.tab; refresh();
+});
+let graphData = null, entities = [];
+
+// ------------------------------------------------------------------ graph
+function drawGraph(flow) {
+  const svg = $('#graph-svg'); const nodes = flow.nodes.filter((n) => !n.startsWith('/bb_cli') && n !== '/bb_web');
+  const edges = flow.edges.filter((e) => nodes.includes(e.publisher_node) && nodes.includes(e.subscriber_node) && e.publisher_node !== e.subscriber_node);
+  // Layer assignment: longest path from sources (cycles are cut by a depth limit)
+  const layer = Object.fromEntries(nodes.map((n) => [n, 0]));
+  for (let i = 0; i < nodes.length; i++) for (const e of edges) layer[e.subscriber_node] = Math.min(Math.max(layer[e.subscriber_node], layer[e.publisher_node] + 1), nodes.length);
+  const cols = {}; nodes.forEach((n) => (cols[layer[n]] ??= []).push(n));
+  const W = svg.clientWidth || 1200, colCount = Object.keys(cols).length || 1, colW = Math.max(180, W / colCount);
+  const pos = {}; let maxRows = 1;
+  Object.entries(cols).forEach(([c, list]) => { maxRows = Math.max(maxRows, list.length); list.forEach((n, i) => pos[n] = { x: 20 + Number(c) * colW, y: 30 + i * 60 }); });
+  svg.setAttribute('height', 60 + maxRows * 60);
+  let html = '<defs><marker id="arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0L10,5L0,10z" fill="currentColor"/></marker></defs>';
+  const grouped = {};
+  for (const e of edges) (grouped[e.publisher_node + '>' + e.subscriber_node] ??= []).push(e);
+  for (const list of Object.values(grouped)) {
+    const a = pos[list[0].publisher_node], b = pos[list[0].subscriber_node]; const x1 = a.x + 150, y1 = a.y + 15, x2 = b.x, y2 = b.y + 15;
+    const worst = Math.max(...list.map((e) => e.age_ms ?? e.transport_ms ?? 0));
+    const color = `var(--${latencyClass(worst) === 'muted' ? 'accent' : latencyClass(worst)})`;
+    const label = list.map((e) => `${e.topic} ${fmt(e.rate_hz, 0)}Hz`).join(', ');
+    html += `<path class="edge" style="stroke:${color};color:${color}" marker-end="url(#arrow)" d="M${x1},${y1} C${(x1 + x2) / 2},${y1} ${(x1 + x2) / 2},${y2} ${x2},${y2}"><title>${esc(label)}</title></path>`;
+    html += `<text x="${(x1 + x2) / 2}" y="${(y1 + y2) / 2 - 4}" text-anchor="middle" class="muted">${esc(label.length > 40 ? label.slice(0, 40) + '…' : label)}</text>`;
+  }
+  for (const n of nodes) html += `<g class="node"><rect x="${pos[n].x}" y="${pos[n].y}" width="150" height="30" rx="6"/><text x="${pos[n].x + 75}" y="${pos[n].y + 19}" text-anchor="middle">${esc(n.length > 24 ? '…' + n.slice(-23) : n)}</text><title>${esc(n)} (${esc(graphData.languages[n] || '')})</title></g>`;
+  svg.innerHTML = html;
+  $('#edges tbody').innerHTML = flow.edges.map((e) => `<tr><td>${esc(e.topic)}</td><td>${esc(e.publisher_node)}</td><td>${esc(e.subscriber_node)}</td><td class="num">${fmt(e.rate_hz)}</td><td class="num">${fmt(e.bandwidth_bps / 1e3)}</td><td class="num ${latencyClass(e.transport_ms)}">${fmt(e.transport_ms, 2)}</td><td class="num ${latencyClass(e.age_ms)}">${fmt(e.age_ms, 2)} (${fmt(e.age_max_ms, 1)})</td><td class="num">${fmt(e.queueing_ms, 2)}</td><td class="num ${e.lost ? 'warn' : ''}">${e.lost}</td><td class="num ${e.dropped ? 'warn' : ''}">${e.dropped}</td></tr>`).join('');
+}
+
+// ------------------------------------------------------------------ topics
+let echoSocket = null, plotData = [];
+function renderTopics() {
+  if (!graphData) return; const filter = $('#topic-filter').value;
+  const rates = {}; for (const p of graphData.publishers) { const r = (rates[p.topic] ??= { hz: 0, bw: 0 }); r.hz += p.rate_hz; r.bw += p.bandwidth_bps; }
+  $('#topic-table tbody').innerHTML = graphData.topics.filter((t) => t.name.includes(filter)).map((t) => `<tr class="click" data-topic="${esc(t.name)}" data-type="${esc(t.types[0])}"><td>${esc(t.name)}</td><td class="muted">${esc(t.types.join(', '))}</td><td class="num">${fmt(rates[t.name]?.hz)}</td><td class="num">${fmt((rates[t.name]?.bw ?? 0) / 1e3)}</td></tr>`).join('');
+  document.querySelectorAll('#topic-table tr.click').forEach((tr) => tr.onclick = () => openEcho(tr.dataset.topic, tr.dataset.type));
+}
+function openEcho(topic, type) {
+  echoSocket?.close(); plotData = []; $('#echo-title').textContent = topic; $('#pub-topic').value = topic; $('#pub-type').value = type; $('#echo').textContent = 'waiting for messages…';
+  echoSocket = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/echo?topic=${encodeURIComponent(topic)}&rate=20`);
+  echoSocket.onmessage = (ev) => {
+    const m = JSON.parse(ev.data); if (m.error) { $('#echo').textContent = m.error; return; }
+    $('#echo').textContent = JSON.stringify(m.data, null, 2);
+    $('#echo-meta').textContent = ` ${m.type} · ${m.size} B · transport ${fmt(m.transport_ms, 2)} ms · age ${fmt(m.age_ms, 2)} ms`;
+    const path = $('#plot-field').value.trim();
+    if (path) { let v = m.data; for (const p of path.split('.')) v = v?.[p]; if (typeof v === 'number') { plotData.push([m.stamp_ns / 1e9, v]); if (plotData.length > 2000) plotData.shift(); drawPlot(); } }
+  };
+}
+function drawPlot() {
+  const c = $('#plot'), ctx = c.getContext('2d'); c.width = c.clientWidth * devicePixelRatio; c.height = c.clientHeight * devicePixelRatio;
+  ctx.clearRect(0, 0, c.width, c.height); if (plotData.length < 2) return;
+  const t1 = plotData[plotData.length - 1][0], t0 = t1 - 30, pts = plotData.filter((p) => p[0] >= t0);
+  let lo = Math.min(...pts.map((p) => p[1])), hi = Math.max(...pts.map((p) => p[1])); if (hi - lo < 1e-9) { hi += 1; lo -= 1; }
+  const style = getComputedStyle(document.documentElement), pad = 30 * devicePixelRatio;
+  ctx.strokeStyle = style.getPropertyValue('--accent'); ctx.lineWidth = 2 * devicePixelRatio; ctx.beginPath();
+  pts.forEach((p, i) => { const x = pad + (p[0] - t0) / 30 * (c.width - pad), y = c.height - pad / 2 - (p[1] - lo) / (hi - lo) * (c.height - pad); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }); ctx.stroke();
+  ctx.fillStyle = style.getPropertyValue('--muted'); ctx.font = `${11 * devicePixelRatio}px sans-serif`; ctx.fillText(hi.toPrecision(4), 2, 12 * devicePixelRatio); ctx.fillText(lo.toPrecision(4), 2, c.height - 4); ctx.fillText('last 30 s', c.width - 60 * devicePixelRatio, c.height - 4);
+}
+$('#plot-clear').onclick = () => { plotData = []; drawPlot(); };
+$('#topic-filter').oninput = renderTopics;
+$('#pub-template').onclick = async () => { try { $('#pub-data').value = JSON.stringify((await api(`/api/interface?type=${encodeURIComponent($('#pub-type').value)}`)).template, null, 2); } catch (e) { $('#pub-result').textContent = e.message; } };
+$('#pub-send').onclick = async () => { try { await api('/api/publish', { topic: $('#pub-topic').value, type: $('#pub-type').value, data: JSON.parse($('#pub-data').value) }); $('#pub-result').textContent = 'published'; } catch (e) { $('#pub-result').textContent = e.message; } };
+
+// ------------------------------------------------------------------ params
+function renderParamNodes() {
+  const sel = $('#param-node'), nodes = [...new Set(entities.filter((e) => e.kind === 'node').map((e) => e.node))].filter((n) => !n.startsWith('/bb_cli')).sort();
+  const old = sel.value; sel.innerHTML = nodes.map((n) => `<option ${n === old ? 'selected' : ''}>${esc(n)}</option>`).join('');
+  if (!old && nodes.length) loadParams();
+}
+function getPath(tree, path) { return path.split('.').reduce((v, k) => v?.[k], tree); }
+async function loadParams() {
+  const node = $('#param-node').value; if (!node) return;
+  try {
+    const { descriptors, values } = await api(`/api/params?node=${encodeURIComponent(node)}`); const filter = $('#param-filter').value;
+    $('#param-table tbody').innerHTML = descriptors.filter((d) => d.path.includes(filter)).map((d) => {
+      const v = getPath(values, d.path), ro = d.read_only ? 'disabled' : '', id = `p-${d.path}`;
+      let input;
+      if (d.kind === 'bool') input = `<input type="checkbox" ${v ? 'checked' : ''} ${ro} data-path="${esc(d.path)}" data-kind="bool">`;
+      else if ((d.kind === 'double' || d.kind === 'int') && d.min != null && d.max != null) input = `<input type="range" min="${d.min}" max="${d.max}" step="${d.kind === 'int' ? 1 : (d.max - d.min) / 200}" value="${v}" ${ro} data-path="${esc(d.path)}" data-kind="${d.kind}" oninput="this.nextElementSibling.value=this.value"> <input value="${v}" size="8" ${ro} data-path="${esc(d.path)}" data-kind="${d.kind}">`;
+      else if (d.kind === 'double' || d.kind === 'int') input = `<input value="${v}" size="10" ${ro} data-path="${esc(d.path)}" data-kind="${d.kind}">`;
+      else if (d.kind === 'string' && d.choices?.length) input = `<select ${ro} data-path="${esc(d.path)}" data-kind="string">${d.choices.map((c) => `<option ${c === v ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>`;
+      else if (d.kind === 'string') input = `<input value="${esc(v)}" ${ro} data-path="${esc(d.path)}" data-kind="string">`;
+      else input = `<input value="${esc(JSON.stringify(v))}" ${ro} data-path="${esc(d.path)}" data-kind="json" size="30">`;
+      const c = [d.min != null ? `min ${d.min}` : '', d.max != null ? `max ${d.max}` : '', d.read_only ? 'read only' : ''].filter(Boolean).join(', ');
+      return `<tr id="${esc(id)}"><td>${esc(d.path)}</td><td>${input}</td><td class="muted">${esc(c)}</td><td class="muted" style="white-space:normal">${esc(d.description)}</td></tr>`;
+    }).join('');
+    document.querySelectorAll('#param-table [data-path]').forEach((el) => el.onchange = () => setParam(el));
+  } catch (e) { $('#param-result').textContent = e.message; }
+}
+async function setParam(el) {
+  const kind = el.dataset.kind; let value = kind === 'bool' ? el.checked : kind === 'int' ? parseInt(el.value) : kind === 'double' ? parseFloat(el.value) : kind === 'json' ? JSON.parse(el.value) : el.value;
+  try { await api('/api/params', { node: $('#param-node').value, path: el.dataset.path, value }); $('#param-result').innerHTML = `<span class="ok">set ${esc(el.dataset.path)} = ${esc(JSON.stringify(value))}</span>`; }
+  catch (e) { $('#param-result').innerHTML = `<span class="bad">${esc(e.message)}</span>`; loadParams(); }
+}
+$('#param-node').onchange = loadParams; $('#param-reload').onclick = loadParams; $('#param-filter').oninput = loadParams;
+
+// ------------------------------------------------------------------ services
+let srvSelected = null;
+function renderServices() {
+  $('#srv-table tbody').innerHTML = entities.filter((e) => e.kind === 'srv').map((e) => `<tr class="click" data-name="${esc(e.name)}" data-type="${esc(e.type_name)}"><td>${esc(e.name)}</td><td class="muted">${esc(e.type_name)}</td><td class="muted">${esc(e.node)}</td></tr>`).join('');
+  document.querySelectorAll('#srv-table tr.click').forEach((tr) => tr.onclick = async () => {
+    srvSelected = { name: tr.dataset.name, type: tr.dataset.type }; $('#srv-title').textContent = `${srvSelected.name} (${srvSelected.type})`;
+    try { $('#srv-request').value = JSON.stringify((await api(`/api/interface?type=${encodeURIComponent(srvSelected.type + '.Request')}`)).template, null, 2); } catch (e) { $('#srv-response').textContent = e.message; }
+  });
+}
+$('#srv-call').onclick = async () => { if (!srvSelected) return; try { $('#srv-response').textContent = JSON.stringify(await api('/api/service', { name: srvSelected.name, type: srvSelected.type, request: JSON.parse($('#srv-request').value) }), null, 2); } catch (e) { $('#srv-response').textContent = e.message; } };
+
+// ------------------------------------------------------------------ logs
+const levels = { 1: 'DEBUG', 2: 'INFO', 3: 'WARN', 4: 'ERROR', 5: 'FATAL' };
+function connectLogs() {
+  const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/logs`);
+  ws.onmessage = (ev) => {
+    const l = JSON.parse(ev.data), div = document.createElement('div'); div.className = `lvl${l.level}`; div.dataset.level = l.level;
+    div.textContent = `${new Date(Number(l.stamp_ns) / 1e6).toISOString().slice(11, 23)} ${levels[l.level] || '?'} [${l.name}] ${l.message}`;
+    applyLogFilter(div); $('#log').appendChild(div); while ($('#log').children.length > 3000) $('#log').firstChild.remove();
+    if ($('#log-follow').checked && current === 'logs') div.scrollIntoView({ block: 'end' });
+  };
+  ws.onclose = () => setTimeout(connectLogs, 2000);
+}
+function applyLogFilter(div) { const f = $('#log-filter').value.toLowerCase(); div.style.display = Number(div.dataset.level) >= Number($('#log-level').value) && (!f || div.textContent.toLowerCase().includes(f)) ? '' : 'none'; }
+$('#log-level').onchange = $('#log-filter').oninput = () => [...$('#log').children].forEach(applyLogFilter);
+$('#log-clear').onclick = () => $('#log').innerHTML = '';
+
+// ------------------------------------------------------------------ refresh loop
+async function refresh() {
+  try {
+    [graphData, entities] = await Promise.all([api('/api/graph'), api('/api/entities')]);
+    $('#status').textContent = `${graphData.flow.nodes.length} nodes · ${graphData.topics.length} topics · ${new Date().toLocaleTimeString()}`;
+    if (current === 'graph') drawGraph(graphData.flow);
+    if (current === 'topics') renderTopics();
+    if (current === 'params' && !$('#param-node').options.length) renderParamNodes();
+    if (current === 'services') renderServices();
+  } catch (e) { $('#status').textContent = `disconnected: ${e.message}`; }
+}
+setInterval(() => { if (current !== 'params') refresh(); else renderParamNodes(); }, 2000);
+refresh(); connectLogs();
+</script>
+</body>
+</html>

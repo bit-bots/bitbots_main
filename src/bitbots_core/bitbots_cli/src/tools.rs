@@ -9,7 +9,7 @@ use bitbots_core::{Node, Qos, graph, pubsub::RawSample};
 use bitbots_msgs::bitbots_core::NodeStats;
 use prost::Message as _;
 
-use crate::dynamic;
+use bitbots_core::dynamic;
 
 fn stats_line(label: &str, values: &[f64]) -> String {
     if values.is_empty() {

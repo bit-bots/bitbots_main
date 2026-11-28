@@ -185,6 +185,15 @@ fn main() {
             && !field.is_list()
         {
             stamp = Some("self.timestamp.as_ref().map(|t| t.seconds * 1_000_000_000 + i64::from(t.nanos))".to_string());
+        } else if let Some(field) = msg.fields().find(|f| {
+            f.is_list()
+                && matches!(f.kind(), Kind::Message(ref m) if m.get_field_by_name("timestamp").is_some_and(|t| matches!(t.kind(), Kind::Message(ref tm) if tm.full_name() == "google.protobuf.Timestamp")))
+        }) {
+            // Containers of stamped elements (e.g. foxglove.FrameTransforms, foxglove.SceneUpdate): first element
+            stamp = Some(format!(
+                "self.{}.first().and_then(|e| e.timestamp.as_ref()).map(|t| t.seconds * 1_000_000_000 + i64::from(t.nanos))",
+                rust_ident(field.name())
+            ));
         }
 
         // Default values from `bitbots.default_value` and fixed size arrays from `bitbots.fixed_len`

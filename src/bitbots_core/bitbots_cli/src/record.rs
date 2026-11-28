@@ -21,7 +21,7 @@ use anyhow::{Context as _, Result, bail};
 use bitbots_core::{Node, Qos, Time, pubsub::RawSample};
 use regex::Regex;
 
-use crate::dynamic;
+use bitbots_core::dynamic;
 
 /// Topics that are latched when played back
 const LATCHED_TOPICS: &[&str] = &["/tf_static", "/robot_description", "/field/map"];
