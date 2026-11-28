@@ -63,11 +63,13 @@ struct Model {
     moving: HashMap<String, MovingJoint>,
 }
 
-fn load_model(robot: &urdf_rs::Robot) -> Model {
+/// The model of the robot, frame names with `frame_prefix`
+fn load_model(robot: &urdf_rs::Robot, frame_prefix: &str) -> Model {
     let mut fixed = Vec::new();
     let mut moving = HashMap::new();
     for joint in &robot.joints {
-        let (parent, child) = (joint.parent.link.clone(), joint.child.link.clone());
+        let (parent, child) =
+            (format!("{frame_prefix}{}", joint.parent.link), format!("{frame_prefix}{}", joint.child.link));
         match joint.joint_type {
             urdf_rs::JointType::Fixed => fixed.push((parent, child, origin(&joint.origin))),
             urdf_rs::JointType::Revolute | urdf_rs::JointType::Continuous | urdf_rs::JointType::Prismatic => {
@@ -94,7 +96,7 @@ fn load_model(robot: &urdf_rs::Robot) -> Model {
 }
 
 /// Transforms of all moving joints for the given joint positions (mimic joints follow their source)
-fn joint_transforms(model: &Model, positions: &HashMap<String, f64>) -> Vec<(String, String, Iso3)> {
+fn joint_transforms<'a>(model: &'a Model, positions: &HashMap<String, f64>) -> Vec<(&'a str, &'a str, Iso3)> {
     let mut out = Vec::with_capacity(model.moving.len());
     for (name, joint) in &model.moving {
         let position = match &joint.mimic {
@@ -102,7 +104,7 @@ fn joint_transforms(model: &Model, positions: &HashMap<String, f64>) -> Vec<(Str
             None => positions.get(name).copied(),
         };
         if let Some(p) = position {
-            out.push((joint.parent.clone(), joint.child.clone(), joint.transform(p)));
+            out.push((joint.parent.as_str(), joint.child.as_str(), joint.transform(p)));
         }
     }
     out
@@ -120,19 +122,14 @@ fn main() -> Result<()> {
             std::fs::read_to_string(&urdf_file).with_context(|| format!("Cannot read {}", urdf_file.display()))?;
         let robot =
             urdf_rs::read_from_string(&text).with_context(|| format!("Invalid URDF {}", urdf_file.display()))?;
-        let model = load_model(&robot);
+        let model = load_model(&robot, &config.frame_prefix);
         tracing::info!("Loaded {}: {} fixed and {} moving joints", robot.name, model.fixed.len(), model.moving.len());
-        let prefix = |frame: &str| format!("{}{frame}", config.frame_prefix);
 
         let description = node.publisher::<std_msgs::String>("robot_description", Qos::latched()).await?;
         description.publish(&std_msgs::String { data: text })?;
         let statics = node.static_tf_broadcaster().await?;
         statics.send_many(
-            model
-                .fixed
-                .iter()
-                .map(|(parent, child, iso)| frame_transform(&prefix(parent), &prefix(child), iso, Time::ZERO))
-                .collect(),
+            model.fixed.iter().map(|(parent, child, iso)| frame_transform(parent, child, iso, Time::ZERO)).collect(),
         )?;
 
         let tf = node.tf_broadcaster().await?;
@@ -142,14 +139,19 @@ fn main() -> Result<()> {
         loop {
             let msg = joint_states.recv().await;
             for (name, position) in msg.name.iter().zip(&msg.position) {
-                positions.insert(name.clone(), *position);
+                match positions.get_mut(name) {
+                    Some(p) => *p = *position,
+                    None => {
+                        positions.insert(name.clone(), *position);
+                    }
+                }
             }
             let stamp =
                 msg.header.as_ref().and_then(|h| h.stamp.as_ref()).map_or_else(|| node.clock().now(), Time::from_msg);
             let stamp = if stamp.is_zero() { node.clock().now() } else { stamp };
             let transforms: Vec<foxglove::FrameTransform> = joint_transforms(&model, &positions)
                 .iter()
-                .map(|(parent, child, iso)| frame_transform(&prefix(parent), &prefix(child), iso, stamp))
+                .map(|(parent, child, iso)| frame_transform(parent, child, iso, stamp))
                 .collect();
             if !transforms.is_empty() {
                 tf.send_many(transforms)?;
@@ -176,10 +178,10 @@ mod tests {
 
     #[test]
     fn joint_kinematics() {
-        let model = load_model(&urdf_rs::read_from_string(URDF).unwrap());
+        let model = load_model(&urdf_rs::read_from_string(URDF).unwrap(), "");
         assert_eq!(model.fixed.len(), 1);
         let positions = HashMap::from([("shoulder".to_string(), 0.5), ("slide".to_string(), 0.3)]);
-        let tfs: HashMap<String, Iso3> =
+        let tfs: HashMap<&str, Iso3> =
             joint_transforms(&model, &positions).into_iter().map(|(_, c, t)| (c, t)).collect();
         let arm = tfs["arm"];
         assert!((arm.translation.z - 1.0).abs() < 1e-12);
@@ -192,7 +194,9 @@ mod tests {
     #[test]
     fn robot_model_loads() {
         let path = bitbots_launch::find_package("piplus_description").unwrap().join("urdf/pi_plus_22dof.urdf.xacro");
-        let model = load_model(&urdf_rs::read_file(path).unwrap());
+        let model = load_model(&urdf_rs::read_file(path).unwrap(), "r1/");
         assert!(!model.moving.is_empty() && !model.fixed.is_empty());
+        assert!(model.moving.values().all(|j| j.parent.starts_with("r1/") && j.child.starts_with("r1/")));
+        assert!(model.fixed.iter().all(|(p, c, _)| p.starts_with("r1/") && c.starts_with("r1/")));
     }
 }
