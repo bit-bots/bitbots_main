@@ -111,6 +111,8 @@ impl TfBuffer {
                     for s in self.0.statics.lock().values() {
                         let _ = registry.add_transform(s.clone());
                     }
+                    // The history starts again at the new time (otherwise every following message counts as a jump)
+                    *newest = stamp;
                 }
                 *newest = (*newest).max(stamp);
             } else {
@@ -328,5 +330,9 @@ mod tests {
         tf.ingest(&msg("odom", "base", &geometry::iso_2d(5.0, 0.0, 0.0), 0.1), false);
         let (after, _) = tf.lookup_latest("map", "base").unwrap();
         assert!((after.translation.x - 6.0).abs() < 1e-9);
+        // After the jump the history continues at the new time instead of being cleared again
+        tf.ingest(&msg("odom", "base", &geometry::iso_2d(7.0, 0.0, 0.0), 0.2), false);
+        let between = tf.lookup("map", "base", Time::from_secs_f64(0.15)).unwrap();
+        assert!((between.translation.x - 7.0).abs() < 1e-9, "both samples after the jump are kept");
     }
 }
