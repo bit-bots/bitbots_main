@@ -8,8 +8,6 @@ CAMERA_WIDTH = 672
 CAMERA_HEIGHT = 376
 CAMERA_FX = 362.6533508300781
 CAMERA_FY = 362.6533508300781
-CAMERA_CX = 329.59454345703125
-CAMERA_CY = 182.3579864501953
 
 
 class Camera:
@@ -31,8 +29,18 @@ class Camera:
         self.height: int = height
         self.fx: float = CAMERA_FX
         self.fy: float = CAMERA_FY
-        self.cx: float = CAMERA_CX
-        self.cy: float = CAMERA_CY
+        # MuJoCo renders with the principal point at the image center unless the camera defines a
+        # principal offset. The published camera info has to describe the rendered image, so a
+        # principal offset is rejected instead of being silently ignored.
+        principal_offset = model.cam_intrinsic[self.instance.id][2:]
+        if np.any(principal_offset != 0.0):
+            raise ValueError(
+                f"MuJoCo camera '{name}' defines a principal point offset {principal_offset}, "
+                "which the published camera info does not account for."
+            )
+        # Image center in the pixel-center convention of ROS camera info (first pixel center at 0)
+        self.cx: float = (self.width - 1) / 2
+        self.cy: float = (self.height - 1) / 2
         self._fov: float | None = None
         self.renderer = mujoco.Renderer(self.model, height=self.height, width=self.width)
 
