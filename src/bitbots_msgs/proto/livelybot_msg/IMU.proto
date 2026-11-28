@@ -1,0 +1,15 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package livelybot_msg;
+
+import "bitbots/options.proto";
+
+message IMU {
+  repeated float quaternion = 1 [(bitbots.fixed_len) = 4];
+  repeated float gyroscope = 2 [(bitbots.fixed_len) = 3];
+  repeated float accelerometer = 3 [(bitbots.fixed_len) = 3];
+  repeated float rpy = 4 [(bitbots.fixed_len) = 3];
+  sint32 temperature = 5;
+}

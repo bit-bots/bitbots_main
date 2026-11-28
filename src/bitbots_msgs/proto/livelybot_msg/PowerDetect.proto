@@ -1,0 +1,12 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package livelybot_msg;
+
+
+message PowerDetect {
+  float voltage = 1;
+  float current = 2;
+  float power = 3;
+}

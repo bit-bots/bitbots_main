@@ -1,0 +1,13 @@
+args:
+  sim: {default: "false", description: Disables some checks for hardware, since we are in simulation}
+  viz: {default: "false", description: Disables all checks for hardware, since we are in visualization}
+env:
+  BB_USE_SIM_TIME: $(arg sim)
+actions:
+  - node:
+      name: hcm
+      python: bitbots_hcm.hcm
+      params:
+        - $(find bitbots_hcm)/config/hcm_piplus.yaml
+        - {simulation_active: $(arg sim), visualization_active: $(arg viz)}
+      respawn: true

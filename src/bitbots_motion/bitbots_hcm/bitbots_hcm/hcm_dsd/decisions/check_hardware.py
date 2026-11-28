@@ -1,9 +1,8 @@
-from typing import Optional
 
-from rclpy.time import Time
+from bitbots_core.msgs.bitbots_msgs import RobotControlState
 
+from bitbots_core import Time
 from bitbots_hcm.hcm_dsd.decisions import AbstractHCMDecisionElement
-from bitbots_msgs.msg import RobotControlState
 
 
 class CheckMotors(AbstractHCMDecisionElement):
@@ -33,7 +32,7 @@ class CheckMotors(AbstractHCMDecisionElement):
             )
             and not self.blackboard.servo_diag_error
         ):
-            self.blackboard.last_different_joint_state_time = self.blackboard.node.get_clock().now()
+            self.blackboard.last_different_joint_state_time = self.blackboard.node.now()
 
         if self.blackboard.visualization_active:
             # we will have no problems with hardware in visualization
@@ -57,8 +56,7 @@ class CheckMotors(AbstractHCMDecisionElement):
         # Check if we get no messages or always the exact same
         if (
             self.blackboard.last_different_joint_state_time is None
-            or self.blackboard.node.get_clock().now().nanoseconds
-            - self.blackboard.last_different_joint_state_time.nanoseconds
+            or self.blackboard.node.now().nanoseconds - self.blackboard.last_different_joint_state_time.nanoseconds
             > self.blackboard.motor_timeout_duration * 1e9
         ):
             # Check if the motors have power
@@ -66,8 +64,7 @@ class CheckMotors(AbstractHCMDecisionElement):
                 # If we are currently in startup phase, we will wait a bit before we complain
                 if (
                     self.blackboard.current_state == RobotControlState.STARTUP
-                    and self.blackboard.node.get_clock().now().nanoseconds - self.blackboard.start_time.nanoseconds
-                    < 10 * 1e9
+                    and self.blackboard.node.now().nanoseconds - self.blackboard.start_time.nanoseconds < 10 * 1e9
                 ):
                     # we are still in startup phase, just wait and dont complain
                     return "MOTORS_NOT_STARTED"
@@ -83,14 +80,14 @@ class CheckMotors(AbstractHCMDecisionElement):
 
         elif self.power_was_off:
             # motors are now on and we can continue
-            self.blackboard.node.get_logger().info("Motors are now connected. Will resume.")
+            self.blackboard.node.log.info("Motors are now connected. Will resume.")
             self.power_was_off = False
             # But we want to perform a clean start, so we don't jump directly into the last goal position
             return "TURN_ON"
 
         if self.had_problem:
             # had problem before, just tell that this is solved now
-            self.blackboard.node.get_logger().info("Motors are now connected. Will resume.")
+            self.blackboard.node.log.info("Motors are now connected. Will resume.")
             self.had_problem = False
 
         # motors are on and we can continue
@@ -122,7 +119,7 @@ class CheckIMU(AbstractHCMDecisionElement):
             and not self.blackboard.previous_imu_msg.orientation == self.blackboard.imu_msg.orientation
             and not self.blackboard.imu_diag_error
         ):
-            self.blackboard.last_different_imu_state_time = self.blackboard.node.get_clock().now()
+            self.blackboard.last_different_imu_state_time = self.blackboard.node.now()
 
         if self.blackboard.simulation_active:
             # Some simulators will give exact same IMU messages which look like errors, so ignore this case
@@ -135,15 +132,13 @@ class CheckIMU(AbstractHCMDecisionElement):
             self.blackboard.previous_imu_msg is None
             or self.blackboard.last_different_imu_state_time is None
             or (
-                self.blackboard.node.get_clock().now().nanoseconds
-                - self.blackboard.last_different_imu_state_time.nanoseconds
+                self.blackboard.node.now().nanoseconds - self.blackboard.last_different_imu_state_time.nanoseconds
                 > self.blackboard.imu_timeout_duration * 1e9
             )
         ):
             if (
                 self.blackboard.current_state == RobotControlState.STARTUP
-                and self.blackboard.node.get_clock().now().nanoseconds - self.blackboard.start_time.nanoseconds
-                < 10 * 1e9
+                and self.blackboard.node.now().nanoseconds - self.blackboard.start_time.nanoseconds < 10 * 1e9
             ):
                 # wait for the IMU to start
                 return "IMU_NOT_STARTED"
@@ -153,7 +148,7 @@ class CheckIMU(AbstractHCMDecisionElement):
 
         if self.had_problem:
             # had problem before, just tell that this is solved now
-            self.blackboard.node.get_logger().info("IMU is now connected. Will resume.")
+            self.blackboard.node.log.info("IMU is now connected. Will resume.")
             self.had_problem = False
 
         return "OKAY"
@@ -169,7 +164,7 @@ class CheckBattery(AbstractHCMDecisionElement):
 
     def __init__(self, blackboard, dsd, parameters):
         super().__init__(blackboard, dsd, parameters)
-        self.last_battery_high_time: Optional[Time] = None
+        self.last_battery_high_time: Time | None = None
 
     def perform(self, reevaluate=False):
         if (
@@ -177,10 +172,10 @@ class CheckBattery(AbstractHCMDecisionElement):
             is None  # TODO: This becomes a problem if we never get a battery message. Create a separate state for that?
             or self.blackboard.battery_voltage >= self.blackboard.battery_voltage_threshold
         ):
-            self.last_battery_high_time = self.blackboard.node.get_clock().now()
+            self.last_battery_high_time = self.blackboard.node.now()
 
         if self.last_battery_high_time is None or (
-            self.blackboard.node.get_clock().now().nanoseconds - self.last_battery_high_time.nanoseconds
+            self.blackboard.node.now().nanoseconds - self.last_battery_high_time.nanoseconds
             > self.blackboard.battery_debounce_time * 1e9
         ):
             return "LOW"

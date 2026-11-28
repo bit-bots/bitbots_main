@@ -1,6 +1,6 @@
 from typing import Literal, TypeAlias
 
-from bitbots_msgs.msg import RobotControlState
+from bitbots_core.msgs.bitbots_msgs import RobotControlState
 
 T_RobotControlState: TypeAlias = Literal[  # type: ignore[valid-type]
     RobotControlState.CONTROLLABLE,

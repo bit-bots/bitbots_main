@@ -1,10 +1,9 @@
 from abc import ABC, abstractmethod
 
-import rclpy
-from action_msgs.msg import GoalStatus
+from bitbots_core.msgs.bitbots_msgs import PlayAnimation
 
+from bitbots_core import GoalStatus
 from bitbots_hcm.hcm_dsd.actions import AbstractHCMActionElement
-from bitbots_msgs.action import PlayAnimation
 
 
 class AbstractPlayAnimation(AbstractHCMActionElement, ABC):
@@ -30,7 +29,7 @@ class AbstractPlayAnimation(AbstractHCMActionElement, ABC):
 
             # if we fail, we need to abort this action
             if not sucess:
-                self.blackboard.node.get_logger().error("Could not start animation. Will abort play animation action!")
+                self.blackboard.node.log.error("Could not start animation. Will abort play animation action!")
                 return self.pop()
 
             self.first_perform = False
@@ -54,26 +53,26 @@ class AbstractPlayAnimation(AbstractHCMActionElement, ABC):
         :return:
         """
 
-        self.blackboard.node.get_logger().info("Playing animation " + anim)
+        self.blackboard.node.log.info("Playing animation " + anim)
         if anim is None or anim == "":
-            self.blackboard.node.get_logger().warn("Tried to play an animation with an empty name!")
+            self.blackboard.node.log.warn("Tried to play an animation with an empty name!")
             return False
         first_try = self.blackboard.animation_action_client.wait_for_server(
-            timeout_sec=self.blackboard.node.get_parameter("hcm.anim_server_wait_time").value
+            timeout=self.blackboard.node.config.anim_server_wait_time
         )
         if not first_try:
             server_running = False
-            while not server_running and rclpy.ok():
-                self.blackboard.node.get_logger().warn(
+            while not server_running and self.blackboard.node.ok():
+                self.blackboard.node.log.warn(
                     "Animation Action Server not running! Motion can not work without animation action server. "
                     "Will now wait until server is accessible!",
                     throttle_duration_sec=10.0,
                 )
-                server_running = self.blackboard.animation_action_client.wait_for_server(timeout_sec=1)
+                server_running = self.blackboard.animation_action_client.wait_for_server(timeout=1)
             if server_running:
-                self.blackboard.node.get_logger().warn("Animation server now running, hcm will go on.")
+                self.blackboard.node.log.warn("Animation server now running, hcm will go on.")
             else:
-                self.blackboard.node.get_logger().warn("Animation server did not start.")
+                self.blackboard.node.log.warn("Animation server did not start.")
                 return False
         goal = PlayAnimation.Goal()
         goal.animation = anim
@@ -84,7 +83,7 @@ class AbstractPlayAnimation(AbstractHCMActionElement, ABC):
         return True
 
     def animation_feedback_cb(self, msg):
-        feedback: PlayAnimation.Feedback = msg.feedback
+        feedback: PlayAnimation.Feedback = msg
         self.publish_debug_data("Animation Percent Done", str(feedback.percent_done))
 
     def animation_finished(self):
@@ -94,67 +93,67 @@ class AbstractPlayAnimation(AbstractHCMActionElement, ABC):
         return (
             self.blackboard.animation_action_current_goal.done()
             and self.blackboard.animation_action_current_goal.result().status
-            in [GoalStatus.STATUS_SUCCEEDED, GoalStatus.STATUS_CANCELED, GoalStatus.STATUS_ABORTED]
+            in [GoalStatus.SUCCEEDED, GoalStatus.CANCELED, GoalStatus.ABORTED]
         ) or self.blackboard.animation_action_current_goal.cancelled()
 
 
 class PlayAnimationSit(AbstractPlayAnimation):
     def choose_animation(self):
-        self.blackboard.node.get_logger().info("PLAYING SIT ANIMATION")
+        self.blackboard.node.log.info("PLAYING SIT ANIMATION")
         return self.blackboard.animation_name_sit
 
 
 class PlayAnimationFallingLeft(AbstractPlayAnimation):
     def choose_animation(self):
-        self.blackboard.node.get_logger().info("PLAYING FALLING LEFT ANIMATION")
+        self.blackboard.node.log.info("PLAYING FALLING LEFT ANIMATION")
         return self.blackboard.animation_name_falling_left
 
 
 class PlayAnimationFallingRight(AbstractPlayAnimation):
     def choose_animation(self):
-        self.blackboard.node.get_logger().info("PLAYING FALLING RIGHT ANIMATION")
+        self.blackboard.node.log.info("PLAYING FALLING RIGHT ANIMATION")
         return self.blackboard.animation_name_falling_right
 
 
 class PlayAnimationFallingFront(AbstractPlayAnimation):
     def choose_animation(self):
-        self.blackboard.node.get_logger().info("PLAYING FALLING FRONT ANIMATION")
+        self.blackboard.node.log.info("PLAYING FALLING FRONT ANIMATION")
         return self.blackboard.animation_name_falling_front
 
 
 class PlayAnimationFallingBack(AbstractPlayAnimation):
     def choose_animation(self):
-        self.blackboard.node.get_logger().info("PLAYING FALLING BACK ANIMATION")
+        self.blackboard.node.log.info("PLAYING FALLING BACK ANIMATION")
         return self.blackboard.animation_name_falling_back
 
 
 class PlayAnimationFalling(AbstractPlayAnimation):
     def choose_animation(self):
-        self.blackboard.node.get_logger().info("PLAYING FALLING ANIMATION")
+        self.blackboard.node.log.info("PLAYING FALLING ANIMATION")
         return self.blackboard.animation_name_falling
 
 
 class PlayAnimationTurningFrontLeft(AbstractPlayAnimation):
     def choose_animation(self):
-        self.blackboard.node.get_logger().info("LYING ON THE LEFT SIDE AND TURNING TO THE BACK TO GET UP")
+        self.blackboard.node.log.info("LYING ON THE LEFT SIDE AND TURNING TO THE BACK TO GET UP")
         return self.blackboard.animation_name_turning_front_left
 
 
 class PlayAnimationTurningFrontRight(AbstractPlayAnimation):
     def choose_animation(self):
-        self.blackboard.node.get_logger().info("LYING ON THE RIGHT SIDE AND TURNING TO THE BACK TO GET UP")
+        self.blackboard.node.log.info("LYING ON THE RIGHT SIDE AND TURNING TO THE BACK TO GET UP")
         return self.blackboard.animation_name_turning_front_right
 
 
 class PlayAnimationStandupFront(AbstractPlayAnimation):
     def choose_animation(self):
-        self.blackboard.node.get_logger().info("STANDUP FRONT ANIMATION")
+        self.blackboard.node.log.info("STANDUP FRONT ANIMATION")
         return self.blackboard.animation_name_stand_up_front
 
 
 class PlayAnimationStandupBack(AbstractPlayAnimation):
     def choose_animation(self):
-        self.blackboard.node.get_logger().info("STANDUP BACK ANIMATION")
+        self.blackboard.node.log.info("STANDUP BACK ANIMATION")
         return self.blackboard.animation_name_stand_up_back
 
 
@@ -174,6 +173,6 @@ class CancelAnimation(AbstractHCMActionElement):
     """
 
     def perform(self, reevaluate=False):
-        self.blackboard.node.get_logger().info("Canceling animation")
+        self.blackboard.node.log.info("Canceling animation")
         self.blackboard.external_animation_running = False
         return self.pop()

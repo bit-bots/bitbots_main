@@ -341,7 +341,7 @@ def main() -> None:
     own_packages: dict[str, Path] = {}
     for pkg_xml in (ws / "src").rglob("package.xml"):
         pkg_dir = pkg_xml.parent
-        if any(p in pkg_dir.parts for p in ("zed-ros2-wrapper", "zed-ros2-interfaces", "livelybot_hardware_sdk")):
+        if any(p in pkg_dir.parts for p in ("zed-ros2-wrapper", "zed-ros2-interfaces")):
             continue
         if any((pkg_dir / sub).is_dir() for sub in ("msg", "srv", "action")):
             m = re.search(r"<name>(.+?)</name>", pkg_xml.read_text())

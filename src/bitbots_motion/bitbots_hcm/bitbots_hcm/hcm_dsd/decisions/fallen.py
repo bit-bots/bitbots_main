@@ -15,10 +15,8 @@ class Fallen(AbstractHCMDecisionElement):
         super().__init__(blackboard, dsd, parameters)
 
         # Get parameters
-        self.fallen_orientation_thresh = math.radians(
-            self.blackboard.node.get_parameter("fallen_orientation_thresh").value
-        )
-        self.fallen_angular_velocity_thresh = self.blackboard.node.get_parameter("fallen_angular_velocity_thresh").value
+        self.fallen_orientation_thresh = math.radians(self.blackboard.node.config.fallen_orientation_thresh)
+        self.fallen_angular_velocity_thresh = self.blackboard.node.config.fallen_angular_velocity_thresh
 
     def perform(self, reevaluate=False):
         # Check of the fallen detection is active

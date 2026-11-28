@@ -14,7 +14,7 @@ class CancelGoals(AbstractHCMActionElement):
             try:
                 self.blackboard.animation_action_current_goal.cancel()
             except Exception as e:
-                self.blackboard.node.get_logger().error("Could not cancel animation goal: " + str(e))
+                self.blackboard.node.log.error("Could not cancel animation goal: " + str(e))
 
         self.blackboard.cancel_path_planning()
         self.pop()

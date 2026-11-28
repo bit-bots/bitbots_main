@@ -1,0 +1,12 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package livelybot_msg;
+
+import "bitbots/options.proto";
+import "livelybot_msg/MotorCmd.proto";
+
+message LowCmd {
+  repeated livelybot_msg.MotorCmd motor_cmd = 1 [(bitbots.fixed_len) = 10];
+}

@@ -16,9 +16,7 @@ class WaitForIMU(AbstractHCMActionElement):
     """
 
     def perform(self, reevaluate=False):
-        self.blackboard.node.get_logger().warn(
-            "HCM gets no IMU data. Waiting for IMU to connect.", throttle_duration_sec=10
-        )
+        self.blackboard.node.log.warn("HCM gets no IMU data. Waiting for IMU to connect.", throttle_duration_sec=10)
 
 
 class WaitForMotors(AbstractHCMActionElement):
@@ -27,7 +25,7 @@ class WaitForMotors(AbstractHCMActionElement):
     """
 
     def perform(self, reevaluate=False):
-        self.blackboard.node.get_logger().warn(
+        self.blackboard.node.log.warn(
             "HCM gets no data from the motors (/joint_states). Waiting for the motors to connect.",
             throttle_duration_sec=10,
         )

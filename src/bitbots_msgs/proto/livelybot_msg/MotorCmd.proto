@@ -1,0 +1,24 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package livelybot_msg;
+
+import "bitbots/options.proto";
+
+message MotorCmd {
+  // motor target mode
+  uint32 mode = 1;
+  // motor target position
+  float q = 2;
+  // motor target velocity
+  float dq = 3;
+  // motor target torque
+  float tau = 4;
+  // motor spring stiffness coefficient
+  float kp = 5;
+  // motor damper coefficient
+  float kd = 6;
+  // motor target torque
+  repeated uint32 reserve = 7 [(bitbots.fixed_len) = 3];
+}

@@ -7,7 +7,7 @@ class RecentWalkingGoals(AbstractHCMDecisionElement):
     """
 
     def perform(self, reevaluate=False):
-        now = self.blackboard.node.get_clock().now().nanoseconds / 1e9
+        now = self.blackboard.node.now().nanoseconds / 1e9
 
         # Walk node has never sent goals → not walking
         if self.blackboard.last_walking_goal_time is None:

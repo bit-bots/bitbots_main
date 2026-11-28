@@ -1,5 +1,6 @@
+from bitbots_core.msgs.bitbots_msgs import SetTeachingMode
+
 from bitbots_hcm.hcm_dsd.decisions import AbstractHCMDecisionElement
-from bitbots_msgs.srv import SetTeachingMode
 
 
 class TeachingMode(AbstractHCMDecisionElement):

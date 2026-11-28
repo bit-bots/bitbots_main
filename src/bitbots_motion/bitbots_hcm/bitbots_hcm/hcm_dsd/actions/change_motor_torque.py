@@ -1,5 +1,6 @@
+from bitbots_core.msgs.bitbots_msgs import JointTorque
+
 from bitbots_hcm.hcm_dsd.actions import AbstractHCMActionElement
-from bitbots_msgs.msg import JointTorque
 
 
 class SetTorque(AbstractHCMActionElement):
@@ -9,7 +10,7 @@ class SetTorque(AbstractHCMActionElement):
 
     def perform(self, reevaluate=False):
         if self.blackboard.current_joint_state is None:
-            self.blackboard.node.get_logger().warning(
+            self.blackboard.node.log.warning(
                 "Cannot set joint stiffness for teaching mode because no joint states where received!"
             )
             return self.pop()

@@ -1,0 +1,17 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package livelybot_msg;
+
+
+message MotorState {
+  // motor current position（rad）
+  float pos = 1;
+  // motor current speed（rad/s）
+  float vel = 2;
+  // current estimated output torque（N*m）
+  float tau = 3;
+  // motor temperature（slow conduction of temperature leads to lag）
+  sint32 temperature = 4;
+}

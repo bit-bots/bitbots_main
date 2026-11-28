@@ -1,8 +1,9 @@
 from abc import ABC, abstractmethod
 
+from bitbots_core.msgs.bitbots_msgs import RobotControlState
+
 from bitbots_hcm.hcm_dsd.actions import AbstractHCMActionElement
 from bitbots_hcm.type_utils import T_RobotControlState
-from bitbots_msgs.msg import RobotControlState
 
 
 class AbstractRobotState(AbstractHCMActionElement, ABC):

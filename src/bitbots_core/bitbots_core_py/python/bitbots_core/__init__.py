@@ -149,6 +149,13 @@ class Future(Generic[T]):
     def done(self) -> bool:
         return self._done.is_set()
 
+    def cancel(self) -> None:
+        """Marks the future as cancelled (like rclpy; does not cancel the remote call or goal)."""
+        self._cancelled = True
+
+    def cancelled(self) -> bool:
+        return getattr(self, "_cancelled", False)
+
     def result(self, timeout: float | None = None) -> T:
         """Waits for the result (do not wait inside callbacks of a single threaded spin)."""
         if not self._done.wait(timeout):
@@ -219,6 +226,9 @@ class ServiceClient(Generic[T]):
 
 
 class GoalStatus:
+    """Status of a goal (see :attr:`ClientGoal.status`)."""
+
+    EXECUTING = 1
     SUCCEEDED = 2
     ABORTED = 3
     CANCELED = 4
@@ -234,6 +244,18 @@ class ClientGoal:
     @property
     def accepted(self) -> bool:
         return self._native.accepted
+
+    @property
+    def status(self) -> int:
+        """Current :class:`GoalStatus` (``EXECUTING`` until the goal finished)."""
+        if not self._native.accepted:
+            return GoalStatus.REJECTED
+        if not self._native.done():
+            return GoalStatus.EXECUTING
+        try:
+            return self._native.result(0.0)[0]
+        except Exception:  # noqa: BLE001
+            return GoalStatus.ABORTED
 
     def done(self) -> bool:
         return self._native.done()
@@ -721,6 +743,10 @@ class Node:
             if timeout is not None and time.monotonic() - start > timeout:
                 return
             self._native.spin_once(0.05)
+
+    def ok(self) -> bool:
+        """Whether the node is running (like ``rclpy.ok()``)."""
+        return not self._native.is_shutdown()
 
     def shutdown(self) -> None:
         self._native.shutdown()

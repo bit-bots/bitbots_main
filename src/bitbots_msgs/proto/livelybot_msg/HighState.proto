@@ -1,0 +1,16 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package livelybot_msg;
+
+import "bitbots/options.proto";
+import "livelybot_msg/IMU.proto";
+import "livelybot_msg/MotorState.proto";
+
+message HighState {
+  livelybot_msg.IMU imu = 1;
+  repeated livelybot_msg.MotorState motor_state = 2 [(bitbots.fixed_len) = 10];
+  repeated float position = 3 [(bitbots.fixed_len) = 3];
+  repeated float velocity = 4 [(bitbots.fixed_len) = 3];
+}

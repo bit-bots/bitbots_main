@@ -21,7 +21,7 @@ class Wait(AbstractHCMActionElement):
         """
         super().__init__(blackboard, dsd, parameters)
         self.duration = parameters.get("time", None)
-        self.start_time = self.blackboard.node.get_clock().now().nanoseconds / 1e9
+        self.start_time = self.blackboard.node.now().nanoseconds / 1e9
 
     def perform(self, reevaluate=False):
         """
@@ -33,5 +33,5 @@ class Wait(AbstractHCMActionElement):
             return
 
         # Pop if the time has elapsed
-        if self.blackboard.node.get_clock().now().nanoseconds / 1e9 > self.start_time + self.duration:
+        if self.blackboard.node.now().nanoseconds / 1e9 > self.start_time + self.duration:
             self.pop()

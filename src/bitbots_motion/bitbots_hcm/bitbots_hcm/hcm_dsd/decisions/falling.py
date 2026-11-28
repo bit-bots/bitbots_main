@@ -3,9 +3,8 @@ from enum import Enum
 
 import numpy as np
 from bitbots_utils.transforms import quat2fused
-from rclpy.duration import Duration
-from rclpy.time import Time
 
+from bitbots_core import Duration, Time
 from bitbots_hcm.hcm_dsd.decisions import AbstractHCMDecisionElement
 
 
@@ -26,11 +25,11 @@ class Falling(AbstractHCMDecisionElement):
         super().__init__(blackboard, dsd, parameters)
 
         # Get parameters
-        self.thresh_gyro_pitch = self.blackboard.node.get_parameter("falling_thresh_gyro_pitch").value
-        self.thresh_gyro_roll = self.blackboard.node.get_parameter("falling_thresh_gyro_roll").value
-        self.thresh_orient_pitch = math.radians(self.blackboard.node.get_parameter("falling_thresh_orient_pitch").value)
-        self.thresh_orient_roll = math.radians(self.blackboard.node.get_parameter("falling_thresh_orient_roll").value)
-        self.smoothing = self.blackboard.node.get_parameter("smooth_threshold").value
+        self.thresh_gyro_pitch = self.blackboard.node.config.falling_thresh_gyro_pitch
+        self.thresh_gyro_roll = self.blackboard.node.config.falling_thresh_gyro_roll
+        self.thresh_orient_pitch = math.radians(self.blackboard.node.config.falling_thresh_orient_pitch)
+        self.thresh_orient_roll = math.radians(self.blackboard.node.config.falling_thresh_orient_roll)
+        self.smoothing = self.blackboard.node.config.smooth_threshold
 
         # Initialize smoothing list that stores the last results
         self.smoothing_list: list[tuple[Time, FallDirection]] = []
@@ -78,13 +77,13 @@ class Falling(AbstractHCMDecisionElement):
         # Prune old elements from smoothing history
         self.smoothing_list = list(
             filter(
-                lambda x: x[0] > self.blackboard.node.get_clock().now() - Duration(seconds=self.smoothing),  # type: ignore[arg-type]
+                lambda x: x[0] > self.blackboard.node.now() - Duration.from_seconds(self.smoothing),  # type: ignore[arg-type]
                 self.smoothing_list,
             )
         )
 
         # Add the current element
-        self.smoothing_list.append((self.blackboard.node.get_clock().now(), result))
+        self.smoothing_list.append((self.blackboard.node.now(), result))
 
         # List only including the results not the whole tuples
         results_list = list(zip(*self.smoothing_list))[1]

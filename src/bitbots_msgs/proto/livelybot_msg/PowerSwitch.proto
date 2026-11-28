@@ -1,0 +1,13 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package livelybot_msg;
+
+
+message PowerSwitch {
+  // Main controller power: 0 = off, 1 = on
+  uint32 control_switch = 1;
+  // Motor power: 0 = off, 1 = on
+  uint32 power_switch = 2;
+}
