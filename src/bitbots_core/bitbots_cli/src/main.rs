@@ -1,6 +1,5 @@
 //! `bb`: command line tools of the Bit-Bots stack.
 
-
 mod record;
 mod tools;
 
@@ -144,9 +143,16 @@ enum ParamCmd {
         #[arg(default_value = "/parameter_blackboard")]
         node: String,
     },
-    Get { node: String, path: String },
+    Get {
+        node: String,
+        path: String,
+    },
     /// Sets a parameter (value is parsed as YAML)
-    Set { node: String, path: String, value: String },
+    Set {
+        node: String,
+        path: String,
+        value: String,
+    },
     /// Prints all values as parameter file
     Dump {
         #[arg(default_value = "/parameter_blackboard")]
@@ -228,8 +234,12 @@ fn main() -> Result<()> {
                     tools::publish(&node, &topic, &type_name, &data, rate, times, latched, stamp).await
                 }
                 TopicCmd::Hz { topic, window } => tools::measure(&node, &topic, tools::Measure::Rate, window).await,
-                TopicCmd::Bw { topic, window } => tools::measure(&node, &topic, tools::Measure::Bandwidth, window).await,
-                TopicCmd::Latency { topic, window } => tools::measure(&node, &topic, tools::Measure::Latency, window).await,
+                TopicCmd::Bw { topic, window } => {
+                    tools::measure(&node, &topic, tools::Measure::Bandwidth, window).await
+                }
+                TopicCmd::Latency { topic, window } => {
+                    tools::measure(&node, &topic, tools::Measure::Latency, window).await
+                }
             },
             Command::Node(NodeCmd::List) => tools::node_list(&node).await,
             Command::Node(NodeCmd::Info { node: name }) => tools::node_info(&node, &name).await,
@@ -246,7 +256,9 @@ fn main() -> Result<()> {
             }
             Command::Record(args) => record::record(node, args).await,
             Command::Play(args) => record::play(node, args).await,
-            Command::Info { .. } | Command::Interface(_) | Command::Launch { .. } | Command::Router { .. } => unreachable!(),
+            Command::Info { .. } | Command::Interface(_) | Command::Launch { .. } | Command::Router { .. } => {
+                unreachable!()
+            }
         }
     })
 }

@@ -16,8 +16,9 @@ use bitbots_core::{
     Node, Qos, Time,
     geometry::{self, Iso3},
     msgs::{
-        bitbots_localization::{reset_filter, set_paused, ResetFilter, SetPaused},
-        foxglove, geometry_msgs, soccer_vision_3d_msgs, Msg,
+        Msg,
+        bitbots_localization::{ResetFilter, SetPaused, reset_filter, set_paused},
+        foxglove, geometry_msgs, soccer_vision_3d_msgs,
     },
     params::ParamHandle,
     pointcloud,
@@ -25,7 +26,9 @@ use bitbots_core::{
 };
 use filter::{ImportanceResampling, ParticleFilter};
 use map::Map;
-use model::{FieldDimensions, InitDistribution, Motion, Polar, RobotMotionModel, RobotPoseObservationModel, RobotState};
+use model::{
+    FieldDimensions, InitDistribution, Motion, Polar, RobotMotionModel, RobotPoseObservationModel, RobotState,
+};
 use params::Config;
 
 const INIT_OWN_SIDELINE: i32 = reset_filter::Request::OWN_SIDELINE as i32;
@@ -112,7 +115,10 @@ impl Localization {
 
         let observation = RobotPoseObservationModel::new(None, None, config.clone(), field);
         let motion = RobotMotionModel::new(&config);
-        let resampling = ImportanceResampling { reset_weights: true, particle_reset_weight: config.particle_filter.weighting.particle_reset_weight };
+        let resampling = ImportanceResampling {
+            reset_weights: true,
+            particle_reset_weight: config.particle_filter.weighting.particle_reset_weight,
+        };
         let pf = ParticleFilter::new(config.particle_filter.particle_number as usize, resampling);
         let mut this = Self {
             node,
@@ -161,20 +167,29 @@ impl Localization {
         self.lines = None;
         let mut goals = None;
         if scoring.lines.factor != 0.0 {
-            let lines = Arc::new(Map::load(&self.fields_dir, &self.field_name, "lines.png", scoring.lines.out_of_field_score)?);
+            let lines =
+                Arc::new(Map::load(&self.fields_dir, &self.field_name, "lines.png", scoring.lines.out_of_field_score)?);
             // Publish the line map once (latched)
             self.field_pub.publish(&lines.grid_msg(&config.ros.map_frame, self.node.clock().now()))?;
             self.lines = Some(lines);
         }
         if scoring.goal.factor != 0.0 {
-            goals = Some(Arc::new(Map::load(&self.fields_dir, &self.field_name, "goals.png", scoring.goal.out_of_field_score)?));
+            goals = Some(Arc::new(Map::load(
+                &self.fields_dir,
+                &self.field_name,
+                "goals.png",
+                scoring.goal.out_of_field_score,
+            )?));
         }
         let mut observation = RobotPoseObservationModel::new(self.lines.clone(), goals, config.clone(), self.field);
         observation.measurement_lines = std::mem::take(&mut self.observation.measurement_lines);
         observation.measurement_goals = std::mem::take(&mut self.observation.measurement_goals);
         self.observation = observation;
         self.motion = RobotMotionModel::new(&config);
-        self.pf.resampling = ImportanceResampling { reset_weights: true, particle_reset_weight: config.particle_filter.weighting.particle_reset_weight };
+        self.pf.resampling = ImportanceResampling {
+            reset_weights: true,
+            particle_reset_weight: config.particle_filter.weighting.particle_reset_weight,
+        };
         Ok(())
     }
 
@@ -224,7 +239,8 @@ impl Localization {
         if let Some(msg) = &self.lines_msg {
             let stamp = msg.timestamp.as_ref().map_or(Time::ZERO, Time::from_timestamp);
             if stamp != self.last_stamp_lines && scoring.lines.factor != 0.0 {
-                self.observation.measurement_lines = pointcloud::fields(msg, ["x", "y"]).map(|[x, y]| model::cartesian_to_polar(x, y)).collect();
+                self.observation.measurement_lines =
+                    pointcloud::fields(msg, ["x", "y"]).map(|[x, y]| model::cartesian_to_polar(x, y)).collect();
                 self.observation.movement_since_lines_inv = self.movement_since(stamp).inverse();
                 self.last_stamp_lines = stamp;
             }
@@ -340,7 +356,11 @@ impl Localization {
         let mut msg = geometry_msgs::PoseWithCovarianceStamped::new();
         msg.header = Some(self.node.clock().now().header(&self.config.ros.map_frame));
         msg.pose = Some(geometry_msgs::PoseWithCovariance {
-            pose: Some(geometry::iso_to_pose(&geometry::iso_2d(self.estimate.x, self.estimate.y, self.estimate.theta()))),
+            pose: Some(geometry::iso_to_pose(&geometry::iso_2d(
+                self.estimate.x,
+                self.estimate.y,
+                self.estimate.theta(),
+            ))),
             covariance: self.estimate_cov.clone(),
         });
         self.pose_pub.publish(&msg)
@@ -397,7 +417,12 @@ impl Localization {
         Ok(())
     }
 
-    fn publish_rating(&self, measurements: &[Polar], map: &Map, publisher: &bitbots_core::Publisher<foxglove::PointCloud>) -> Result<()> {
+    fn publish_rating(
+        &self,
+        measurements: &[Polar],
+        map: &Map,
+        publisher: &bitbots_core::Publisher<foxglove::PointCloud>,
+    ) -> Result<()> {
         let best = self.pf.best_x_percent_estimate(f64::from(self.config.misc.percentage_best_particles));
         let theta = best.theta();
         let points = measurements.iter().map(|m| {
@@ -436,9 +461,12 @@ fn main() -> Result<()> {
     bitbots_core::run("bitbots_localization", |node| async move {
         let mut loc = Localization::new(node.clone()).await.context("Failed to initialize the localization")?;
         let ros = loc.config.ros.clone();
-        let lines_sub = node.subscriber::<foxglove::PointCloud>(&ros.line_pointcloud_topic, Qos::default().depth(1)).await?;
-        let goals_sub = node.subscriber::<soccer_vision_3d_msgs::GoalpostArray>(&ros.goal_topic, Qos::default().depth(1)).await?;
-        let initial_pose_sub = node.subscriber::<geometry_msgs::PoseWithCovarianceStamped>("initialpose", Qos::default().depth(1)).await?;
+        let lines_sub =
+            node.subscriber::<foxglove::PointCloud>(&ros.line_pointcloud_topic, Qos::default().depth(1)).await?;
+        let goals_sub =
+            node.subscriber::<soccer_vision_3d_msgs::GoalpostArray>(&ros.goal_topic, Qos::default().depth(1)).await?;
+        let initial_pose_sub =
+            node.subscriber::<geometry_msgs::PoseWithCovarianceStamped>("initialpose", Qos::default().depth(1)).await?;
         let mut reset_srv = node.service::<ResetFilter>("reset_localization").await?;
         let mut pause_srv = node.service::<SetPaused>("pause_localization").await?;
         let mut timer = node.clock().rate(f64::from(loc.config.particle_filter.rate));
@@ -521,7 +549,14 @@ mod tests {
         let est = pf.best_x_percent_estimate(10.0);
         eprintln!(
             "estimate ({:.3}, {:.3}, {:.3}) truth ({:.3}, {:.3}, {:.3}), {per_step:?} per step for 1000 particles x {} points on {} threads",
-            est.x, est.y, est.theta(), truth.x, truth.y, truth.theta(), obs.measurement_lines.len(), rayon::current_num_threads()
+            est.x,
+            est.y,
+            est.theta(),
+            truth.x,
+            truth.y,
+            truth.theta(),
+            obs.measurement_lines.len(),
+            rayon::current_num_threads()
         );
         assert!((est.x - truth.x).hypot(est.y - truth.y) < 0.15, "position error too large");
         assert!(model::signed_angle(est.theta() - truth.theta()).abs() < 0.15, "orientation error too large");

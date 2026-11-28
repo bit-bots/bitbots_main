@@ -10,7 +10,6 @@ import tempfile
 from pathlib import Path
 
 import pytest
-
 from bitbots_core.msgs import foxglove, geometry_msgs, get_type, sensor_msgs, std_msgs
 from bitbots_core.msgs.bitbots_localization import ResetFilter
 from bitbots_core.msgs.bitbots_msgs import Kick, RobotControlState

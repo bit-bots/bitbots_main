@@ -15,10 +15,10 @@ use std::{
     time::Duration,
 };
 
-use prost::Message as _;
 use anyhow::{Result, anyhow, bail};
 use bitbots_msgs::{Action, Msg};
 use parking_lot::Mutex;
+use prost::Message as _;
 use tokio::sync::{mpsc, oneshot, watch};
 use zenoh::{Wait, bytes::ZBytes, liveliness::LivelinessToken, query::Query};
 
@@ -177,7 +177,9 @@ impl<A: Action> ActionServer<A> {
             .session()
             .declare_queryable(keys.action_cancel(&name))
             .callback(move |query| {
-                let id = query.payload().and_then(|p| p.to_bytes().get(..8).map(|b| u64::from_le_bytes(b.try_into().unwrap())));
+                let id = query
+                    .payload()
+                    .and_then(|p| p.to_bytes().get(..8).map(|b| u64::from_le_bytes(b.try_into().unwrap())));
                 let found = id.and_then(|id| c.lock().get(&id).map(|tx| tx.send_replace(true))).is_some();
                 let _ = query.reply(query.key_expr().clone(), vec![u8::from(found)]).wait();
             })
@@ -199,7 +201,9 @@ impl<A: Action> ActionServer<A> {
     pub async fn recv_pending(&mut self) -> Option<PendingGoal<A>> {
         loop {
             let query = self.rx.recv().await?;
-            let id = query.attachment().and_then(|a| a.to_bytes().get(..8).map(|b| u64::from_le_bytes(b.try_into().unwrap())));
+            let id = query
+                .attachment()
+                .and_then(|a| a.to_bytes().get(..8).map(|b| u64::from_le_bytes(b.try_into().unwrap())));
             let payload = query.payload().map(|p| p.to_bytes().into_owned()).unwrap_or_default();
             match (id, A::Goal::decode(payload.as_slice())) {
                 (Some(id), Ok(goal)) => return Some(PendingGoal { goal, id, query, cancels: self.cancels.clone() }),
@@ -248,7 +252,12 @@ static GOAL_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 impl<A: Action> ActionClient<A> {
     pub(crate) fn new(node: &Node, name: &str) -> Result<Self> {
-        Ok(Self { node: node.clone(), name: node.resolve(name)?, goal_timeout: DEFAULT_GOAL_TIMEOUT, _type: PhantomData })
+        Ok(Self {
+            node: node.clone(),
+            name: node.resolve(name)?,
+            goal_timeout: DEFAULT_GOAL_TIMEOUT,
+            _type: PhantomData,
+        })
     }
 
     pub fn with_goal_timeout(mut self, timeout: Duration) -> Self {
@@ -292,7 +301,8 @@ impl<A: Action> ActionClient<A> {
                         return;
                     }
                 };
-                let status = sample.attachment().and_then(|a| a.to_bytes().first().copied()).and_then(GoalStatus::from_u8);
+                let status =
+                    sample.attachment().and_then(|a| a.to_bytes().first().copied()).and_then(GoalStatus::from_u8);
                 let payload = sample.payload().to_bytes();
                 match status {
                     Some(GoalStatus::Accepted) => {
@@ -332,7 +342,13 @@ impl<A: Action> ActionClient<A> {
         });
 
         match accept_rx.await {
-            Ok(Ok(true)) => Ok(GoalClient { id, feedback_rx, result_rx: Some(result_rx), node: self.node.clone(), name: self.name.clone() }),
+            Ok(Ok(true)) => Ok(GoalClient {
+                id,
+                feedback_rx,
+                result_rx: Some(result_rx),
+                node: self.node.clone(),
+                name: self.name.clone(),
+            }),
             Ok(Ok(false)) => bail!("Goal was rejected by {}", self.name),
             Ok(Err(e)) => Err(e),
             Err(_) => bail!("Action {} closed unexpectedly", self.name),

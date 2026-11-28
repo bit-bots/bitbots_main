@@ -154,11 +154,19 @@ async fn api_service(State(s): State<Shared>, Json(req): Json<CallService>) -> R
         Err(e) => return error(StatusCode::BAD_REQUEST, e),
     };
     let ctx = s.node.context();
-    let replies = match ctx.session().get(ctx.keys().service(&req.name)).payload(payload).timeout(Duration::from_secs(10)).await {
+    let replies = match ctx
+        .session()
+        .get(ctx.keys().service(&req.name))
+        .payload(payload)
+        .timeout(Duration::from_secs(10))
+        .await
+    {
         Ok(r) => r,
         Err(e) => return error(StatusCode::BAD_GATEWAY, e),
     };
-    let Ok(reply) = replies.recv_async().await else { return error(StatusCode::GATEWAY_TIMEOUT, "Service not available") };
+    let Ok(reply) = replies.recv_async().await else {
+        return error(StatusCode::GATEWAY_TIMEOUT, "Service not available");
+    };
     match reply.result() {
         Ok(sample) => match dynamic::to_json(&format!("{}.Response", req.type_name), &sample.payload().to_bytes()) {
             Ok(v) => Json(v).into_response(),
@@ -176,7 +184,10 @@ struct TypeQuery {
 
 async fn api_interface(Query(q): Query<TypeQuery>) -> Response {
     match dynamic::template(&q.type_name) {
-        Ok(template) => Json(json!({ "description": dynamic::describe(&q.type_name).unwrap_or_default(), "template": template })).into_response(),
+        Ok(template) => {
+            Json(json!({ "description": dynamic::describe(&q.type_name).unwrap_or_default(), "template": template }))
+                .into_response()
+        }
         Err(e) => error(StatusCode::NOT_FOUND, e),
     }
 }
@@ -246,7 +257,13 @@ async fn ws_logs(State(s): State<Shared>, ws: WebSocketUpgrade) -> Response {
 }
 
 async fn logs(s: Shared, mut socket: WebSocket) {
-    let Ok(sub) = s.node.subscriber::<bitbots_msgs::foxglove::Log>(bitbots_core::log::LOG_TOPIC, Qos::default().depth(1000)).await else { return };
+    let Ok(sub) = s
+        .node
+        .subscriber::<bitbots_msgs::foxglove::Log>(bitbots_core::log::LOG_TOPIC, Qos::default().depth(1000))
+        .await
+    else {
+        return;
+    };
     loop {
         tokio::select! {
             log = sub.recv() => {
@@ -297,7 +314,12 @@ fn main() -> Result<()> {
             .route("/api/interface", get(api_interface))
             .route("/api/echo", get(ws_echo))
             .route("/api/logs", get(ws_logs))
-            .route("/favicon.ico", get(|| async { ([(header::CONTENT_TYPE, "image/svg+xml")], "<svg xmlns='http://www.w3.org/2000/svg'/>") }))
+            .route(
+                "/favicon.ico",
+                get(|| async {
+                    ([(header::CONTENT_TYPE, "image/svg+xml")], "<svg xmlns='http://www.w3.org/2000/svg'/>")
+                }),
+            )
             .with_state(state);
         let listener = tokio::net::TcpListener::bind(listen).await?;
         tracing::info!("Web UI on http://{listen}");

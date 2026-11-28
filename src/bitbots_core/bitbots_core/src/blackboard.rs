@@ -59,14 +59,17 @@ impl Blackboard {
             .recv_async()
             .await
             .map_err(|_| anyhow!("{} is not available (no reply to parameter request)", self.target))?;
-        let sample = reply.result().map_err(|e| anyhow!("{}: {}", self.target, String::from_utf8_lossy(&e.payload().to_bytes())))?;
+        let sample = reply
+            .result()
+            .map_err(|e| anyhow!("{}: {}", self.target, String::from_utf8_lossy(&e.payload().to_bytes())))?;
         Ok(serde_json::from_slice(&sample.payload().to_bytes())?)
     }
 
     /// Descriptors and the full value tree
     pub async fn list(&self) -> Result<(Vec<ParamDescriptor>, Value)> {
         let response = self.query("list", Value::Null).await?;
-        let descriptors = serde_json::from_value(response.get("descriptors").cloned().unwrap_or_default()).unwrap_or_default();
+        let descriptors =
+            serde_json::from_value(response.get("descriptors").cloned().unwrap_or_default()).unwrap_or_default();
         Ok((descriptors, response.get("values").cloned().unwrap_or(Value::Null)))
     }
 
@@ -83,7 +86,8 @@ impl Blackboard {
     /// Typed value at a dotted path
     pub async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
         let value = self.get_value(path).await?;
-        serde_json::from_value(value).map_err(|e| anyhow!("Parameter '{path}' of {} has an unexpected type: {e}", self.target))
+        serde_json::from_value(value)
+            .map_err(|e| anyhow!("Parameter '{path}' of {} has an unexpected type: {e}", self.target))
     }
 
     /// Subtree as parameter struct

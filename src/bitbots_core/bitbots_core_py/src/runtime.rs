@@ -52,9 +52,8 @@ fn context(use_sim_time: Option<bool>) -> PyResult<Context> {
     if let Some(ctx) = CONTEXT.get() {
         return Ok(ctx.clone());
     }
-    let ctx = runtime()
-        .block_on(Context::new(ContextOptions { use_sim_time, ..Default::default() }))
-        .map_err(to_py_err)?;
+    let ctx =
+        runtime().block_on(Context::new(ContextOptions { use_sim_time, ..Default::default() })).map_err(to_py_err)?;
     Ok(CONTEXT.get_or_init(|| ctx).clone())
 }
 
@@ -81,14 +80,7 @@ fn qos_from(depth: usize, reliable: bool, latched: bool, priority: u8, express: 
         7 => zenoh::qos::Priority::Background,
         _ => zenoh::qos::Priority::Data,
     };
-    Qos {
-        depth: depth.max(1),
-        reliable,
-        priority,
-        express,
-        latched,
-        block_when_congested: latched,
-    }
+    Qos { depth: depth.max(1), reliable, priority, express, latched, block_when_congested: latched }
 }
 
 // ------------------------------------------------------------------------------------------ executor
@@ -116,7 +108,13 @@ struct Executor {
 impl Executor {
     fn new() -> Arc<Self> {
         let (tx, rx) = crossbeam_channel::unbounded();
-        Arc::new(Self { tx, rx, handlers: Mutex::default(), next_id: AtomicU64::new(1), param_callbacks: Mutex::default() })
+        Arc::new(Self {
+            tx,
+            rx,
+            handlers: Mutex::default(),
+            next_id: AtomicU64::new(1),
+            param_callbacks: Mutex::default(),
+        })
     }
 
     fn add(&self, handler: Handler) -> u64 {
@@ -229,14 +227,22 @@ impl NativeNode {
             #[command(flatten)]
             node: bitbots_core::NodeArgs,
         }
-        let cli = Cli::try_parse_from(std::iter::once("node".to_string()).chain(args)).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let cli = Cli::try_parse_from(std::iter::once("node".to_string()).chain(args))
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
         let ctx = context(cli.node.use_sim_time)?;
         let mut options = NodeOptions::from_args(name, &cli.node);
         options.language = "python";
         let _guard = runtime().enter();
         let node = block_on(py, Node::new(&ctx, options)).map_err(to_py_err)?;
         bitbots_core::log::init(&node, cli.node.log_level.as_deref());
-        Ok(Self { node, exec: Executor::new(), tasks: Mutex::default(), publishers: Mutex::default(), stopped: AtomicBool::new(false), keepalive: Mutex::default() })
+        Ok(Self {
+            node,
+            exec: Executor::new(),
+            tasks: Mutex::default(),
+            publishers: Mutex::default(),
+            stopped: AtomicBool::new(false),
+            keepalive: Mutex::default(),
+        })
     }
 
     #[getter]
@@ -274,8 +280,19 @@ impl NativeNode {
     }
 
     /// Creates a publisher and returns its index
+    #[allow(clippy::too_many_arguments)]
     #[pyo3(signature = (topic, type_name, depth = 10, reliable = true, latched = false, priority = 5, express = false))]
-    fn create_publisher(&self, py: Python<'_>, topic: &str, type_name: &str, depth: usize, reliable: bool, latched: bool, priority: u8, express: bool) -> PyResult<NativePublisher> {
+    fn create_publisher(
+        &self,
+        py: Python<'_>,
+        topic: &str,
+        type_name: &str,
+        depth: usize,
+        reliable: bool,
+        latched: bool,
+        priority: u8,
+        express: bool,
+    ) -> PyResult<NativePublisher> {
         let qos = qos_from(depth, reliable, latched, priority, express);
         let _guard = runtime().enter();
         let publisher = block_on(py, self.node.raw_publisher(topic, type_name, qos)).map_err(to_py_err)?;
@@ -286,7 +303,17 @@ impl NativeNode {
     /// Subscribes to a topic. `callback(msg)` is called by `spin` (`callback(bytes, info)` if `raw`).
     #[pyo3(signature = (topic, type_name, callback, depth = 10, reliable = true, latched = false, raw = false))]
     #[allow(clippy::too_many_arguments)]
-    fn create_subscription(&self, py: Python<'_>, topic: &str, type_name: Option<&str>, callback: Py<PyAny>, depth: usize, reliable: bool, latched: bool, raw: bool) -> PyResult<u64> {
+    fn create_subscription(
+        &self,
+        py: Python<'_>,
+        topic: &str,
+        type_name: Option<&str>,
+        callback: Py<PyAny>,
+        depth: usize,
+        reliable: bool,
+        latched: bool,
+        raw: bool,
+    ) -> PyResult<u64> {
         let qos = qos_from(depth, reliable, latched, 5, false);
         let _guard = runtime().enter();
         let sub = Arc::new(block_on(py, self.node.raw_subscriber(topic, type_name, qos)).map_err(to_py_err)?);
@@ -336,7 +363,12 @@ impl NativeNode {
         let key = self.node.context().keys().service(&name);
         let queue: Arc<Mutex<VecDeque<Query>>> = Arc::default();
         let pending = Arc::new(AtomicBool::new(false));
-        let id = self.exec.add(Handler::Service { queue: queue.clone(), pending: pending.clone(), callback, request_type: format!("{type_name}.Request") });
+        let id = self.exec.add(Handler::Service {
+            queue: queue.clone(),
+            pending: pending.clone(),
+            callback,
+            request_type: format!("{type_name}.Request"),
+        });
         let exec = self.exec.clone();
         let node = self.node.clone();
         let type_name = type_name.to_string();
@@ -359,7 +391,14 @@ impl NativeNode {
 
     /// Calls a service and waits for the response (releases the GIL)
     #[pyo3(signature = (name, type_name, request, timeout = 10.0))]
-    fn call_service(&self, py: Python<'_>, name: &str, type_name: &str, request: &Bound<'_, PyAny>, timeout: f64) -> PyResult<Py<PyAny>> {
+    fn call_service(
+        &self,
+        py: Python<'_>,
+        name: &str,
+        type_name: &str,
+        request: &Bound<'_, PyAny>,
+        timeout: f64,
+    ) -> PyResult<Py<PyAny>> {
         let (_, payload, _) = msgpy::encode_any(request)?;
         let name = self.node.resolve(name).map_err(to_py_err)?;
         let session = self.node.context().session().clone();
@@ -373,7 +412,14 @@ impl NativeNode {
 
     /// Calls a service asynchronously. `done(response_or_exception)` is called by `spin`.
     #[pyo3(signature = (name, type_name, request, done, timeout = 10.0))]
-    fn call_service_async(&self, name: &str, type_name: &str, request: &Bound<'_, PyAny>, done: Py<PyAny>, timeout: f64) -> PyResult<()> {
+    fn call_service_async(
+        &self,
+        name: &str,
+        type_name: &str,
+        request: &Bound<'_, PyAny>,
+        done: Py<PyAny>,
+        timeout: f64,
+    ) -> PyResult<()> {
         let (_, payload, _) = msgpy::encode_any(request)?;
         let name = self.node.resolve(name).map_err(to_py_err)?;
         let session = self.node.context().session().clone();
@@ -384,8 +430,12 @@ impl NativeNode {
             let result = query_once(session, key, payload, None, timeout).await;
             Python::attach(|py| {
                 let arg = match result {
-                    Ok(bytes) => msgpy::decode_any(py, &response_type, &bytes).unwrap_or_else(|e| e.into_value(py).into_any()),
-                    Err(QueryError::Timeout) => PyTimeoutError::new_err(format!("Service {name} did not answer")).into_value(py).into_any(),
+                    Ok(bytes) => {
+                        msgpy::decode_any(py, &response_type, &bytes).unwrap_or_else(|e| e.into_value(py).into_any())
+                    }
+                    Err(QueryError::Timeout) => {
+                        PyTimeoutError::new_err(format!("Service {name} did not answer")).into_value(py).into_any()
+                    }
                     Err(QueryError::Failed(m)) => PyRuntimeError::new_err(m).into_value(py).into_any(),
                 };
                 let _ = tx.send(Event::Call(done, arg));
@@ -414,12 +464,23 @@ impl NativeNode {
         let name = self.node.resolve(name).map_err(to_py_err)?;
         let node = self.node.clone();
         let kind = kind.to_string();
-        Ok(block_on(py, async move { node.wait_for_graph_entity(&kind, &name, Duration::from_secs_f64(timeout)).await }))
+        Ok(block_on(
+            py,
+            async move { node.wait_for_graph_entity(&kind, &name, Duration::from_secs_f64(timeout)).await },
+        ))
     }
 
     /// Sends an action goal. Returns a goal handle. Feedback/result callbacks are called by `spin`.
     #[pyo3(signature = (name, type_name, goal, feedback_callback = None, timeout = 3600.0))]
-    fn send_goal(&self, py: Python<'_>, name: &str, type_name: &str, goal: &Bound<'_, PyAny>, feedback_callback: Option<Py<PyAny>>, timeout: f64) -> PyResult<NativeGoalClient> {
+    fn send_goal(
+        &self,
+        py: Python<'_>,
+        name: &str,
+        type_name: &str,
+        goal: &Bound<'_, PyAny>,
+        feedback_callback: Option<Py<PyAny>>,
+        timeout: f64,
+    ) -> PyResult<NativeGoalClient> {
         let (_, payload, _) = msgpy::encode_any(goal)?;
         let name = self.node.resolve(name).map_err(to_py_err)?;
         let ctx = self.node.context().clone();
@@ -523,8 +584,11 @@ impl NativeNode {
                 .session()
                 .declare_queryable(keys.action_cancel(&name))
                 .callback(move |query| {
-                    let id = query.payload().and_then(|p| p.to_bytes().get(..8).map(|b| u64::from_le_bytes(b.try_into().unwrap())));
-                    let found = id.and_then(|id| c2.lock().get(&id).map(|f| f.store(true, Ordering::Release))).is_some();
+                    let id = query
+                        .payload()
+                        .and_then(|p| p.to_bytes().get(..8).map(|b| u64::from_le_bytes(b.try_into().unwrap())));
+                    let found =
+                        id.and_then(|id| c2.lock().get(&id).map(|f| f.store(true, Ordering::Release))).is_some();
                     let _ = query.reply(query.key_expr().clone(), vec![u8::from(found)]).wait();
                 })
                 .await
@@ -532,7 +596,10 @@ impl NativeNode {
             let token = node.declare_graph_token("act", &name, &tn).await?;
             tokio::spawn(async move {
                 while let Some(query) = rx.recv().await {
-                    let Some(id) = query.attachment().and_then(|a| a.to_bytes().get(..8).map(|b| u64::from_le_bytes(b.try_into().unwrap()))) else {
+                    let Some(id) = query
+                        .attachment()
+                        .and_then(|a| a.to_bytes().get(..8).map(|b| u64::from_le_bytes(b.try_into().unwrap())))
+                    else {
                         let _ = query.reply_err("Invalid goal").wait();
                         continue;
                     };
@@ -553,7 +620,17 @@ impl NativeNode {
                                 }
                             };
                             let _ = reply_status(&query, 0, Vec::new());
-                            let handle = Py::new(py, NativeGoalHandle { query: Mutex::new(Some(query)), goal, cancel, id, type_name: feedback_type }).unwrap();
+                            let handle = Py::new(
+                                py,
+                                NativeGoalHandle {
+                                    query: Mutex::new(Some(query)),
+                                    goal,
+                                    cancel,
+                                    id,
+                                    type_name: feedback_type,
+                                },
+                            )
+                            .unwrap();
                             if let Err(e) = execute.call1(py, (handle.clone_ref(py),)) {
                                 e.print(py);
                             }
@@ -635,8 +712,15 @@ impl NativeNode {
 
     /// Declares parameters below `prefix`. `descriptors_json` is a list of descriptors, `defaults_json` the
     /// default tree. Returns the effective tree (JSON). `on_change(tree_json)` is called by `spin`.
-    fn declare_params(&self, prefix: &str, descriptors_json: &str, defaults_json: &str, on_change: Py<PyAny>) -> PyResult<String> {
-        let descriptors: Vec<ParamDescriptor> = serde_json::from_str(descriptors_json).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    fn declare_params(
+        &self,
+        prefix: &str,
+        descriptors_json: &str,
+        defaults_json: &str,
+        on_change: Py<PyAny>,
+    ) -> PyResult<String> {
+        let descriptors: Vec<ParamDescriptor> =
+            serde_json::from_str(descriptors_json).map_err(|e| PyValueError::new_err(e.to_string()))?;
         let defaults: Value = serde_json::from_str(defaults_json).map_err(|e| PyValueError::new_err(e.to_string()))?;
         self.exec.param_callbacks.lock().insert(prefix.to_string(), on_change);
         let tx = self.exec.tx.clone();
@@ -668,7 +752,8 @@ impl NativeNode {
 
     /// Sets parameters of this node. Returns a dict path -> error message (None on success).
     fn set_params(&self, values_json: &str) -> PyResult<String> {
-        let values: BTreeMap<String, Value> = serde_json::from_str(values_json).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let values: BTreeMap<String, Value> =
+            serde_json::from_str(values_json).map_err(|e| PyValueError::new_err(e.to_string()))?;
         serde_json::to_string(&self.node.param_store().set(values)).map_err(to_py_err)
     }
 
@@ -679,7 +764,14 @@ impl NativeNode {
 
     /// Parameter request to another node or the blackboard (`op`: list, get, set). Returns JSON.
     #[pyo3(signature = (target, op, request_json, timeout = 5.0))]
-    fn remote_params(&self, py: Python<'_>, target: &str, op: &str, request_json: &str, timeout: f64) -> PyResult<String> {
+    fn remote_params(
+        &self,
+        py: Python<'_>,
+        target: &str,
+        op: &str,
+        request_json: &str,
+        timeout: f64,
+    ) -> PyResult<String> {
         let session = self.node.context().session().clone();
         let key = self.node.context().keys().params(target, op);
         let payload = request_json.as_bytes().to_vec();
@@ -702,7 +794,10 @@ impl NativeNode {
                 .callback(move |sample| {
                     let text = String::from_utf8_lossy(&sample.payload().to_bytes()).to_string();
                     Python::attach(|py| {
-                        let _ = tx.send(Event::Call(callback.clone_ref(py), text.into_pyobject(py).unwrap().into_any().unbind()));
+                        let _ = tx.send(Event::Call(
+                            callback.clone_ref(py),
+                            text.into_pyobject(py).unwrap().into_any().unbind(),
+                        ));
                     });
                 })
                 .await
@@ -757,8 +852,18 @@ enum QueryError {
     Failed(String),
 }
 
-async fn query_once(session: zenoh::Session, key: String, payload: Vec<u8>, attachment: Option<Vec<u8>>, timeout: f64) -> Result<Vec<u8>, QueryError> {
-    let mut get = session.get(key).payload(payload).timeout(Duration::from_secs_f64(timeout)).target(zenoh::query::QueryTarget::BestMatching);
+async fn query_once(
+    session: zenoh::Session,
+    key: String,
+    payload: Vec<u8>,
+    attachment: Option<Vec<u8>>,
+    timeout: f64,
+) -> Result<Vec<u8>, QueryError> {
+    let mut get = session
+        .get(key)
+        .payload(payload)
+        .timeout(Duration::from_secs_f64(timeout))
+        .target(zenoh::query::QueryTarget::BestMatching);
     if let Some(a) = attachment {
         get = get.attachment(ZBytes::from(a));
     }
@@ -776,7 +881,11 @@ fn rand_id() -> u64 {
 }
 
 fn reply_status(query: &Query, status: u8, payload: Vec<u8>) -> Result<(), String> {
-    query.reply(query.key_expr().clone(), payload).attachment(ZBytes::from(vec![status])).wait().map_err(|e| e.to_string())
+    query
+        .reply(query.key_expr().clone(), payload)
+        .attachment(ZBytes::from(vec![status]))
+        .wait()
+        .map_err(|e| e.to_string())
 }
 
 // ------------------------------------------------------------------------------------------ publisher
@@ -795,7 +904,11 @@ impl NativePublisher {
     fn publish(&self, msg: &Bound<'_, PyAny>) -> PyResult<()> {
         let (type_name, bytes, stamp) = msgpy::encode_any(msg)?;
         if type_name != self.publisher.type_name() {
-            return Err(PyValueError::new_err(format!("Publisher on {} expects {}, got {type_name}", self.publisher.topic(), self.publisher.type_name())));
+            return Err(PyValueError::new_err(format!(
+                "Publisher on {} expects {}, got {type_name}",
+                self.publisher.topic(),
+                self.publisher.type_name()
+            )));
         }
         self.publisher.publish_bytes(bytes, stamp).map_err(to_py_err)
     }
@@ -819,11 +932,13 @@ impl NativePublisher {
 
 // ------------------------------------------------------------------------------------------ actions
 
+/// Final status, result payload and error of a goal
+type GoalOutcome = (u8, Option<Vec<u8>>, Option<String>);
+
 #[derive(Default)]
 struct GoalState {
-    done: Mutex<Option<(u8, Option<Vec<u8>>, Option<String>)>>,
+    done: Mutex<Option<GoalOutcome>>,
     cv: parking_lot::Condvar,
-    callbacks: Mutex<Vec<Py<PyAny>>>,
 }
 
 impl GoalState {
@@ -977,7 +1092,13 @@ pub struct NativeTf {
     clock: bitbots_core::Clock,
 }
 
-fn iso_to_transform_stamped(py: Python<'_>, iso: &bitbots_core::geometry::Iso3, target: &str, source: &str, stamp: Time) -> PyResult<Py<PyAny>> {
+fn iso_to_transform_stamped(
+    py: Python<'_>,
+    iso: &bitbots_core::geometry::Iso3,
+    target: &str,
+    source: &str,
+    stamp: Time,
+) -> PyResult<Py<PyAny>> {
     let msg = geometry_msgs::TransformStamped {
         header: Some(stamp.header(target)),
         child_frame_id: source.to_string(),
@@ -992,17 +1113,30 @@ impl NativeTf {
     /// Looks up the transform mapping `source` coordinates into `target` at `time_ns` (0 = latest).
     /// Waits up to `timeout` seconds (clock time). Returns a `geometry_msgs.TransformStamped`.
     #[pyo3(signature = (target, source, time_ns = 0, timeout = 0.0))]
-    fn lookup_transform(&self, py: Python<'_>, target: &str, source: &str, time_ns: i64, timeout: f64) -> PyResult<Py<PyAny>> {
+    fn lookup_transform(
+        &self,
+        py: Python<'_>,
+        target: &str,
+        source: &str,
+        time_ns: i64,
+        timeout: f64,
+    ) -> PyResult<Py<PyAny>> {
         let time = Time::from_nanos(time_ns);
         let buffer = self.buffer.clone();
         let (t, s) = (target.to_string(), source.to_string());
         let result = if timeout > 0.0 {
-            block_on(py, async move { buffer.wait_for(&t, &s, time, Duration::from_secs_f64(timeout)).await.map_err(|e| e.to_string()) })
+            block_on(py, async move {
+                buffer.wait_for(&t, &s, time, Duration::from_secs_f64(timeout)).await.map_err(|e| e.to_string())
+            })
         } else {
             buffer.lookup(target, source, time).map_err(|e| e.to_string())
         };
-        let iso = result.map_err(|e| PyLookupError::new_err(e))?;
-        let stamp = if time.is_zero() { self.buffer.lookup_latest(target, source).map(|(_, t)| t).unwrap_or(time) } else { time };
+        let iso = result.map_err(PyLookupError::new_err)?;
+        let stamp = if time.is_zero() {
+            self.buffer.lookup_latest(target, source).map(|(_, t)| t).unwrap_or(time)
+        } else {
+            time
+        };
         iso_to_transform_stamped(py, &iso, target, source, stamp)
     }
 
@@ -1020,14 +1154,17 @@ impl NativeTf {
             let header_type = match type_name.as_str() {
                 "geometry_msgs.PoseStamped" => msgpy::extract_msg::<geometry_msgs::PoseStamped>(msg)?.header,
                 "geometry_msgs.PointStamped" => msgpy::extract_msg::<geometry_msgs::PointStamped>(msg)?.header,
-                "geometry_msgs.PoseWithCovarianceStamped" => msgpy::extract_msg::<geometry_msgs::PoseWithCovarianceStamped>(msg)?.header,
+                "geometry_msgs.PoseWithCovarianceStamped" => {
+                    msgpy::extract_msg::<geometry_msgs::PoseWithCovarianceStamped>(msg)?.header
+                }
                 _ => None,
             };
             if let Some(h) = header_type {
                 let time = h.stamp.as_ref().map_or(Time::ZERO, Time::from_msg);
                 let buffer = self.buffer.clone();
                 let (t, s) = (target.to_string(), h.frame_id.clone());
-                let _ = block_on(py, async move { buffer.wait_for(&t, &s, time, Duration::from_secs_f64(timeout)).await });
+                let _ =
+                    block_on(py, async move { buffer.wait_for(&t, &s, time, Duration::from_secs_f64(timeout)).await });
             }
         }
         let err = |e: bitbots_core::tf::TfError| PyLookupError::new_err(e.to_string());
@@ -1069,11 +1206,8 @@ pub struct NativeTfBroadcaster {
 impl NativeTfBroadcaster {
     /// Sends one or more `geometry_msgs.TransformStamped`
     fn send_transform(&self, transforms: &Bound<'_, PyAny>) -> PyResult<()> {
-        let items: Vec<Bound<'_, PyAny>> = if let Ok(list) = transforms.cast::<PyList>() {
-            list.iter().collect()
-        } else {
-            vec![transforms.clone()]
-        };
+        let items: Vec<Bound<'_, PyAny>> =
+            if let Ok(list) = transforms.cast::<PyList>() { list.iter().collect() } else { vec![transforms.clone()] };
         let mut out = Vec::new();
         for item in items {
             let t: geometry_msgs::TransformStamped = msgpy::extract_msg(&item)?;

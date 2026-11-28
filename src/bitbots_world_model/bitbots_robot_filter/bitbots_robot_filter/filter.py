@@ -1,13 +1,14 @@
 from dataclasses import dataclass
 
 import numpy as np
-from bitbots_core import LookupError as TfLookupError
-from bitbots_core import Node, Time, param
 from bitbots_core.geometry import do_transform_pose, numpify
 from bitbots_core.msgs import soccer_vision_3d_msgs as sv3dm
 from bitbots_core.msgs import soccer_vision_attribute_msgs as svam
 from bitbots_core.msgs.bitbots_msgs import TeamData
 from bitbots_core.msgs.std_msgs import Header
+
+from bitbots_core import LookupError as TfLookupError
+from bitbots_core import Node, Time, param
 
 
 @dataclass
@@ -51,8 +52,7 @@ class RobotFilter:
         # Cleanup robot obstacles
         self.robots = list(
             filter(
-                lambda robot: abs((self.node.now() - Time.from_msg(robot[1])).nanoseconds)
-                < self.robot_storage_time,
+                lambda robot: abs((self.node.now() - Time.from_msg(robot[1])).nanoseconds) < self.robot_storage_time,
                 self.robots,
             )
         )

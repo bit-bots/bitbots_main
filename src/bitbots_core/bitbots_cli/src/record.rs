@@ -127,7 +127,10 @@ pub async fn record(node: Node, args: RecordArgs) -> Result<()> {
         other => bail!("Unknown compression {other}"),
     };
     let base = args.output.clone().unwrap_or_else(|| {
-        PathBuf::from(format!("recording_{}.mcap", Time::from_nanos(node.clock().now().as_nanos()).as_nanos() / 1_000_000_000))
+        PathBuf::from(format!(
+            "recording_{}.mcap",
+            Time::from_nanos(node.clock().now().as_nanos()).as_nanos() / 1_000_000_000
+        ))
     });
     let split = args.split_size_mb.is_some();
     let split_bytes = args.split_size_mb.unwrap_or(u64::MAX).saturating_mul(1 << 20);
@@ -241,7 +244,9 @@ pub async fn play(node: Node, args: PlayArgs) -> Result<()> {
         for message in mcap::MessageStream::new(&mapped)? {
             let message = message?;
             let topic = message.channel.topic.as_str();
-            if include.as_ref().is_some_and(|r| !r.is_match(topic)) || exclude.as_ref().is_some_and(|r| r.is_match(topic)) {
+            if include.as_ref().is_some_and(|r| !r.is_match(topic))
+                || exclude.as_ref().is_some_and(|r| r.is_match(topic))
+            {
                 continue;
             }
             if message.channel.message_encoding != "protobuf" {

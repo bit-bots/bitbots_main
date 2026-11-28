@@ -51,8 +51,7 @@ impl Resolver {
     pub fn new(namespace: &str, node_name: &str, remaps: &[(String, String)]) -> Result<Self> {
         let namespace = if namespace.is_empty() { "/".to_string() } else { namespace.to_string() };
         let namespace = if namespace.starts_with('/') { namespace } else { format!("/{namespace}") };
-        let namespace =
-            if namespace.len() > 1 { namespace.trim_end_matches('/').to_string() } else { namespace };
+        let namespace = if namespace.len() > 1 { namespace.trim_end_matches('/').to_string() } else { namespace };
         validate(&namespace)?;
         let mut resolver = Self { namespace, node_name: node_name.to_string(), remaps: HashMap::new() };
         for (from, to) in remaps {
@@ -212,7 +211,10 @@ mod tests {
         let keys = Keys::new(3);
         let key = keys.token("pub", "/robot/loc", "/robot/pose", "geometry_msgs.Pose", Some(42));
         let e = keys.parse_token(&key).unwrap();
-        assert_eq!((e.kind.as_str(), e.node.as_str(), e.name.as_str(), e.id), ("pub", "/robot/loc", "/robot/pose", Some(42)));
+        assert_eq!(
+            (e.kind.as_str(), e.node.as_str(), e.name.as_str(), e.id),
+            ("pub", "/robot/loc", "/robot/pose", Some(42))
+        );
         assert_eq!(keys.topic_from_key(&keys.topic("/a/b")), Some("/a/b"));
     }
 }

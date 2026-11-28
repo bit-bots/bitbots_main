@@ -27,11 +27,20 @@ from typing import Any
 
 import numpy as np
 import viser
-
-from bitbots_core import LookupError, Node, Qos
 from bitbots_core.msgs import foxglove, geometry_msgs, nav_msgs, sensor_msgs, soccer_vision_3d_msgs
 
-_NUMPY_TYPES = {1: np.uint8, 2: np.int8, 3: np.uint16, 4: np.int16, 5: np.uint32, 6: np.int32, 7: np.float32, 8: np.float64}
+from bitbots_core import LookupError, Node, Qos
+
+_NUMPY_TYPES = {
+    1: np.uint8,
+    2: np.int8,
+    3: np.uint16,
+    4: np.int16,
+    5: np.uint32,
+    6: np.int32,
+    7: np.float32,
+    8: np.float64,
+}
 
 
 def quat_wxyz(q: Any) -> tuple[float, float, float, float]:
@@ -133,7 +142,9 @@ class Viz:
             if handle is None:
                 handle = self.server.scene.add_frame(f"/tf/{frame}", axes_length=0.1, axes_radius=0.005)
                 self.frame_handles[frame] = handle
-                self.label_handles[frame] = self.server.scene.add_label(f"/tf/{frame}/label", frame, font_size_mode="screen", font_screen_scale=0.6)
+                self.label_handles[frame] = self.server.scene.add_label(
+                    f"/tf/{frame}/label", frame, font_size_mode="screen", font_screen_scale=0.6
+                )
             handle.wxyz, handle.position, handle.visible = pose[0], pose[1], True
             self.label_handles[frame].visible = self.show_labels.value
         if self.urdf_vis is not None:
@@ -198,7 +209,9 @@ class Viz:
         msg_type, handler = self.handlers()[type_name]
         if self.toggles[topic].value and topic not in self.subscriptions:
             latched = type_name == "foxglove.Grid"
-            self.subscriptions[topic] = self.node.subscribe(topic, msg_type, lambda m, t=topic, h=handler: self.safe(h, t, m), Qos(depth=1, latched=latched))
+            self.subscriptions[topic] = self.node.subscribe(
+                topic, msg_type, lambda m, t=topic, h=handler: self.safe(h, t, m), Qos(depth=1, latched=latched)
+            )
         elif not self.toggles[topic].value and topic in self.subscriptions:
             self.node.destroy(self.subscriptions.pop(topic))
             self.clear(topic)
@@ -222,7 +235,9 @@ class Viz:
 
     # ------------------------------------------------------------------ displays
 
-    def in_frame(self, frame: str, wxyz: tuple[float, ...], position: np.ndarray) -> tuple[tuple[float, ...], np.ndarray] | None:
+    def in_frame(
+        self, frame: str, wxyz: tuple[float, ...], position: np.ndarray
+    ) -> tuple[tuple[float, ...], np.ndarray] | None:
         """Transforms a pose given in ``frame`` into the fixed frame."""
         fp = self.frame_pose(frame)
         if fp is None:
@@ -251,17 +266,44 @@ class Viz:
                     tip = p + quat_rotate(q, np.array([length, 0.0, 0.0]))
                     segments.append([p, tip])
                     for side in (1, -1):
-                        segments.append([tip, p + quat_rotate(q, np.array([length - a.head_length, side * a.head_diameter, 0.0]))])
+                        segments.append(
+                            [tip, p + quat_rotate(q, np.array([length - a.head_length, side * a.head_diameter, 0.0]))]
+                        )
                     colors += [color_tuple(a.color)] * 3
                 pts = np.array(segments, dtype=np.float32)
                 cols = np.repeat(np.array(colors, dtype=np.uint8)[:, None, :], 2, axis=1)
                 handles.append(scene.add_line_segments(f"{base}/arrows", pts, cols, thickness=0.01))
             for i, c in enumerate(e.cubes):
-                handles.append(scene.add_box(f"{base}/cube{i}", color_tuple(c.color), (c.size.x, c.size.y, c.size.z), wxyz=quat_wxyz(c.pose.orientation), position=(c.pose.position.x, c.pose.position.y, c.pose.position.z), opacity=c.color.a if c.color else None))
+                handles.append(
+                    scene.add_box(
+                        f"{base}/cube{i}",
+                        color_tuple(c.color),
+                        (c.size.x, c.size.y, c.size.z),
+                        wxyz=quat_wxyz(c.pose.orientation),
+                        position=(c.pose.position.x, c.pose.position.y, c.pose.position.z),
+                        opacity=c.color.a if c.color else None,
+                    )
+                )
             for i, s in enumerate(e.spheres):
-                handles.append(scene.add_icosphere(f"{base}/sphere{i}", radius=max(s.size.x, 1e-3) / 2, color=color_tuple(s.color), position=(s.pose.position.x, s.pose.position.y, s.pose.position.z), subdivisions=2))
+                handles.append(
+                    scene.add_icosphere(
+                        f"{base}/sphere{i}",
+                        radius=max(s.size.x, 1e-3) / 2,
+                        color=color_tuple(s.color),
+                        position=(s.pose.position.x, s.pose.position.y, s.pose.position.z),
+                        subdivisions=2,
+                    )
+                )
             for i, c in enumerate(e.cylinders):
-                handles.append(scene.add_box(f"{base}/cylinder{i}", color_tuple(c.color), (c.size.x, c.size.y, c.size.z), wxyz=quat_wxyz(c.pose.orientation), position=(c.pose.position.x, c.pose.position.y, c.pose.position.z)))
+                handles.append(
+                    scene.add_box(
+                        f"{base}/cylinder{i}",
+                        color_tuple(c.color),
+                        (c.size.x, c.size.y, c.size.z),
+                        wxyz=quat_wxyz(c.pose.orientation),
+                        position=(c.pose.position.x, c.pose.position.y, c.pose.position.z),
+                    )
+                )
             for i, line in enumerate(e.lines):
                 pts = np.array([[p.x, p.y, p.z] for p in line.points], dtype=np.float32)
                 if len(pts) < 2:
@@ -271,9 +313,17 @@ class Viz:
                 else:
                     closed = np.vstack([pts, pts[:1]]) if line.type == foxglove.LinePrimitive.Type.LINE_LOOP else pts
                     segs = np.stack([closed[:-1], closed[1:]], axis=1)
-                handles.append(scene.add_line_segments(f"{base}/line{i}", segs, color_tuple(line.color), thickness=max(line.thickness, 0.005)))
+                handles.append(
+                    scene.add_line_segments(
+                        f"{base}/line{i}", segs, color_tuple(line.color), thickness=max(line.thickness, 0.005)
+                    )
+                )
             for i, t in enumerate(e.texts):
-                handles.append(scene.add_label(f"{base}/text{i}", t.text, position=(t.pose.position.x, t.pose.position.y, t.pose.position.z)))
+                handles.append(
+                    scene.add_label(
+                        f"{base}/text{i}", t.text, position=(t.pose.position.x, t.pose.position.y, t.pose.position.z)
+                    )
+                )
             del handles  # children are removed together with the root
             self.replace(f"{topic}/{e.id}", [root])
 
@@ -300,21 +350,38 @@ class Viz:
         return points, colors
 
     def show_point_cloud(self, topic: str, msg: foxglove.PointCloud) -> None:
-        pose = self.in_frame(msg.frame_id, quat_wxyz(msg.pose.orientation), np.array([msg.pose.position.x, msg.pose.position.y, msg.pose.position.z]))
+        pose = self.in_frame(
+            msg.frame_id,
+            quat_wxyz(msg.pose.orientation),
+            np.array([msg.pose.position.x, msg.pose.position.y, msg.pose.position.z]),
+        )
         if pose is None:
             return
         points, colors = self.cloud_points(msg)
-        self.replace(topic, [self.server.scene.add_point_cloud(f"/topics{topic}", points, colors, point_size=0.02, wxyz=pose[0], position=pose[1])])
+        self.replace(
+            topic,
+            [
+                self.server.scene.add_point_cloud(
+                    f"/topics{topic}", points, colors, point_size=0.02, wxyz=pose[0], position=pose[1]
+                )
+            ],
+        )
 
     def show_grid(self, topic: str, msg: foxglove.Grid) -> None:
-        pose = self.in_frame(msg.frame_id, quat_wxyz(msg.pose.orientation), np.array([msg.pose.position.x, msg.pose.position.y, msg.pose.position.z]))
+        pose = self.in_frame(
+            msg.frame_id,
+            quat_wxyz(msg.pose.orientation),
+            np.array([msg.pose.position.x, msg.pose.position.y, msg.pose.position.z]),
+        )
         if pose is None or not msg.fields or msg.column_count == 0:
             return
         f = msg.fields[0]
         dt = np.dtype(_NUMPY_TYPES.get(f.type, np.uint8))
         rows = len(msg.data) // msg.row_stride
         raw = np.frombuffer(msg.data, dtype=np.uint8).reshape(rows, msg.row_stride)
-        cells = raw[:, : msg.column_count * msg.cell_stride].reshape(rows, msg.column_count, msg.cell_stride)[:, :, f.offset : f.offset + dt.itemsize]
+        cells = raw[:, : msg.column_count * msg.cell_stride].reshape(rows, msg.column_count, msg.cell_stride)[
+            :, :, f.offset : f.offset + dt.itemsize
+        ]
         values = cells.copy().view(dt).reshape(rows, msg.column_count).astype(np.float32)
         lo, hi = float(values.min()), float(values.max())
         image = ((values - lo) / max(hi - lo, 1e-9) * 255).astype(np.uint8)
@@ -322,7 +389,14 @@ class Viz:
         w, h = msg.column_count * msg.cell_size.x, rows * msg.cell_size.y
         center = pose[1] + quat_rotate(pose[0], np.array([w / 2, h / 2, -0.001]))
         rgb = np.repeat(image[:, :, None], 3, axis=2)
-        self.replace(topic, [self.server.scene.add_image(f"/topics{topic}", rgb, w, h, wxyz=pose[0], position=center, cast_shadow=False)])
+        self.replace(
+            topic,
+            [
+                self.server.scene.add_image(
+                    f"/topics{topic}", rgb, w, h, wxyz=pose[0], position=center, cast_shadow=False
+                )
+            ],
+        )
 
     def gui_image(self, topic: str, image: np.ndarray) -> None:
         handle = self.image_handles.get(topic)
@@ -335,11 +409,17 @@ class Viz:
     def show_raw_image(self, topic: str, msg: foxglove.RawImage) -> None:
         data = np.frombuffer(msg.data, dtype=np.uint8)
         if msg.encoding in ("rgb8", "bgr8"):
-            img = data[: msg.height * msg.step].reshape(msg.height, msg.step)[:, : msg.width * 3].reshape(msg.height, msg.width, 3)
+            img = (
+                data[: msg.height * msg.step]
+                .reshape(msg.height, msg.step)[:, : msg.width * 3]
+                .reshape(msg.height, msg.width, 3)
+            )
             if msg.encoding == "bgr8":
                 img = img[:, :, ::-1]
         elif msg.encoding in ("mono8", "8UC1"):
-            img = np.repeat(data[: msg.height * msg.step].reshape(msg.height, msg.step)[:, : msg.width, None], 3, axis=2)
+            img = np.repeat(
+                data[: msg.height * msg.step].reshape(msg.height, msg.step)[:, : msg.width, None], 3, axis=2
+            )
         else:
             return
         self.gui_image(topic, np.ascontiguousarray(img))
@@ -352,7 +432,9 @@ class Viz:
         self.gui_image(topic, np.asarray(Image.open(io.BytesIO(msg.data)).convert("RGB")))
 
     def axes(self, key: str, frame: str, pose: Any, length: float = 0.25) -> list[Any]:
-        p = self.in_frame(frame, quat_wxyz(pose.orientation), np.array([pose.position.x, pose.position.y, pose.position.z]))
+        p = self.in_frame(
+            frame, quat_wxyz(pose.orientation), np.array([pose.position.x, pose.position.y, pose.position.z])
+        )
         if p is None:
             return []
         return [self.server.scene.add_frame(key, axes_length=length, axes_radius=0.01, wxyz=p[0], position=p[1])]
@@ -372,7 +454,11 @@ class Viz:
             segs = np.stack([pts[:-1], pts[1:]], axis=1).astype(np.float32)
             frame = self.in_frame(msg.header.frame_id, (1.0, 0.0, 0.0, 0.0), np.zeros(3))
             if frame is not None:
-                handles.append(self.server.scene.add_line_segments(f"/topics{topic}_cov", segs, (255, 120, 0), thickness=0.01, wxyz=frame[0], position=frame[1]))
+                handles.append(
+                    self.server.scene.add_line_segments(
+                        f"/topics{topic}_cov", segs, (255, 120, 0), thickness=0.01, wxyz=frame[0], position=frame[1]
+                    )
+                )
         self.replace(topic, handles)
 
     def show_path(self, topic: str, msg: nav_msgs.Path) -> None:
@@ -382,7 +468,14 @@ class Viz:
             self.clear(topic)
             return
         segs = np.stack([pts[:-1], pts[1:]], axis=1)
-        self.replace(topic, [self.server.scene.add_line_segments(f"/topics{topic}", segs, (40, 200, 80), thickness=0.02, wxyz=frame[0], position=frame[1])])
+        self.replace(
+            topic,
+            [
+                self.server.scene.add_line_segments(
+                    f"/topics{topic}", segs, (40, 200, 80), thickness=0.02, wxyz=frame[0], position=frame[1]
+                )
+            ],
+        )
 
     def show_poses_in_frame(self, topic: str, msg: foxglove.PosesInFrame) -> None:
         handles = []
@@ -400,25 +493,52 @@ class Viz:
         self.replace(topic, [root])
 
     def show_balls(self, topic: str, msg: soccer_vision_3d_msgs.BallArray) -> None:
-        self.objects(topic, msg.header.frame_id, [
-            (f"ball{i}", (b.center.x, b.center.y, b.center.z), lambda n, p: self.server.scene.add_icosphere(n, radius=0.075, color=(255, 140, 0), position=p, subdivisions=2))
-            for i, b in enumerate(msg.balls)
-        ])
+        self.objects(
+            topic,
+            msg.header.frame_id,
+            [
+                (
+                    f"ball{i}",
+                    (b.center.x, b.center.y, b.center.z),
+                    lambda n, p: self.server.scene.add_icosphere(
+                        n, radius=0.075, color=(255, 140, 0), position=p, subdivisions=2
+                    ),
+                )
+                for i, b in enumerate(msg.balls)
+            ],
+        )
 
     def show_robots(self, topic: str, msg: soccer_vision_3d_msgs.RobotArray) -> None:
         def make(r: Any) -> Callable[..., Any]:
             team = r.attributes.team
             color = (60, 90, 230) if team == 1 else (230, 60, 60) if team == 2 else (160, 160, 160)
             size = (max(r.bb.size.x, 0.2), max(r.bb.size.y, 0.2), max(r.bb.size.z, 0.6))
-            return lambda n, p: self.server.scene.add_box(n, color, size, position=p, wxyz=quat_wxyz(r.bb.center.orientation), opacity=0.6)
+            return lambda n, p: self.server.scene.add_box(
+                n, color, size, position=p, wxyz=quat_wxyz(r.bb.center.orientation), opacity=0.6
+            )
 
-        self.objects(topic, msg.header.frame_id, [(f"robot{i}", (r.bb.center.position.x, r.bb.center.position.y, r.bb.center.position.z), make(r)) for i, r in enumerate(msg.robots)])
+        self.objects(
+            topic,
+            msg.header.frame_id,
+            [
+                (f"robot{i}", (r.bb.center.position.x, r.bb.center.position.y, r.bb.center.position.z), make(r))
+                for i, r in enumerate(msg.robots)
+            ],
+        )
 
     def show_goalposts(self, topic: str, msg: soccer_vision_3d_msgs.GoalpostArray) -> None:
-        self.objects(topic, msg.header.frame_id, [
-            (f"post{i}", (g.bb.center.position.x, g.bb.center.position.y, 0.4), lambda n, p: self.server.scene.add_box(n, (240, 240, 240), (0.1, 0.1, 0.8), position=p))
-            for i, g in enumerate(msg.posts)
-        ])
+        self.objects(
+            topic,
+            msg.header.frame_id,
+            [
+                (
+                    f"post{i}",
+                    (g.bb.center.position.x, g.bb.center.position.y, 0.4),
+                    lambda n, p: self.server.scene.add_box(n, (240, 240, 240), (0.1, 0.1, 0.8), position=p),
+                )
+                for i, g in enumerate(msg.posts)
+            ],
+        )
 
     # ------------------------------------------------------------------ tools
 
@@ -449,7 +569,9 @@ class Viz:
             goal.pose.position = geometry_msgs.Point(x=float(start[0]), y=float(start[1]))
             goal.pose.orientation = yaw_quat(yaw)
             self.goal_pub.publish(goal)
-        self.tool_status.content = f"Published {self.tool.value} ({start[0]:.2f}, {start[1]:.2f}, {math.degrees(yaw):.0f}°)"
+        self.tool_status.content = (
+            f"Published {self.tool.value} ({start[0]:.2f}, {start[1]:.2f}, {math.degrees(yaw):.0f}°)"
+        )
 
 
 def main() -> None:

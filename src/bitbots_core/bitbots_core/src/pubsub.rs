@@ -147,7 +147,11 @@ impl RawPublisher {
             .priority(qos.priority)
             .express(qos.express)
             .reliability(if qos.reliable { Reliability::Reliable } else { Reliability::BestEffort })
-            .congestion_control(if qos.block_when_congested { CongestionControl::Block } else { CongestionControl::Drop });
+            .congestion_control(if qos.block_when_congested {
+                CongestionControl::Block
+            } else {
+                CongestionControl::Drop
+            });
         let zpub = if qos.latched {
             ZPublisher::Latched(
                 builder
@@ -324,7 +328,8 @@ impl RawSubscriber {
         let key = ctx.keys().topic(&topic);
         let stats = Arc::new(SubscriberStats::new(&topic, type_name.unwrap_or("*"), qos.depth));
         node.stats().add_subscriber(stats.clone());
-        let queue = Arc::new(Queue { items: Mutex::new(VecDeque::new()), notify: Notify::new(), depth: qos.depth, stats });
+        let queue =
+            Arc::new(Queue { items: Mutex::new(VecDeque::new()), notify: Notify::new(), depth: qos.depth, stats });
         let keys = ctx.keys().clone();
         let clock: Clock = ctx.clock().clone();
         let q = queue.clone();
@@ -370,7 +375,11 @@ impl RawSubscriber {
             )
         } else {
             ZSubscriber::Plain(
-                session.declare_subscriber(key).callback(callback).await.map_err(|e| anyhow!("Failed to subscribe to {topic}: {e}"))?,
+                session
+                    .declare_subscriber(key)
+                    .callback(callback)
+                    .await
+                    .map_err(|e| anyhow!("Failed to subscribe to {topic}: {e}"))?,
             )
         };
         let token = match type_name {
@@ -453,7 +462,10 @@ impl<T: Msg> Subscriber<T> {
             let sample = self.raw.recv().await;
             match decode(&sample) {
                 Ok(msg) => {
-                    return (msg, MsgInfo { meta: sample.meta, recv_time: sample.recv_time, recv_wall: sample.recv_wall });
+                    return (
+                        msg,
+                        MsgInfo { meta: sample.meta, recv_time: sample.recv_time, recv_wall: sample.recv_wall },
+                    );
                 }
                 Err(e) => tracing::warn!("{e}"),
             }

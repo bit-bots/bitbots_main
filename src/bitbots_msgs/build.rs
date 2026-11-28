@@ -31,10 +31,7 @@ fn protobuf_include() -> Option<PathBuf> {
         env::var_os("PROTOC_INCLUDE").map(PathBuf::from),
         env::var_os("CONDA_PREFIX").map(|p| PathBuf::from(p).join("include")),
     ];
-    candidates
-        .into_iter()
-        .flatten()
-        .find(|p| p.join("google/protobuf/descriptor.proto").exists())
+    candidates.into_iter().flatten().find(|p| p.join("google/protobuf/descriptor.proto").exists())
 }
 
 /// Rust path of a message relative to the crate root, following prost's naming
@@ -135,11 +132,7 @@ fn main() {
     // Rust types
     let fds = prost_types::FileDescriptorSet::decode(fds_bytes.as_slice()).unwrap();
     let mut config = prost_build::Config::new();
-    config
-        .bytes(["."])
-        .include_file("_includes.rs")
-        .enable_type_names()
-        .type_name_domain(["."], "");
+    config.bytes(["."]).include_file("_includes.rs").enable_type_names().type_name_domain(["."], "");
     config.compile_fds(fds).expect("prost codegen failed");
 
     // Trait implementations
@@ -229,7 +222,8 @@ fn main() {
                 && !field.is_map()
                 && field.containing_oneof().is_none()
             {
-                writeln!(defaults, "        m.{ident} = Some(<crate::{} as crate::Msg>::new());", rust_path(&m)).unwrap();
+                writeln!(defaults, "        m.{ident} = Some(<crate::{} as crate::Msg>::new());", rust_path(&m))
+                    .unwrap();
             }
         }
 
@@ -239,7 +233,10 @@ fn main() {
             let _ = writeln!(code, "    #[inline]\n    fn stamp_ns(&self) -> Option<i64> {{ {stamp} }}");
         }
         if !defaults.is_empty() {
-            let _ = writeln!(code, "    fn new() -> Self {{\n        #[allow(unused_mut)]\n        let mut m = Self::default();\n{defaults}        m\n    }}");
+            let _ = writeln!(
+                code,
+                "    fn new() -> Self {{\n        #[allow(unused_mut)]\n        let mut m = Self::default();\n{defaults}        m\n    }}"
+            );
         }
         let _ = writeln!(code, "}}");
 
@@ -302,8 +299,8 @@ mod python {
 
     const PY_KEYWORDS: &[&str] = &[
         "False", "None", "True", "and", "as", "assert", "async", "await", "break", "class", "continue", "def", "del",
-        "elif", "else", "except", "finally", "for", "from", "global", "if", "import", "in", "is", "lambda",
-        "nonlocal", "not", "or", "pass", "raise", "return", "try", "while", "with", "yield",
+        "elif", "else", "except", "finally", "for", "from", "global", "if", "import", "in", "is", "lambda", "nonlocal",
+        "not", "or", "pass", "raise", "return", "try", "while", "with", "yield",
     ];
 
     pub fn py_name(name: &str) -> String {
@@ -513,7 +510,9 @@ mod python {
                 (Kind::Message(m), true) => {
                     let mr = format!("crate::{}", rust_path(&m));
                     (
-                        format!("Ok(Py::new(py, RepeatedField::messages(self.0.child(|m: &mut {rust}| Some(&mut m.{r}))))?.into_any())"),
+                        format!(
+                            "Ok(Py::new(py, RepeatedField::messages(self.0.child(|m: &mut {rust}| Some(&mut m.{r}))))?.into_any())"
+                        ),
                         format!("let v = extract_all(v, extract_msg::<{mr}>)?; self.0.with(|m| m.{r} = v)"),
                     )
                 }
@@ -521,12 +520,18 @@ mod python {
                     let mr = format!("crate::{}", rust_path(&m));
                     if optional {
                         (
-                            format!("if self.0.with(|m| m.{r}.is_none())? {{ return Ok(py.None()); }} wrap_msg(py, self.0.child(|m: &mut {rust}| m.{r}.as_mut()))"),
-                            format!("let v = if v.is_none() {{ None }} else {{ Some(extract_msg::<{mr}>(v)?) }}; self.0.with(|m| m.{r} = v)"),
+                            format!(
+                                "if self.0.with(|m| m.{r}.is_none())? {{ return Ok(py.None()); }} wrap_msg(py, self.0.child(|m: &mut {rust}| m.{r}.as_mut()))"
+                            ),
+                            format!(
+                                "let v = if v.is_none() {{ None }} else {{ Some(extract_msg::<{mr}>(v)?) }}; self.0.with(|m| m.{r} = v)"
+                            ),
                         )
                     } else {
                         (
-                            format!("wrap_msg(py, self.0.child(|m: &mut {rust}| Some(m.{r}.get_or_insert_with(<{mr} as crate::Msg>::new))))"),
+                            format!(
+                                "wrap_msg(py, self.0.child(|m: &mut {rust}| Some(m.{r}.get_or_insert_with(<{mr} as crate::Msg>::new))))"
+                            ),
                             format!("let v = extract_msg::<{mr}>(v)?; self.0.with(|m| m.{r} = Some(v))"),
                         )
                     }
@@ -534,7 +539,9 @@ mod python {
                 (kind, true) => {
                     let t = scalar_type(&kind);
                     (
-                        format!("Ok(Py::new(py, RepeatedField::scalars(self.0.child(|m: &mut {rust}| Some(&mut m.{r}))))?.into_any())"),
+                        format!(
+                            "Ok(Py::new(py, RepeatedField::scalars(self.0.child(|m: &mut {rust}| Some(&mut m.{r}))))?.into_any())"
+                        ),
                         format!("let v = extract_all(v, <{t} as PyScalar>::from_py)?; self.0.with(|m| m.{r} = v)"),
                     )
                 }
@@ -584,7 +591,9 @@ mod python {
         }
         for e in pool.all_enums() {
             assert!(
-                e.parent_message().is_some() || e.package_name() == "bitbots" || e.package_name().starts_with("google."),
+                e.parent_message().is_some()
+                    || e.package_name() == "bitbots"
+                    || e.package_name().starts_with("google."),
                 "Top level enums are not supported by the Python bindings: {}",
                 e.full_name()
             );

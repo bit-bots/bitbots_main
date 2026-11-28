@@ -84,6 +84,18 @@ The Pixi environments provide the pinned compiler, ROS 2 installation,
 dependencies, activation variables, and workspace setup used by CI. Direct host
 commands may use incompatible installations or incomplete environment state.
 
+## Core Stack (ROS 2 migration)
+
+The stack is being migrated from ROS 2 to `bitbots_core` (Rust runtime on zenoh with protobuf messages and
+Python bindings). Read `src/bitbots_core/README.md` and `docs/migration.md` before porting or writing nodes.
+
+- Rust crates are members of the Cargo workspace in the repository root. Build and test them with
+  `pixi run -e default build-core` and `pixi run -e default test-core`.
+- Interfaces are the `.proto` files in `src/bitbots_msgs/proto`. Regenerate the Python stubs with
+  `pixi run -e default msgs` after changing them.
+- Node logic must use the node clock. Raw OS time is forbidden by `clippy.toml`.
+- Launch files of ported packages are `launch/*.launch.yaml` (`bb launch`).
+
 ## Dependencies
 
 - Search the configured channels first with `pixi search <package>`.

@@ -236,9 +236,21 @@ impl Node {
         self.0.counter.fetch_add(1, Ordering::Relaxed)
     }
 
-    pub(crate) async fn declare_token(&self, kind: &str, name: &str, type_name: &str, id: Option<u64>) -> Result<LivelinessToken> {
+    pub(crate) async fn declare_token(
+        &self,
+        kind: &str,
+        name: &str,
+        type_name: &str,
+        id: Option<u64>,
+    ) -> Result<LivelinessToken> {
         let key = self.0.ctx.keys().token(kind, &self.0.fqn, name, type_name, id);
-        self.0.ctx.session().liveliness().declare_token(key).await.map_err(|e| anyhow!("Failed to declare graph token: {e}"))
+        self.0
+            .ctx
+            .session()
+            .liveliness()
+            .declare_token(key)
+            .await
+            .map_err(|e| anyhow!("Failed to declare graph token: {e}"))
     }
 
     /// Declares a graph token (for language bindings implementing their own endpoints)
@@ -386,10 +398,8 @@ impl Node {
             let q = session
                 .declare_queryable(keys.params(&self.0.fqn, op))
                 .callback(move |query| {
-                    let request: Value = query
-                        .payload()
-                        .and_then(|p| serde_json::from_slice(&p.to_bytes()).ok())
-                        .unwrap_or(Value::Null);
+                    let request: Value =
+                        query.payload().and_then(|p| serde_json::from_slice(&p.to_bytes()).ok()).unwrap_or(Value::Null);
                     let response = match op {
                         "list" => serde_json::json!({"descriptors": store.descriptors(), "values": store.values()}),
                         "get" => {
@@ -409,7 +419,8 @@ impl Node {
                             serde_json::json!({ "results": store.set(updates) })
                         }
                     };
-                    let _ = query.reply(query.key_expr().clone(), serde_json::to_vec(&response).unwrap_or_default()).wait();
+                    let _ =
+                        query.reply(query.key_expr().clone(), serde_json::to_vec(&response).unwrap_or_default()).wait();
                 })
                 .await
                 .map_err(|e| anyhow!("Failed to declare parameter service: {e}"))?;
@@ -443,7 +454,9 @@ impl Node {
         tokio::spawn(async move {
             let Some(inner) = weak.upgrade() else { return };
             let node = Node(inner);
-            let Ok(publisher) = node.publisher::<bitbots_msgs::bitbots_core::NodeStats>(STATS_TOPIC, Qos::default().depth(100)).await else {
+            let Ok(publisher) =
+                node.publisher::<bitbots_msgs::bitbots_core::NodeStats>(STATS_TOPIC, Qos::default().depth(100)).await
+            else {
                 return;
             };
             drop(node);

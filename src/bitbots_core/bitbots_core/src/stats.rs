@@ -122,7 +122,14 @@ impl SubscriberStats {
 
     /// Records a received sample.
     /// `transport_ns`: wall clock latency, `age_ns`: clock time since the header stamp.
-    pub fn record(&self, publisher_id: u64, seq: Option<u64>, bytes: usize, transport_ns: Option<i64>, age_ns: Option<i64>) {
+    pub fn record(
+        &self,
+        publisher_id: u64,
+        seq: Option<u64>,
+        bytes: usize,
+        transport_ns: Option<i64>,
+        age_ns: Option<i64>,
+    ) {
         let mut inner = self.inner.lock();
         let s = inner.sources.entry(publisher_id).or_default();
         s.messages += 1;

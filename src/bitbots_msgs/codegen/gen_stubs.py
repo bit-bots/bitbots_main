@@ -202,7 +202,9 @@ def main() -> None:
         if not messages:
             continue
         mod = module_name(package)
-        comments = {tuple(loc.path): loc.leading_comments or loc.trailing_comments for loc in file.source_code_info.location}
+        comments = {
+            tuple(loc.path): loc.leading_comments or loc.trailing_comments for loc in file.source_code_info.location
+        }
         writer = writers.setdefault(mod, StubWriter(package, {}, options))
         writer.comments = comments
         for i, msg in messages:
@@ -265,7 +267,7 @@ def main() -> None:
         "from collections.abc import Iterable, Iterator\n"
         "from typing import Any, Generic, Self, SupportsIndex, TypeVar, overload\n\n"
         "T = TypeVar('T')\n\n"
-        f"PACKAGES: tuple[str, ...]\n\n"
+        "PACKAGES: tuple[str, ...]\n\n"
         "class Message:\n"
         "    TYPE_NAME: str\n"
         "    def serialize(self) -> bytes:\n"

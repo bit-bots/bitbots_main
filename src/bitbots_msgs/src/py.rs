@@ -246,14 +246,18 @@ impl<E: PyScalar> ListOps for ScalarList<E> {
     }
     fn set(&self, index: usize, value: &Bound<'_, PyAny>) -> PyResult<()> {
         let value = E::from_py(value)?;
-        self.vec.with(|v| v.get_mut(index).map(|slot| *slot = value))?.ok_or_else(|| PyIndexError::new_err("index out of range"))
+        self.vec
+            .with(|v| v.get_mut(index).map(|slot| *slot = value))?
+            .ok_or_else(|| PyIndexError::new_err("index out of range"))
     }
     fn insert(&self, index: usize, value: &Bound<'_, PyAny>) -> PyResult<()> {
         let value = E::from_py(value)?;
         self.vec.with(|v| v.insert(index.min(v.len()), value))
     }
     fn remove(&self, index: usize) -> PyResult<()> {
-        self.vec.with(|v| (index < v.len()).then(|| v.remove(index)).map(|_| ()))?.ok_or_else(|| PyIndexError::new_err("index out of range"))
+        self.vec
+            .with(|v| (index < v.len()).then(|| v.remove(index)).map(|_| ()))?
+            .ok_or_else(|| PyIndexError::new_err("index out of range"))
     }
     fn replace_range(&self, start: usize, end: usize, values: &Bound<'_, PyAny>) -> PyResult<()> {
         let values = extract_all(values, E::from_py)?;
@@ -287,14 +291,18 @@ where
     }
     fn set(&self, index: usize, value: &Bound<'_, PyAny>) -> PyResult<()> {
         let value = extract_msg::<E>(value)?;
-        self.vec.with(|v| v.get_mut(index).map(|slot| *slot = value))?.ok_or_else(|| PyIndexError::new_err("index out of range"))
+        self.vec
+            .with(|v| v.get_mut(index).map(|slot| *slot = value))?
+            .ok_or_else(|| PyIndexError::new_err("index out of range"))
     }
     fn insert(&self, index: usize, value: &Bound<'_, PyAny>) -> PyResult<()> {
         let value = extract_msg::<E>(value)?;
         self.vec.with(|v| v.insert(index.min(v.len()), value))
     }
     fn remove(&self, index: usize) -> PyResult<()> {
-        self.vec.with(|v| (index < v.len()).then(|| v.remove(index)).map(|_| ()))?.ok_or_else(|| PyIndexError::new_err("index out of range"))
+        self.vec
+            .with(|v| (index < v.len()).then(|| v.remove(index)).map(|_| ()))?
+            .ok_or_else(|| PyIndexError::new_err("index out of range"))
     }
     fn replace_range(&self, start: usize, end: usize, values: &Bound<'_, PyAny>) -> PyResult<()> {
         let values = extract_all(values, extract_msg::<E>)?;
@@ -440,7 +448,8 @@ impl RepeatedField {
 
 /// Encodes a message object of type `T` (no copy of the Rust struct)
 pub fn encode_msg<T: PyMsg>(obj: &Bound<'_, PyAny>) -> PyResult<(&'static str, Vec<u8>, Option<i64>)> {
-    let class = obj.cast::<T::Class>().map_err(|_| PyTypeError::new_err(format!("Expected a {} message", T::TYPE_NAME)))?;
+    let class =
+        obj.cast::<T::Class>().map_err(|_| PyTypeError::new_err(format!("Expected a {} message", T::TYPE_NAME)))?;
     T::inner(class.get()).with(|m| (T::TYPE_NAME, m.encode_to_vec(), m.stamp_ns()))
 }
 
@@ -449,7 +458,8 @@ pub fn decode_msg<T: PyMsg>(py: Python<'_>, data: &[u8]) -> PyResult<Py<PyAny>>
 where
     T::Class: Into<pyo3::PyClassInitializer<T::Class>>,
 {
-    let msg = T::decode(data).map_err(|e| pyo3::exceptions::PyValueError::new_err(format!("Invalid {}: {e}", T::TYPE_NAME)))?;
+    let msg = T::decode(data)
+        .map_err(|e| pyo3::exceptions::PyValueError::new_err(format!("Invalid {}: {e}", T::TYPE_NAME)))?;
     wrap_msg(py, MsgRef::owned(msg))
 }
 

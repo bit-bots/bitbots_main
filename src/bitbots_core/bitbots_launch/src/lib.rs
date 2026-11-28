@@ -73,7 +73,8 @@ fn package_index() -> &'static HashMap<String, PathBuf> {
         let mut stack = vec![workspace_root().join("src")];
         while let Some(dir) = stack.pop() {
             let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-            let is_package = ["Cargo.toml", "pyproject.toml", "package.xml", "setup.py"].iter().any(|f| dir.join(f).exists());
+            let is_package =
+                ["Cargo.toml", "pyproject.toml", "package.xml", "setup.py"].iter().any(|f| dir.join(f).exists());
             if is_package && let Some(name) = dir.file_name().and_then(|n| n.to_str()) {
                 index.entry(name.to_string()).or_insert_with(|| dir.clone());
             }
@@ -81,7 +82,10 @@ fn package_index() -> &'static HashMap<String, PathBuf> {
                 let path = entry.path();
                 let name = entry.file_name();
                 let name = name.to_string_lossy();
-                if path.is_dir() && !name.starts_with('.') && !matches!(name.as_ref(), "target" | "build" | "install" | "log" | "node_modules" | "__pycache__") {
+                if path.is_dir()
+                    && !name.starts_with('.')
+                    && !matches!(name.as_ref(), "target" | "build" | "install" | "log" | "node_modules" | "__pycache__")
+                {
                     stack.push(path);
                 }
             }
@@ -92,7 +96,10 @@ fn package_index() -> &'static HashMap<String, PathBuf> {
 
 /// Directory of a package of the workspace
 pub fn find_package(name: &str) -> Result<PathBuf> {
-    package_index().get(name).cloned().ok_or_else(|| anyhow!("Package '{name}' not found in {}", workspace_root().join("src").display()))
+    package_index()
+        .get(name)
+        .cloned()
+        .ok_or_else(|| anyhow!("Package '{name}' not found in {}", workspace_root().join("src").display()))
 }
 
 /// Resolves an executable: cargo binaries of the workspace (newest of release/debug), then `PATH`
@@ -100,8 +107,10 @@ pub fn find_executable(name: &str) -> Result<PathBuf> {
     if name.contains('/') {
         return Ok(PathBuf::from(name));
     }
-    let target = std::env::var("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|_| workspace_root().join("target"));
-    let candidates: Vec<PathBuf> = ["release", "debug"].iter().map(|p| target.join(p).join(name)).filter(|p| p.is_file()).collect();
+    let target =
+        std::env::var("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|_| workspace_root().join("target"));
+    let candidates: Vec<PathBuf> =
+        ["release", "debug"].iter().map(|p| target.join(p).join(name)).filter(|p| p.is_file()).collect();
     if let Some(newest) = candidates.into_iter().max_by_key(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok()) {
         return Ok(newest);
     }
@@ -164,21 +173,43 @@ pub fn substitute(text: &str, scope: &Scope) -> Result<String> {
     for _ in 0..64 {
         // Find the innermost "$(" ... ")"
         let Some(start) = s.rfind("$(") else { return Ok(s) };
-        let end = s[start..].find(')').map(|e| start + e).ok_or_else(|| anyhow!("Unclosed substitution in '{text}'"))?;
+        let end =
+            s[start..].find(')').map(|e| start + e).ok_or_else(|| anyhow!("Unclosed substitution in '{text}'"))?;
         let inner = &s[start + 2..end];
         let parts = split_args(inner);
         let (cmd, args) = parts.split_first().ok_or_else(|| anyhow!("Empty substitution in '{text}'"))?;
         let value = match (cmd.as_str(), args) {
-            ("arg", [name]) => scope.args.get(name).cloned().ok_or_else(|| anyhow!("Launch argument '{name}' is not defined ({})", scope.file.display()))?,
-            ("env", [name]) => scope.env.get(name).cloned().or_else(|| std::env::var(name).ok()).ok_or_else(|| anyhow!("Environment variable '{name}' is not set"))?,
-            ("env", [name, default]) => scope.env.get(name).cloned().or_else(|| std::env::var(name).ok()).unwrap_or_else(|| default.clone()),
+            ("arg", [name]) => scope
+                .args
+                .get(name)
+                .cloned()
+                .ok_or_else(|| anyhow!("Launch argument '{name}' is not defined ({})", scope.file.display()))?,
+            ("env", [name]) => scope
+                .env
+                .get(name)
+                .cloned()
+                .or_else(|| std::env::var(name).ok())
+                .ok_or_else(|| anyhow!("Environment variable '{name}' is not set"))?,
+            ("env", [name, default]) => {
+                scope.env.get(name).cloned().or_else(|| std::env::var(name).ok()).unwrap_or_else(|| default.clone())
+            }
             ("find", [pkg]) => find_package(pkg)?.display().to_string(),
             ("dirname", []) => scope.file.parent().map(|p| p.display().to_string()).unwrap_or_default(),
             ("eq", [a, b]) => (a == b).to_string(),
             ("not", [a]) => (!truthy(a)?).to_string(),
-            ("and", items) => items.iter().map(|i| truthy(i)).collect::<Result<Vec<_>>>()?.iter().all(|b| *b).to_string(),
-            ("or", items) => items.iter().map(|i| truthy(i)).collect::<Result<Vec<_>>>()?.iter().any(|b| *b).to_string(),
-            ("if", [cond, a, b]) => if truthy(cond)? { a.clone() } else { b.clone() },
+            ("and", items) => {
+                items.iter().map(|i| truthy(i)).collect::<Result<Vec<_>>>()?.iter().all(|b| *b).to_string()
+            }
+            ("or", items) => {
+                items.iter().map(|i| truthy(i)).collect::<Result<Vec<_>>>()?.iter().any(|b| *b).to_string()
+            }
+            ("if", [cond, a, b]) => {
+                if truthy(cond)? {
+                    a.clone()
+                } else {
+                    b.clone()
+                }
+            }
             _ => bail!("Unknown substitution '$({inner})' in {}", scope.file.display()),
         };
         s.replace_range(start..=end, &value);
@@ -202,9 +233,15 @@ fn substitute_yaml(v: &Yaml, scope: &Scope) -> Result<Yaml> {
         Yaml::String(s) => {
             let out = substitute(s, scope)?;
             // Keep typed values for parameters (`$(arg rate)` -> number)
-            if s.contains("$(") { serde_yaml_ng::from_str(&out).unwrap_or(Yaml::String(out)) } else { Yaml::String(out) }
+            if s.contains("$(") {
+                serde_yaml_ng::from_str(&out).unwrap_or(Yaml::String(out))
+            } else {
+                Yaml::String(out)
+            }
         }
-        Yaml::Sequence(items) => Yaml::Sequence(items.iter().map(|i| substitute_yaml(i, scope)).collect::<Result<_>>()?),
+        Yaml::Sequence(items) => {
+            Yaml::Sequence(items.iter().map(|i| substitute_yaml(i, scope)).collect::<Result<_>>()?)
+        }
         Yaml::Mapping(map) => {
             let mut out = serde_yaml_ng::Mapping::new();
             for (k, v) in map {
@@ -296,7 +333,10 @@ fn node_spec(map: &serde_yaml_ng::Mapping, scope: &Scope) -> Result<NodeSpec> {
         if let Ok(dir) = find_package(top) {
             python_path = Some(dir.display().to_string());
         }
-        (find_executable("python").or_else(|_| find_executable("python3"))?, vec!["-u".to_string(), "-m".to_string(), module])
+        (
+            find_executable("python").or_else(|_| find_executable("python3"))?,
+            vec!["-u".to_string(), "-m".to_string(), module],
+        )
     } else {
         let exec = get_str(map, "exec", scope)?.unwrap_or_else(|| name.clone());
         (find_executable(&exec)?, Vec::new())
@@ -327,10 +367,15 @@ fn node_spec(map: &serde_yaml_ng::Mapping, scope: &Scope) -> Result<NodeSpec> {
     }
     if let Some(Yaml::Mapping(remaps)) = map.get("remap") {
         for (from, to) in remaps {
-            args.extend(["--remap".into(), format!("{}:={}", substitute(&yaml_to_string(from), scope)?, substitute(&yaml_to_string(to), scope)?)]);
+            args.extend([
+                "--remap".into(),
+                format!("{}:={}", substitute(&yaml_to_string(from), scope)?, substitute(&yaml_to_string(to), scope)?),
+            ]);
         }
     }
-    for (key, flag) in [("rt_priority", "--rt-priority"), ("log_level", "--log-level"), ("worker_threads", "--worker-threads")] {
+    for (key, flag) in
+        [("rt_priority", "--rt-priority"), ("log_level", "--log-level"), ("worker_threads", "--worker-threads")]
+    {
         if let Some(v) = get_str(map, key, scope)? {
             args.extend([flag.into(), v]);
         }
@@ -418,8 +463,14 @@ fn collect(actions: &[Yaml], scope: &Scope, out: &mut Vec<NodeSpec>) -> Result<(
 
 fn load_into(path: &Path, given: &BTreeMap<String, String>, parent: &Scope, out: &mut Vec<NodeSpec>) -> Result<()> {
     let text = std::fs::read_to_string(path).with_context(|| format!("Cannot read launch file {}", path.display()))?;
-    let file: LaunchFile = serde_yaml_ng::from_str(&text).with_context(|| format!("Invalid launch file {}", path.display()))?;
-    let mut scope = Scope { args: BTreeMap::new(), env: parent.env.clone(), namespace: parent.namespace.clone(), file: path.to_path_buf() };
+    let file: LaunchFile =
+        serde_yaml_ng::from_str(&text).with_context(|| format!("Invalid launch file {}", path.display()))?;
+    let mut scope = Scope {
+        args: BTreeMap::new(),
+        env: parent.env.clone(),
+        namespace: parent.namespace.clone(),
+        file: path.to_path_buf(),
+    };
     for (name, decl) in &file.args {
         let value = match given.get(name) {
             Some(v) => v.clone(),
@@ -461,7 +512,10 @@ pub fn resolve_launch_file(package_or_path: &str, file: Option<&str>) -> Result<
         Some(file) => {
             let pkg = find_package(package_or_path)?;
             let candidates = [pkg.join("launch").join(file), pkg.join(file)];
-            candidates.into_iter().find(|p| p.exists()).ok_or_else(|| anyhow!("Launch file {file} not found in {}", pkg.display()))
+            candidates
+                .into_iter()
+                .find(|p| p.exists())
+                .ok_or_else(|| anyhow!("Launch file {file} not found in {}", pkg.display()))
         }
         None => Ok(PathBuf::from(package_or_path)),
     }
@@ -493,10 +547,20 @@ async fn wait_stop(stop: &mut watch::Receiver<bool>) {
 }
 
 #[allow(clippy::disallowed_methods)] // Process supervision runs in wall time
-async fn supervise(spec: NodeSpec, color: &'static str, mut stop: watch::Receiver<bool>, stop_all: Arc<watch::Sender<bool>>) {
+async fn supervise(
+    spec: NodeSpec,
+    color: &'static str,
+    mut stop: watch::Receiver<bool>,
+    stop_all: Arc<watch::Sender<bool>>,
+) {
     loop {
         let mut cmd = Command::new(&spec.program);
-        cmd.args(&spec.args).envs(&spec.env).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0);
+        cmd.args(&spec.args)
+            .envs(&spec.env)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0);
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => {
@@ -508,7 +572,12 @@ async fn supervise(spec: NodeSpec, color: &'static str, mut stop: watch::Receive
             }
         };
         let pid = child.id().unwrap_or(0);
-        eprintln!("{color}[{}]\x1b[0m started (pid {pid}): {} {}", spec.name, spec.program.display(), spec.args.join(" "));
+        eprintln!(
+            "{color}[{}]\x1b[0m started (pid {pid}): {} {}",
+            spec.name,
+            spec.program.display(),
+            spec.args.join(" ")
+        );
         if let Some(out) = child.stdout.take() {
             tokio::spawn(pipe_output(spec.name.clone(), color, out, false));
         }

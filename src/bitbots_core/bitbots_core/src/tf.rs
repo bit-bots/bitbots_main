@@ -185,7 +185,11 @@ impl TfBuffer {
     }
 
     /// Transforms a stamped pose into `target` (at the stamp of its header)
-    pub fn transform_pose(&self, pose: &geometry_msgs::PoseStamped, target: &str) -> Result<geometry_msgs::PoseStamped, TfError> {
+    pub fn transform_pose(
+        &self,
+        pose: &geometry_msgs::PoseStamped,
+        target: &str,
+    ) -> Result<geometry_msgs::PoseStamped, TfError> {
         let header = pose.header.clone().unwrap_or_default();
         let time = header.stamp.as_ref().map_or(Time::ZERO, Time::from_msg);
         let iso = self.lookup(target, &header.frame_id, time)?;
@@ -217,7 +221,11 @@ impl TfBuffer {
     }
 
     /// Transforms a stamped point into `target`
-    pub fn transform_point(&self, point: &geometry_msgs::PointStamped, target: &str) -> Result<geometry_msgs::PointStamped, TfError> {
+    pub fn transform_point(
+        &self,
+        point: &geometry_msgs::PointStamped,
+        target: &str,
+    ) -> Result<geometry_msgs::PointStamped, TfError> {
         let header = point.header.clone().unwrap_or_default();
         let time = header.stamp.as_ref().map_or(Time::ZERO, Time::from_msg);
         let iso = self.lookup(target, &header.frame_id, time)?;
@@ -297,7 +305,9 @@ mod tests {
     use super::*;
 
     fn msg(parent: &str, child: &str, iso: &Iso3, t: f64) -> foxglove::FrameTransforms {
-        foxglove::FrameTransforms { transforms: vec![geometry::frame_transform(parent, child, iso, Time::from_secs_f64(t))] }
+        foxglove::FrameTransforms {
+            transforms: vec![geometry::frame_transform(parent, child, iso, Time::from_secs_f64(t))],
+        }
     }
 
     #[test]

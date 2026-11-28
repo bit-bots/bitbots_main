@@ -46,7 +46,8 @@ pub struct TopicInfo {
 pub fn topics(entities: &[GraphEntity]) -> Vec<TopicInfo> {
     let mut topics: BTreeMap<String, TopicInfo> = BTreeMap::new();
     for e in entities.iter().filter(|e| e.kind == "pub" || e.kind == "sub") {
-        let t = topics.entry(e.name.clone()).or_insert_with(|| TopicInfo { name: e.name.clone(), ..Default::default() });
+        let t =
+            topics.entry(e.name.clone()).or_insert_with(|| TopicInfo { name: e.name.clone(), ..Default::default() });
         if !t.types.contains(&e.type_name) {
             t.types.push(e.type_name.clone());
         }
@@ -104,7 +105,10 @@ pub fn data_flow(entities: &[GraphEntity], stats: &HashMap<String, NodeStats>) -
                 edges.push(Edge {
                     topic: sub.topic.clone(),
                     type_name: sub.type_name.clone(),
-                    publisher_node: publisher_nodes.get(&src.publisher_id).cloned().unwrap_or_else(|| format!("<{:016x}>", src.publisher_id)),
+                    publisher_node: publisher_nodes
+                        .get(&src.publisher_id)
+                        .cloned()
+                        .unwrap_or_else(|| format!("<{:016x}>", src.publisher_id)),
                     subscriber_node: node_stats.node.clone(),
                     rate_hz: src.rate_hz,
                     bandwidth_bps: src.bandwidth_bps,
@@ -127,6 +131,8 @@ pub fn data_flow(entities: &[GraphEntity], stats: &HashMap<String, NodeStats>) -
             }
         }
     }
-    edges.sort_by(|a, b| (&a.topic, &a.publisher_node, &a.subscriber_node).cmp(&(&b.topic, &b.publisher_node, &b.subscriber_node)));
+    edges.sort_by(|a, b| {
+        (&a.topic, &a.publisher_node, &a.subscriber_node).cmp(&(&b.topic, &b.publisher_node, &b.subscriber_node))
+    });
     DataFlow { nodes, edges, unconsumed }
 }

@@ -26,7 +26,12 @@ impl Map {
     pub fn load(fields_dir: &Path, field_name: &str, file: &str, out_of_map_value: f64) -> Result<Self> {
         let path = fields_dir.join(field_name).join(file);
         let image = image::open(&path).with_context(|| format!("No image data '{}'", path.display()))?.into_luma8();
-        Ok(Self { width: image.width() as usize, height: image.height() as usize, pixels: image.into_raw(), out_of_map_value })
+        Ok(Self {
+            width: image.width() as usize,
+            height: image.height() as usize,
+            pixels: image.into_raw(),
+            out_of_map_value,
+        })
     }
 
     /// Occupancy (0..1, higher is better) at a position in the map frame
@@ -73,7 +78,11 @@ impl Map {
             cell_size: Some(foxglove::Vector2 { x: RESOLUTION, y: RESOLUTION }),
             row_stride: self.width as u32,
             cell_stride: 1,
-            fields: vec![foxglove::PackedElementField { name: "occupancy".into(), offset: 0, r#type: NumericType::Int8 as i32 }],
+            fields: vec![foxglove::PackedElementField {
+                name: "occupancy".into(),
+                offset: 0,
+                r#type: NumericType::Int8 as i32,
+            }],
             data: data.into(),
         }
     }

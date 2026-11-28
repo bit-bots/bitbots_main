@@ -46,7 +46,15 @@ def param(
     read_only: bool = False,
 ) -> Any:
     """Declares a parameter field of a dataclass."""
-    meta = {_META_KEY: {"description": description, "min": min, "max": max, "choices": choices or [], "read_only": read_only}}
+    meta = {
+        _META_KEY: {
+            "description": description,
+            "min": min,
+            "max": max,
+            "choices": choices or [],
+            "read_only": read_only,
+        }
+    }
     if isinstance(default, list | dict):
         return dataclasses.field(default_factory=lambda d=default: json.loads(json.dumps(d)), metadata=meta)
     return dataclasses.field(default=default, metadata=meta)
@@ -135,7 +143,9 @@ class ParamHandle(Generic[T]):
         self._cls = cls
         self._prefix = prefix
         self._callbacks: list[Callable[[T], None]] = []
-        tree = node._native.declare_params(prefix, json.dumps(describe(cls)), json.dumps(to_tree(cls())), self._on_change)
+        tree = node._native.declare_params(
+            prefix, json.dumps(describe(cls)), json.dumps(to_tree(cls())), self._on_change
+        )
         self._value: T = from_tree(cls, json.loads(tree))
 
     @property
@@ -199,4 +209,6 @@ class RemoteParams:
 
     def on_change(self, callback: Callable[[dict[str, Any]], None]) -> None:
         """``callback(changed_values)`` is called by ``spin`` whenever values of the target change."""
-        self._node._native.subscribe_param_events(self.target, lambda text: callback(json.loads(text).get("values", {})))
+        self._node._native.subscribe_param_events(
+            self.target, lambda text: callback(json.loads(text).get("values", {}))
+        )

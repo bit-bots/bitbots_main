@@ -40,7 +40,10 @@ pub async fn topic_list(node: &Node, verbose: bool) -> Result<()> {
 pub async fn topic_info(node: &Node, topic: &str) -> Result<()> {
     let topic = node.resolve(topic)?;
     let entities = graph::snapshot(node.context()).await?;
-    let info = graph::topics(&entities).into_iter().find(|t| t.name == topic).ok_or_else(|| anyhow!("Topic {topic} not found"))?;
+    let info = graph::topics(&entities)
+        .into_iter()
+        .find(|t| t.name == topic)
+        .ok_or_else(|| anyhow!("Topic {topic} not found"))?;
     println!("Topic:       {}", info.name);
     println!("Type:        {}", info.types.join(", "));
     println!("Publishers:  {}", info.publishers.join(", "));
@@ -48,7 +51,14 @@ pub async fn topic_info(node: &Node, topic: &str) -> Result<()> {
     Ok(())
 }
 
-pub async fn echo(node: &Node, topic: &str, once: bool, field: Option<&str>, max_array: usize, json: bool) -> Result<()> {
+pub async fn echo(
+    node: &Node,
+    topic: &str,
+    once: bool,
+    field: Option<&str>,
+    max_array: usize,
+    json: bool,
+) -> Result<()> {
     let sub = node.raw_subscriber(topic, None, Qos::latched().depth(100)).await?;
     loop {
         let sample = tokio::select! {
@@ -76,7 +86,16 @@ pub async fn echo(node: &Node, topic: &str, once: bool, field: Option<&str>, max
 }
 
 #[allow(clippy::too_many_arguments)]
-pub async fn publish(node: &Node, topic: &str, type_name: &str, data: &str, rate: Option<f64>, times: Option<usize>, latched: bool, stamp: bool) -> Result<()> {
+pub async fn publish(
+    node: &Node,
+    topic: &str,
+    type_name: &str,
+    data: &str,
+    rate: Option<f64>,
+    times: Option<usize>,
+    latched: bool,
+    stamp: bool,
+) -> Result<()> {
     let mut value = dynamic::parse_yaml(data)?;
     let payload = dynamic::from_json(type_name, value.clone())?;
     let qos = if latched { Qos::latched() } else { Qos::default() };
@@ -138,7 +157,11 @@ pub async fn measure(node: &Node, topic: &str, kind: Measure, window: usize) -> 
         let span = last.secs_since(first).max(1e-9);
         match kind {
             Measure::Rate => {
-                let intervals: Vec<f64> = samples.iter().zip(samples.iter().skip(1)).map(|(a, b)| b.recv_wall.secs_since(a.recv_wall) * 1e3).collect();
+                let intervals: Vec<f64> = samples
+                    .iter()
+                    .zip(samples.iter().skip(1))
+                    .map(|(a, b)| b.recv_wall.secs_since(a.recv_wall) * 1e3)
+                    .collect();
                 let rate = (samples.len() - 1) as f64 / span;
                 println!("rate: {rate:.2} Hz   {}", stats_line("interval [ms]", &intervals));
             }
@@ -148,7 +171,8 @@ pub async fn measure(node: &Node, topic: &str, kind: Measure, window: usize) -> 
                 println!("bandwidth: {:.3} MB/s   {}", bytes as f64 / span / 1e6, stats_line("size [B]", &sizes));
             }
             Measure::Latency => {
-                let transport: Vec<f64> = samples.iter().filter_map(RawSample::transport_latency_ns).map(|ns| ns as f64 * 1e-6).collect();
+                let transport: Vec<f64> =
+                    samples.iter().filter_map(RawSample::transport_latency_ns).map(|ns| ns as f64 * 1e-6).collect();
                 let age: Vec<f64> = samples.iter().filter_map(RawSample::age_ns).map(|ns| ns as f64 * 1e-6).collect();
                 println!("{}", stats_line("transport [ms]", &transport));
                 println!("{}", stats_line("since header stamp [ms]", &age));
@@ -240,7 +264,9 @@ fn print_flow(flow: &graph::DataFlow) {
             println!("    {topic:<40} {node:<30} {rate:.1} Hz");
         }
     }
-    println!("(latencies in ms: transport = send to receive, age = header stamp to receive, queue = waiting in the subscriber queue)");
+    println!(
+        "(latencies in ms: transport = send to receive, age = header stamp to receive, queue = waiting in the subscriber queue)"
+    );
 }
 
 pub async fn param_list(node: &Node, target: &str) -> Result<()> {
@@ -308,7 +334,13 @@ pub async fn service_call(node: &Node, name: &str, type_name: &str, data: &str, 
 pub async fn service_list(node: &Node) -> Result<()> {
     let entities = graph::snapshot(node.context()).await?;
     for e in entities.iter().filter(|e| e.kind == "srv" || e.kind == "act") {
-        println!("{:<45} {:<45} {} ({})", e.name, e.type_name, e.node, if e.kind == "srv" { "service" } else { "action" });
+        println!(
+            "{:<45} {:<45} {} ({})",
+            e.name,
+            e.type_name,
+            e.node,
+            if e.kind == "srv" { "service" } else { "action" }
+        );
     }
     Ok(())
 }
@@ -328,7 +360,8 @@ pub fn interface_list(filter: Option<&str>) {
 
 pub async fn router(listen: Vec<String>) -> Result<()> {
     let mut config = zenoh::Config::default();
-    let set = |config: &mut zenoh::Config, k: &str, v: String| config.insert_json5(k, &v).map_err(|e| anyhow!("{k}: {e}"));
+    let set =
+        |config: &mut zenoh::Config, k: &str, v: String| config.insert_json5(k, &v).map_err(|e| anyhow!("{k}: {e}"));
     set(&mut config, "mode", "\"router\"".into())?;
     let listen = if listen.is_empty() { vec!["tcp/[::]:7447".to_string()] } else { listen };
     set(&mut config, "listen/endpoints", serde_json::to_string(&listen)?)?;

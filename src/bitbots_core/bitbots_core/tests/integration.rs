@@ -61,22 +61,29 @@ async fn services_and_actions() {
     });
     let client = client_node.client::<ResetFilter>("/reset").unwrap();
     assert!(client.wait_for_service(Duration::from_secs(2)).await);
-    let resp = client.call(&bitbots_core::msgs::bitbots_localization::reset_filter::Request { init_mode: 4, ..Default::default() }).await.unwrap();
+    let resp = client
+        .call(&bitbots_core::msgs::bitbots_localization::reset_filter::Request { init_mode: 4, ..Default::default() })
+        .await
+        .unwrap();
     assert!(resp.success);
 
     let mut actions = server.action_server::<Kick>("kick").await.unwrap();
     tokio::spawn(async move {
         while let Some(goal) = actions.recv().await {
             for i in 0..3 {
-                goal.feedback(&bitbots_core::msgs::bitbots_msgs::kick::Feedback { time_remaining: f64::from(3 - i) }).unwrap();
+                goal.feedback(&bitbots_core::msgs::bitbots_msgs::kick::Feedback { time_remaining: f64::from(3 - i) })
+                    .unwrap();
             }
-            let result = bitbots_core::msgs::bitbots_msgs::kick::Result { result: bitbots_core::msgs::bitbots_msgs::kick::Result::SUCCESS };
+            let result = bitbots_core::msgs::bitbots_msgs::kick::Result {
+                result: bitbots_core::msgs::bitbots_msgs::kick::Result::SUCCESS,
+            };
             if goal.goal.strength > 0.0 { goal.succeed(&result).unwrap() } else { goal.abort(&result).unwrap() }
         }
     });
     let kick = client_node.action_client::<Kick>("/kick").unwrap();
     assert!(kick.wait_for_server(Duration::from_secs(2)).await);
-    let mut goal = kick.send_goal(&bitbots_core::msgs::bitbots_msgs::kick::Goal { strength: 2.0, ..Msg::new() }).await.unwrap();
+    let mut goal =
+        kick.send_goal(&bitbots_core::msgs::bitbots_msgs::kick::Goal { strength: 2.0, ..Msg::new() }).await.unwrap();
     let mut feedback = Vec::new();
     while let Some(f) = goal.feedback().await {
         feedback.push(f.time_remaining);

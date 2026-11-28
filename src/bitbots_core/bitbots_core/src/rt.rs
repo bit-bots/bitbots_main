@@ -15,7 +15,12 @@ use std::future::Future;
 use anyhow::{Context as _, Result};
 
 /// Builds the tokio runtime of a node process
-pub fn build_runtime(name: &str, worker_threads: Option<usize>, rt_priority: Option<i32>, cpus: &[usize]) -> Result<tokio::runtime::Runtime> {
+pub fn build_runtime(
+    name: &str,
+    worker_threads: Option<usize>,
+    rt_priority: Option<i32>,
+    cpus: &[usize],
+) -> Result<tokio::runtime::Runtime> {
     let cpus = cpus.to_vec();
     let short: String = name.chars().take(12).collect();
     configure_rayon(&cpus);

@@ -91,7 +91,12 @@ impl RobotState {
 
 impl State for RobotState {
     fn scaled(&self, factor: f64) -> Self {
-        Self { x: self.x * factor, y: self.y * factor, sin_theta: self.sin_theta * factor, cos_theta: self.cos_theta * factor }
+        Self {
+            x: self.x * factor,
+            y: self.y * factor,
+            sin_theta: self.sin_theta * factor,
+            cos_theta: self.cos_theta * factor,
+        }
     }
 
     fn accumulate(&mut self, other: &Self) {
@@ -229,12 +234,22 @@ impl RobotPoseObservationModel {
 
 impl ObservationModel<RobotState> for RobotPoseObservationModel {
     fn measure(&self, state: &RobotState) -> f64 {
-        let lines = Self::weight_for_class(state, &self.measurement_lines, self.lines.as_deref(), &self.movement_since_lines_inv);
-        let goals = Self::weight_for_class(state, &self.measurement_goals, self.goals.as_deref(), &self.movement_since_goals_inv);
+        let lines = Self::weight_for_class(
+            state,
+            &self.measurement_lines,
+            self.lines.as_deref(),
+            &self.movement_since_lines_inv,
+        );
+        let goals = Self::weight_for_class(
+            state,
+            &self.measurement_goals,
+            self.goals.as_deref(),
+            &self.movement_since_goals_inv,
+        );
         let pf = &self.config.particle_filter;
         let scoring = &pf.scoring;
-        let mut weight =
-            ((1.0 - scoring.lines.factor) + scoring.lines.factor * lines) * ((1.0 - scoring.goal.factor) + scoring.goal.factor * goals);
+        let mut weight = ((1.0 - scoring.lines.factor) + scoring.lines.factor * lines)
+            * ((1.0 - scoring.goal.factor) + scoring.goal.factor * goals);
         if weight < pf.weighting.min_weight {
             weight = pf.weighting.min_weight;
         }
@@ -272,7 +287,12 @@ impl InitDistribution {
     }
 
     pub fn opponent_half(field: &FieldDimensions) -> Self {
-        Self::OpponentHalf { min_x: field.x / 2.0 + 0.5, min_y: -field.y / 2.0 - 0.5, max_x: -0.5, max_y: field.y / 2.0 + 0.5 }
+        Self::OpponentHalf {
+            min_x: field.x / 2.0 + 0.5,
+            min_y: -field.y / 2.0 - 0.5,
+            max_x: -0.5,
+            max_y: field.y / 2.0 + 0.5,
+        }
     }
 
     pub fn own_half(field: &FieldDimensions) -> Self {
@@ -285,16 +305,28 @@ impl StateDistribution<RobotState> for InitDistribution {
         match *self {
             Self::OwnSideline { field_x, field_y } => {
                 if uniform(rng, 0.0, 1.0) > 0.5 {
-                    RobotState::new(uniform(rng, -field_x / 2.0, 0.0), gaussian(rng, 0.1) - field_y / 2.0, gaussian(rng, 0.2) + 1.57)
+                    RobotState::new(
+                        uniform(rng, -field_x / 2.0, 0.0),
+                        gaussian(rng, 0.1) - field_y / 2.0,
+                        gaussian(rng, 0.2) + 1.57,
+                    )
                 } else {
-                    RobotState::new(uniform(rng, -field_x / 2.0, 0.0), gaussian(rng, 0.1) + field_y / 2.0, gaussian(rng, 0.2) - 1.57)
+                    RobotState::new(
+                        uniform(rng, -field_x / 2.0, 0.0),
+                        gaussian(rng, 0.1) + field_y / 2.0,
+                        gaussian(rng, 0.2) - 1.57,
+                    )
                 }
             }
             Self::OpponentHalf { min_x, min_y, max_x, max_y } | Self::OwnHalf { min_x, min_y, max_x, max_y } => {
                 RobotState::new(uniform(rng, min_x, max_x), uniform(rng, min_y, max_y), uniform(rng, -PI, PI))
             }
-            Self::Position { x, y } => RobotState::new(gaussian(rng, 0.4) + x, gaussian(rng, 0.4) + y, uniform(rng, -PI, PI)),
-            Self::Pose { x, y, theta } => RobotState::new(gaussian(rng, 0.1) + x, gaussian(rng, 0.1) + y, gaussian(rng, 0.1) + theta),
+            Self::Position { x, y } => {
+                RobotState::new(gaussian(rng, 0.4) + x, gaussian(rng, 0.4) + y, uniform(rng, -PI, PI))
+            }
+            Self::Pose { x, y, theta } => {
+                RobotState::new(gaussian(rng, 0.1) + x, gaussian(rng, 0.1) + y, gaussian(rng, 0.1) + theta)
+            }
         }
     }
 }

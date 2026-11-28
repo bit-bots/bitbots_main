@@ -6,9 +6,9 @@
 
 use std::{marker::PhantomData, time::Duration};
 
-use prost::Message as _;
 use anyhow::{Result, anyhow, bail};
 use bitbots_msgs::Service;
+use prost::Message as _;
 use tokio::sync::mpsc;
 use zenoh::{Wait, liveliness::LivelinessToken, query::Query};
 
@@ -46,7 +46,11 @@ impl<S: Service> ServiceRequest<S> {
 }
 
 /// Declares a queryable whose queries are queued into a channel (used by servers and language bindings)
-pub async fn declare_queue(node: &Node, key: String, name: &str) -> Result<(mpsc::Receiver<Query>, zenoh::query::Queryable<()>)> {
+pub async fn declare_queue(
+    node: &Node,
+    key: String,
+    name: &str,
+) -> Result<(mpsc::Receiver<Query>, zenoh::query::Queryable<()>)> {
     let (tx, rx) = mpsc::channel(QUEUE);
     let name_owned = name.to_string();
     let queryable = node

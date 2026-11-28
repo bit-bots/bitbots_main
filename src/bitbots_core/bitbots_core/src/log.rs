@@ -86,7 +86,8 @@ pub fn init(node: &Node, level: Option<&str>) {
         .map(str::to_string)
         .or_else(|| std::env::var(crate::context::env::LOG).ok())
         .unwrap_or_else(|| "info".into());
-    let filter = EnvFilter::try_new(format!("{filter},zenoh=warn,zenoh_ext=warn")).unwrap_or_else(|_| EnvFilter::new("info"));
+    let filter =
+        EnvFilter::try_new(format!("{filter},zenoh=warn,zenoh_ext=warn")).unwrap_or_else(|_| EnvFilter::new("info"));
     let fmt = tracing_subscriber::fmt::layer().with_target(false).with_writer(std::io::stderr).compact();
     if tracing_subscriber::registry().with(filter).with(fmt).with(PublishLayer).try_init().is_err() {
         return;
@@ -97,7 +98,9 @@ pub fn init(node: &Node, level: Option<&str>) {
     let _ = SENDER.set(tx);
     let node = node.clone();
     tokio::spawn(async move {
-        let Ok(publisher) = node.publisher::<foxglove::Log>(LOG_TOPIC, Qos::default().depth(1000)).await else { return };
+        let Ok(publisher) = node.publisher::<foxglove::Log>(LOG_TOPIC, Qos::default().depth(1000)).await else {
+            return;
+        };
         while let Some(r) = rx.recv().await {
             let _ = publisher.publish(&foxglove::Log {
                 timestamp: Some(r.stamp.to_timestamp()),
@@ -113,8 +116,14 @@ pub fn init(node: &Node, level: Option<&str>) {
 
 /// Initializes logging without a node (tools)
 pub fn init_stderr(level: &str) {
-    let filter = EnvFilter::try_new(format!("{level},zenoh=warn,zenoh_ext=warn")).unwrap_or_else(|_| EnvFilter::new("info"));
-    let _ = tracing_subscriber::fmt().with_env_filter(filter).with_target(false).with_writer(std::io::stderr).compact().try_init();
+    let filter =
+        EnvFilter::try_new(format!("{level},zenoh=warn,zenoh_ext=warn")).unwrap_or_else(|_| EnvFilter::new("info"));
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_target(false)
+        .with_writer(std::io::stderr)
+        .compact()
+        .try_init();
 }
 
 /// Emits a log record from another language binding (e.g. Python) with its own node name and location

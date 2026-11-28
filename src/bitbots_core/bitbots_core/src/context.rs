@@ -79,7 +79,11 @@ pub fn zenoh_config_from_env() -> Result<zenoh::Config> {
     set(&mut config, "listen/endpoints", "[\"tcp/127.0.0.1:0\"]".into())?;
     set(&mut config, "scouting/multicast/enabled", "false".into())?;
     set(&mut config, "scouting/gossip/enabled", "true".into())?;
-    set(&mut config, "scouting/gossip/target", "{ router: [\"router\", \"peer\"], peer: [\"router\", \"peer\"] }".into())?;
+    set(
+        &mut config,
+        "scouting/gossip/target",
+        "{ router: [\"router\", \"peer\"], peer: [\"router\", \"peer\"] }".into(),
+    )?;
     set(&mut config, "scouting/gossip/autoconnect", "{ router: [], peer: [\"router\", \"peer\"] }".into())?;
     // Keep retrying to connect to the router in the background instead of failing at startup
     set(&mut config, "connect/timeout_ms", "{ router: -1, peer: -1, client: 0 }".into())?;
@@ -102,7 +106,9 @@ async fn wait_for_router(session: &Session) {
             return;
         }
         if std::time::Instant::now() >= deadline {
-            tracing::warn!("Not connected to a zenoh router, other processes will not be discovered. Start one with `bb router`.");
+            tracing::warn!(
+                "Not connected to a zenoh router, other processes will not be discovered. Start one with `bb router`."
+            );
             return;
         }
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;

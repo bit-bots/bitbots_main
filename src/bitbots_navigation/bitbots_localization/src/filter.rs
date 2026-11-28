@@ -102,14 +102,6 @@ impl<S: State> ParticleFilter<S> {
         Self { current: particles.clone(), last: particles, resampling }
     }
 
-    pub fn len(&self) -> usize {
-        self.current.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.current.is_empty()
-    }
-
     pub fn particles(&self) -> &[Particle<S>] {
         &self.current
     }

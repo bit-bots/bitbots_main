@@ -141,7 +141,8 @@ mod tests {
     fn covariance_rotation() {
         let mut cov = vec![0.0; 36];
         cov[0] = 1.0; // var x
-        let rotated = rotate_covariance(&cov, &UnitQuaternion::from_euler_angles(0.0, 0.0, std::f64::consts::FRAC_PI_2));
+        let rotated =
+            rotate_covariance(&cov, &UnitQuaternion::from_euler_angles(0.0, 0.0, std::f64::consts::FRAC_PI_2));
         assert!((rotated[7] - 1.0).abs() < 1e-12, "x variance becomes y variance");
     }
 }

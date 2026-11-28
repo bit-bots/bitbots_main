@@ -32,9 +32,9 @@ use std::{
 use anyhow::{Context as _, Result, bail};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-pub use serde_json::Value;
 #[doc(hidden)]
 pub use serde_json as __serde_json;
+pub use serde_json::Value;
 use tokio::sync::watch;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -328,7 +328,9 @@ pub fn yaml_to_json(v: serde_yaml_ng::Value) -> Value {
 
 /// Parses an override value (`-p name:=value`) as YAML scalar or list
 pub fn parse_override_value(text: &str) -> Value {
-    serde_yaml_ng::from_str::<serde_yaml_ng::Value>(text).map(yaml_to_json).unwrap_or_else(|_| Value::String(text.into()))
+    serde_yaml_ng::from_str::<serde_yaml_ng::Value>(text)
+        .map(yaml_to_json)
+        .unwrap_or_else(|_| Value::String(text.into()))
 }
 
 /// Loads a parameter file for a node.
@@ -337,7 +339,8 @@ pub fn parse_override_value(text: &str) -> Value {
 /// - ROS 2 style: `{<node name>|<node fqn>|/**: {ros__parameters: {...}}}` (only matching sections are used)
 /// - plain nested mapping of parameter values
 pub fn load_param_file(path: &Path, node_name: &str, node_fqn: &str) -> Result<BTreeMap<String, Value>> {
-    let text = std::fs::read_to_string(path).with_context(|| format!("Cannot read parameter file {}", path.display()))?;
+    let text =
+        std::fs::read_to_string(path).with_context(|| format!("Cannot read parameter file {}", path.display()))?;
     let yaml: serde_yaml_ng::Value =
         serde_yaml_ng::from_str(&text).with_context(|| format!("Invalid YAML in {}", path.display()))?;
     let tree = yaml_to_json(yaml);
@@ -530,7 +533,8 @@ impl ParamStore {
         }
         // Let the typed declarations validate and apply the new values
         for decl in &inner.declarations {
-            let affected = accepted.keys().any(|p| decl.prefix.is_empty() || p.starts_with(&format!("{}.", decl.prefix)));
+            let affected =
+                accepted.keys().any(|p| decl.prefix.is_empty() || p.starts_with(&format!("{}.", decl.prefix)));
             if !affected {
                 continue;
             }
@@ -626,7 +630,12 @@ mod tests {
             Self { factor: 0.5 }
         }
         fn describe(prefix: &str, out: &mut Vec<ParamDescriptor>) {
-            f64::describe(&join_path(prefix, "factor"), FieldMeta { min: Some(0.0), max: Some(1.0), ..Default::default() }, &0.5, out);
+            f64::describe(
+                &join_path(prefix, "factor"),
+                FieldMeta { min: Some(0.0), max: Some(1.0), ..Default::default() },
+                &0.5,
+                out,
+            );
         }
         fn to_value(&self) -> Value {
             serde_json::json!({"factor": self.factor})

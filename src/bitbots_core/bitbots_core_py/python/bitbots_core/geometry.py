@@ -50,7 +50,9 @@ def do_transform_pose(pose: Any, transform: Any) -> Any:
     t = transform.transform
     p = _apply(transform, numpify(pose.position))
     q = quaternions.qmult(_wxyz(t.rotation), _wxyz(pose.orientation))
-    return geometry_msgs.Pose(position=geometry_msgs.Point(x=float(p[0]), y=float(p[1]), z=float(p[2])), orientation=_quat_msg(q))
+    return geometry_msgs.Pose(
+        position=geometry_msgs.Point(x=float(p[0]), y=float(p[1]), z=float(p[2])), orientation=_quat_msg(q)
+    )
 
 
 def do_transform_vector3(vector: Any, transform: Any) -> Any:

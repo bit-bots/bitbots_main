@@ -14,7 +14,8 @@ pub fn descriptor(type_name: &str) -> Result<MessageDescriptor> {
 pub fn to_json(type_name: &str, payload: &[u8]) -> Result<serde_json::Value> {
     let desc = descriptor(type_name)?;
     let msg = DynamicMessage::decode(desc, payload)?;
-    let options = SerializeOptions::new().skip_default_fields(false).use_proto_field_name(true).stringify_64_bit_integers(false);
+    let options =
+        SerializeOptions::new().skip_default_fields(false).use_proto_field_name(true).stringify_64_bit_integers(false);
     Ok(msg.serialize_with_options(serde_json::value::Serializer, &options)?)
 }
 
@@ -39,7 +40,11 @@ pub fn schema_data(type_name: &str) -> Result<Vec<u8>> {
     let desc = descriptor(type_name)?;
     let mut files = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    fn visit(file: prost_reflect::FileDescriptor, seen: &mut std::collections::HashSet<String>, out: &mut Vec<prost_types::FileDescriptorProto>) {
+    fn visit(
+        file: prost_reflect::FileDescriptor,
+        seen: &mut std::collections::HashSet<String>,
+        out: &mut Vec<prost_types::FileDescriptorProto>,
+    ) {
         if !seen.insert(file.name().to_string()) {
             return;
         }

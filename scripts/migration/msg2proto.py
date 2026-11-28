@@ -349,7 +349,7 @@ def main() -> None:
                 own_packages[m[1]] = pkg_dir
 
     queue: list[Path] = []
-    for pkg, pkg_dir in own_packages.items():
+    for pkg_dir in own_packages.values():
         for sub in ("msg", "srv", "action"):
             queue += sorted((pkg_dir / sub).glob(f"*.{sub}"))
     seeds = list(STANDARD_SEEDS)

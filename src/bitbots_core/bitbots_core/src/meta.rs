@@ -53,7 +53,13 @@ impl SampleMeta {
 pub fn publisher_id(node_fqn: &str, topic: &str, counter: u64) -> u64 {
     // FNV-1a, stable across processes and languages
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in node_fqn.bytes().chain([0]).chain(topic.bytes()).chain(counter.to_le_bytes()).chain(std::process::id().to_le_bytes()) {
+    for byte in node_fqn
+        .bytes()
+        .chain([0])
+        .chain(topic.bytes())
+        .chain(counter.to_le_bytes())
+        .chain(std::process::id().to_le_bytes())
+    {
         hash ^= u64::from(byte);
         hash = hash.wrapping_mul(0x0100_0000_01b3);
     }

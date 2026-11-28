@@ -9,12 +9,12 @@ os.environ["BB_ZENOH_CONNECT"] = ""  # in-process only
 os.environ.setdefault("BB_DOMAIN_ID", str(500 + os.getpid() % 1000))
 
 import pytest  # noqa: E402
-
-from bitbots_core import GoalStatus, LookupError, Node, Qos, Time, param  # noqa: E402
 from bitbots_core.msgs.bitbots_localization import ResetFilter  # noqa: E402
 from bitbots_core.msgs.bitbots_msgs import Kick  # noqa: E402
 from bitbots_core.msgs.geometry_msgs import PoseStamped, TransformStamped, Vector3  # noqa: E402
 from bitbots_core.msgs.std_msgs import String  # noqa: E402
+
+from bitbots_core import GoalStatus, LookupError, Node, Qos, Time, param  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -49,7 +49,9 @@ def test_pubsub_and_timer(nodes):
 
 def test_services(nodes):
     a, b = nodes
-    b.service("/reset", ResetFilter, lambda req: ResetFilter.Response(success=req.init_mode == ResetFilter.Request.POSE))
+    b.service(
+        "/reset", ResetFilter, lambda req: ResetFilter.Response(success=req.init_mode == ResetFilter.Request.POSE)
+    )
     client = a.client("/reset", ResetFilter)
     assert client.wait_for_service(2.0)
     future = client.call_async(ResetFilter.Request(init_mode=4))

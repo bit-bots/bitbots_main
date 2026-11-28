@@ -208,7 +208,9 @@ class ActionClient:
         self.name = node.resolve(name)
         self.action_type = action_type
 
-    def send_goal(self, goal: Any, feedback_callback: Callable[[Any], None] | None = None, timeout: float = 3600.0) -> ClientGoal:
+    def send_goal(
+        self, goal: Any, feedback_callback: Callable[[Any], None] | None = None, timeout: float = 3600.0
+    ) -> ClientGoal:
         """Sends a goal and blocks until it is accepted or rejected. Feedback callbacks are run by ``spin``."""
         native = self._node._native.send_goal(self.name, self.action_type.TYPE_NAME, goal, feedback_callback, timeout)
         return ClientGoal(native)
@@ -376,15 +378,21 @@ class Node:
 
     def publisher(self, topic: str, msg_type: type[M], qos: Qos | int | None = None) -> Publisher[M]:
         q = _qos(qos)
-        native = self._native.create_publisher(topic, msg_type.TYPE_NAME, q.depth, q.reliable, q.latched, q.priority, q.express)  # type: ignore[attr-defined]
+        native = self._native.create_publisher(
+            topic, msg_type.TYPE_NAME, q.depth, q.reliable, q.latched, q.priority, q.express
+        )  # type: ignore[attr-defined]
         return Publisher(native, msg_type)
 
-    def subscribe(self, topic: str, msg_type: type[M], callback: Callable[[M], None], qos: Qos | int | None = None) -> int:
+    def subscribe(
+        self, topic: str, msg_type: type[M], callback: Callable[[M], None], qos: Qos | int | None = None
+    ) -> int:
         """Subscribes to a topic. ``callback(msg)`` runs in ``spin``. Returns an id for :meth:`destroy`."""
         q = _qos(qos)
         return self._native.create_subscription(topic, msg_type.TYPE_NAME, callback, q.depth, q.reliable, q.latched)  # type: ignore[attr-defined]
 
-    def subscribe_raw(self, topic: str, callback: Callable[[bytes, dict[str, Any]], None], qos: Qos | int | None = None) -> int:
+    def subscribe_raw(
+        self, topic: str, callback: Callable[[bytes, dict[str, Any]], None], qos: Qos | int | None = None
+    ) -> int:
         """Subscribes to encoded samples of any type (wildcards allowed). ``callback(data, info)``."""
         q = _qos(qos)
         return self._native.create_subscription(topic, None, callback, q.depth, q.reliable, q.latched, True)

@@ -20,13 +20,16 @@ fn read(data: &[u8], offset: usize, ty: i32) -> Option<f64> {
 }
 
 /// Iterates the values of the named fields (e.g. `["x", "y"]`) of all points
-pub fn fields<'a, const N: usize>(cloud: &'a foxglove::PointCloud, names: [&str; N]) -> impl Iterator<Item = [f64; N]> + 'a {
+pub fn fields<'a, const N: usize>(
+    cloud: &'a foxglove::PointCloud,
+    names: [&str; N],
+) -> impl Iterator<Item = [f64; N]> + 'a {
     let layout: Option<Vec<(usize, i32)>> = names
         .iter()
         .map(|n| cloud.fields.iter().find(|f| f.name == *n).map(|f| (f.offset as usize, f.r#type)))
         .collect();
     let stride = cloud.point_stride as usize;
-    let count = if stride == 0 { 0 } else { cloud.data.len() / stride };
+    let count = cloud.data.len().checked_div(stride).unwrap_or(0);
     (0..if layout.is_some() { count } else { 0 }).filter_map(move |i| {
         let layout = layout.as_ref()?;
         let base = i * stride;
@@ -39,7 +42,12 @@ pub fn fields<'a, const N: usize>(cloud: &'a foxglove::PointCloud, names: [&str;
 }
 
 /// Builds a point cloud with float32 fields (e.g. `["x", "y", "z", "red", "green", "blue", "alpha"]`)
-pub fn from_points<const N: usize>(frame_id: &str, stamp: Time, names: [&str; N], points: impl IntoIterator<Item = [f32; N]>) -> foxglove::PointCloud {
+pub fn from_points<const N: usize>(
+    frame_id: &str,
+    stamp: Time,
+    names: [&str; N],
+    points: impl IntoIterator<Item = [f32; N]>,
+) -> foxglove::PointCloud {
     let mut data = Vec::new();
     for p in points {
         for v in p {
@@ -57,7 +65,11 @@ pub fn from_points<const N: usize>(frame_id: &str, stamp: Time, names: [&str; N]
         fields: names
             .iter()
             .enumerate()
-            .map(|(i, n)| foxglove::PackedElementField { name: (*n).to_string(), offset: (i * 4) as u32, r#type: NumericType::Float32 as i32 })
+            .map(|(i, n)| foxglove::PackedElementField {
+                name: (*n).to_string(),
+                offset: (i * 4) as u32,
+                r#type: NumericType::Float32 as i32,
+            })
             .collect(),
         data: data.into(),
     }
