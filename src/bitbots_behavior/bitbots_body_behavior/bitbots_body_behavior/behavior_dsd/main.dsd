@@ -31,7 +31,7 @@ $DoOnce
         NO --> @LookAtFieldFeatures, @GoToRolePosition
 
 #KickWithAvoidance
-$KickOrDribble + threshold_upfield:2.0 + threshold_downfield:0.5
+$KickOrDribbleOrPass
     KICK --> $BallClose + distance:%rl_kick_max_ball_distance
         NO --> @ChangeAction + action:going_to_ball, @TrackBall, @GoToBall + target:rl_kick
         YES --> $DoOnce
@@ -47,7 +47,14 @@ $KickOrDribble + threshold_upfield:2.0 + threshold_downfield:0.5
             NO --> @ChangeAction + action:going_to_ball + r:false, @TrackBall + r:false, @AvoidBallActive + r:false, @GoToBall + target:map + blocking:false + distance:%ball_far_approach_dist
         YES --> $ReachedPathPlanningGoalPosition + threshold:%ball_far_approach_position_thresh
             YES --> @AvoidBallInactive
-            NO --> @ChangeAction + action:going_to_ball, @TrackBall, @GoToBall + target:map + distance:%ball_far_approach_dist
+            NO --> @ChangeAction + action:going_to_ball, @LookAtFieldFeatures, @GoToBall + target:map + distance:%ball_far_approach_dist
+    PASS --> $DoOnce
+        NOT_DONE --> @ChangeAction + action:going_to_ball, @LookAtFieldFeatures, @GoToBall + target:rl_kick + blocking:false
+        DONE --> $ReachedAndAlignedToPathPlanningGoalPosition + threshold:%rl_kick_approach_tolerance_pos + orientation_threshold:%rl_kick_approach_tolerance_deg
+            NO --> @ChangeAction + action:going_to_ball, @LookAtFieldFeatures, @GoToBall + target:rl_kick
+            YES --> $DoOnce
+                NOT_DONE --> @StoreBallMovementDetectionStartPosition
+                DONE --> @ChangeAction + action:kicking, @Stand + duration:0.1 + r:false, @TrackBall + r:false, @RLPlayPass, @ForgetBall + r:false 
 
 #PositioningReady
 $GoalScoreRecently

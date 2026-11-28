@@ -199,6 +199,7 @@ body_behavior:
       goal_line_offset: 0.25  # distance beyond the goal line used for the left/right kick target points
       goal_kick_dir_inset: 0.5
       max_approach_angle_deg: 90
+      strength_distance_factor: 1.0 # The factor represents twice the assumed rolling deceleration, in m/s².
 
     ##################
     # costmap params #
@@ -260,6 +261,9 @@ body_behavior:
     #####################
 
     formation:
+      # Pass testing: keep non-strikers at their current poses during normal play.
+      pass_test_mode: false
+
       # Goalie
       # How far the goalie comes out of the goal (dist from goal centre)
       goalie_forward_distance: 0.55

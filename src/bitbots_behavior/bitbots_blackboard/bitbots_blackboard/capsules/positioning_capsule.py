@@ -301,6 +301,40 @@ class PositioningCapsule(AbstractBlackboardCapsule):
         assignment = self.get_formation_assignment()
         return Role(assignment[own_id]["role"])
 
+    def get_pass_goal(self) -> tuple[float, float] | None:
+        """Return the nearest available teammate's position in the map frame.
+
+        Only for testing we can add more usefull pass goals later
+        """
+        robot_x, robot_y, _ = self._blackboard.world_model.get_current_position()
+        if not all(math.isfinite(value) for value in (robot_x, robot_y)):
+            self._node.get_logger().error(
+                "Cannot select pass target: invalid robot position", throttle_duration_sec=2.0
+            )
+            return None
+
+        own_id = self._blackboard.gamestate.get_own_id()
+        passive_ids = self._blackboard.team_data.get_id_of_passive_player()
+        candidates = []
+        for robot_id, pose in self._blackboard.team_data.get_robot_poses(include_own=False).items():
+            if robot_id == own_id:
+                continue
+            x, y = pose[:2]
+            if not all(math.isfinite(value) for value in (x, y)):
+                self._node.get_logger().warn(
+                    f"Ignoring pass receiver {robot_id}: invalid position", throttle_duration_sec=2.0
+                )
+                continue
+            candidates.append((math.hypot(x - robot_x, y - robot_y), robot_id, x, y))
+
+        if not candidates:
+            self._node.get_logger().warn(
+                "Waiting for a valid teammate position for passing", throttle_duration_sec=2.0
+            )
+            return None
+        _, _, x, y = min(candidates)
+        return x, y
+
     def _get_formation_assignment(self, set_play=False) -> dict[int, RobotAssignment]:
         ball_pose = self._blackboard.world_model.get_best_ball_point_stamped()
         ball = np.array([ball_pose.point.x, ball_pose.point.y])
@@ -317,7 +351,34 @@ class PositioningCapsule(AbstractBlackboardCapsule):
         # jersey/robot id, so translate every passive robot id we know about into its index
         passive_indices = [ordered_jerseys.index(rid) for rid in passive_robot_ids if rid in ordered_jerseys]
         pairs = self._inner._match_assignment(ordered_jerseys, old_poses, new_items, ball, passive_indices)
-        return {ordered_jerseys[old_idx]: {"role": role, "goal_pose": new_pose} for old_idx, new_pose, role in pairs}
+        assignment: dict[int, RobotAssignment] = {
+            ordered_jerseys[old_idx]: {"role": role, "goal_pose": new_pose} for old_idx, new_pose, role in pairs
+        }
+        if self.formation_config["pass_test_mode"] and not set_play:
+            self._node.get_logger().warn(
+                "Pass test formation active: only the striker approaches the ball; teammates hold their current poses",
+                throttle_duration_sec=2.0,
+            )
+            return self._get_pass_test_formation_assignment(assignment, robot_poses)
+        return assignment
+
+    def _get_pass_test_formation_assignment(
+        self, assignment: dict[int, RobotAssignment], robot_poses: dict[int, list[float]]
+    ) -> dict[int, RobotAssignment]:
+        """Keep the normal striker approach target and hold every other robot's current pose.
+
+        Role selection is shared with the regular formation. Holding also preserves
+        heading, so receivers do not turn to the ball during a pass test.
+        """
+        return {
+            robot_id: {
+                "role": target["role"],
+                "goal_pose": target["goal_pose"].copy()
+                if target["role"] == Role.STRIKER
+                else np.array(robot_poses[robot_id], dtype=np.float64),
+            }
+            for robot_id, target in assignment.items()
+        }
 
 
 class InnerPositioningCapsule:
