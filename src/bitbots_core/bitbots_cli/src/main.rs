@@ -36,7 +36,7 @@ enum Command {
         #[arg(short, long)]
         watch: bool,
     },
-    /// Node parameters and the global blackboard (`/blackboard`)
+    /// Node parameters and the global blackboard (`/parameter_blackboard`)
     #[command(subcommand)]
     Param(ParamCmd),
     /// Services: list, call
@@ -138,7 +138,7 @@ enum NodeCmd {
 enum ParamCmd {
     /// Lists parameters with descriptions and constraints
     List {
-        #[arg(default_value = "/blackboard")]
+        #[arg(default_value = "/parameter_blackboard")]
         node: String,
     },
     Get { node: String, path: String },
@@ -146,7 +146,7 @@ enum ParamCmd {
     Set { node: String, path: String, value: String },
     /// Prints all values as parameter file
     Dump {
-        #[arg(default_value = "/blackboard")]
+        #[arg(default_value = "/parameter_blackboard")]
         node: String,
     },
 }
@@ -172,6 +172,10 @@ enum InterfaceCmd {
 }
 
 fn main() -> Result<()> {
+    // Behave like a normal CLI tool when the output is piped into e.g. `head`
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
     let cli = Cli::parse();
     // Tools that do not need the middleware
     match &cli.command {

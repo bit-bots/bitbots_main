@@ -28,3 +28,4 @@ anyhow.workspace = true
 tracing.workspace = true
 regex = "1"
 memmap2 = "0.9"
+libc = "0.2"

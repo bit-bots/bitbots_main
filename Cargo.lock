@@ -298,6 +298,7 @@ dependencies = [
  "bitbots_launch",
  "bitbots_msgs",
  "clap",
+ "libc",
  "mcap",
  "memmap2",
  "prost",

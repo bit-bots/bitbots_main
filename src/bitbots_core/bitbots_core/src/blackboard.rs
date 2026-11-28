@@ -22,7 +22,7 @@ use crate::{
 };
 
 /// Default name of the blackboard node
-pub const BLACKBOARD_NODE: &str = "/blackboard";
+pub const BLACKBOARD_NODE: &str = "/parameter_blackboard";
 const TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Parameter client of a (remote) node

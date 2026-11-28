@@ -17,7 +17,7 @@ struct Args {
 fn main() -> Result<()> {
     let mut args = Args::parse().node;
     args.allow_undeclared_params = true;
-    bitbots_core::run_with_args("blackboard", args, |node| async move {
+    bitbots_core::run_with_args("parameter_blackboard", args, |node| async move {
         let values = node.param_store().descriptors().len();
         tracing::info!("Blackboard {} serves {values} values", node.fqn());
         node.wait_for_shutdown().await;

@@ -577,6 +577,9 @@ impl<P: Params> ParamHandle<P> {
             }),
         )?;
         let _ = tree;
+        let mut rx = rx;
+        // The startup values are the initial state, not a change
+        rx.borrow_and_update();
         Ok(Self { rx, store: Arc::downgrade(store), prefix: prefix.to_string() })
     }
 

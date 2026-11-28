@@ -91,6 +91,7 @@ impl Localization {
             }
         };
 
+        tracing::debug!("Odometry available, reading the field configuration from the blackboard");
         // Static global configuration from the blackboard
         let blackboard = node.blackboard();
         blackboard.wait_available(Duration::from_secs(20)).await?;
