@@ -15,6 +15,9 @@ _bb_python_roots() {
 }
 export PYTHONPATH="$(_bb_python_roots)${PYTHONPATH:-}"
 
+# Binaries of the Rust crates (`bb`, the nodes) built by `pixi run build`
+export PATH="$_bb_workspace/target/release:$PATH"
+
 # Sets the domain of the core stack (isolates independent systems, e.g. robots in a simulated team)
 bid() {
   export BB_DOMAIN_ID="$1"

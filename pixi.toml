@@ -125,7 +125,6 @@ tts-supertonic = ">=1.0.0,<2"
 bitbots_rust_nav = { path = "src/bitbots_navigation/bitbots_rust_nav" }
 
 # Patches
-pillow = "<12" # this constraint is needed as yoeo specifies the 11 major version and otherwise uv fails to solve given the constrains from the conda ecosystem.
 setuptools = "==68.1.2"  # Pinning setuptools to avoid issues with colcon build
 git = ">=2.52.0,<3"  # Otherwise the system git might be used causing ABI issues
 curl = ">=8.17.0,<9"
@@ -142,7 +141,7 @@ pre-commit = ">=4.4.0,<5"
 construct = ">=2.10.56, <3"
 syrupy = ">=5.0.0, <6"
 exhale = ">=0.3.7, <0.4"
-mjviser = ">=0.0.12, <0.0.15"
+mjviser = ">=0.0.13, <0.0.15"  # 0.0.13 supports MuJoCo >= 3.17 (removed mjENBL_MULTICCD)
 
 [feature.robot.dependencies]
 # These are only needed on the robot
