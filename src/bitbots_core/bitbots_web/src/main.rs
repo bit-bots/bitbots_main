@@ -55,6 +55,8 @@ struct AppState {
     viz_url: Option<String>,
     /// Address announced by the visualization (`{"host", "port"}` as JSON)
     viz_address: bitbots_core::Subscriber<bitbots_msgs::std_msgs::String>,
+    /// Last received announcement (`Subscriber::latest` drains the queue, so it is only returned once)
+    viz_last: Mutex<Option<Value>>,
     /// Latest statistics of every node
     stats: Mutex<HashMap<String, (NodeStats, std::time::Instant)>>,
 }
@@ -99,7 +101,13 @@ async fn api_config(State(s): State<Shared>) -> Response {
     };
     // The latched address outlives the visualization, so it also has to be in the graph
     let running = entities.iter().any(|e| e.kind == "pub" && e.name == VIZ_ADDRESS_TOPIC);
-    let address: Option<Value> = s.viz_address.latest().and_then(|m| serde_json::from_str(&m.data).ok());
+    let address = {
+        let mut last = s.viz_last.lock();
+        if let Some(address) = s.viz_address.latest().and_then(|m| serde_json::from_str(&m.data).ok()) {
+            *last = Some(address);
+        }
+        last.clone()
+    };
     let Some(address) = address.filter(|_| running) else {
         return Json(json!({ "viz_running": false })).into_response();
     };
@@ -355,7 +363,8 @@ fn main() -> Result<()> {
     let (listen, viz_url) = (args.listen, args.viz_url);
     bitbots_core::run_tool_with_args("bb_web", args.node, move |node| async move {
         let viz_address = node.subscriber(VIZ_ADDRESS_TOPIC, Qos::latched()).await?;
-        let state = Arc::new(AppState { node, viz_url, viz_address, stats: Mutex::default() });
+        let state =
+            Arc::new(AppState { node, viz_url, viz_address, viz_last: Mutex::default(), stats: Mutex::default() });
         tokio::spawn(collect_stats(state.clone()));
         let app = Router::new()
             .route("/", get(index))

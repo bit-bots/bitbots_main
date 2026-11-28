@@ -75,7 +75,10 @@ svg .edge { fill:none; stroke-width:2; } svg .edge-label { fill:var(--muted); fo
 canvas { width:100%; height:220px; background:var(--code); border-radius:8px; }
 .log { font-family:var(--font-mono); font-size:12px; white-space:pre-wrap; } .lvl1 { color:var(--muted); } .lvl3 { color:var(--warn); } .lvl4, .lvl5 { color:var(--bad); font-weight:500; }
 #viz.active { display:flex; flex-direction:column; height:calc(100dvh - 104px); }
-#viz iframe { flex:1; width:100%; border:2px solid var(--frame); border-radius:12px; background:var(--pitch); }
+#viz-clip { flex:1; min-height:0; overflow:hidden; border:2px solid var(--frame); border-radius:12px; background:var(--pitch); }
+/* The titlebar of viser (3.2em high, see viser/client/src/Titlebar.tsx) is shifted out of the clipped frame: the
+   iframe is cross origin, so it cannot be styled, and viser has no option to hide the titlebar per client */
+#viz-clip iframe { display:block; width:100%; height:calc(100% + 3.2rem); margin-top:-3.2rem; border:0; }
 #viz-missing { max-width:640px; }
 #viz-missing h2 { margin:0 0 6px; font-size:20px; color:var(--strong); }
 @media (max-width:640px) { header { padding:6px 16px; gap:6px 10px; } nav { flex-wrap:nowrap; overflow-x:auto; width:100%; } nav button { white-space:nowrap; } main { padding:16px; } #status { margin-left:0; font-size:11px; } #viz.active { height:calc(100dvh - 150px); } }
@@ -97,7 +100,7 @@ canvas { width:100%; height:220px; background:var(--code); border-radius:8px; }
   <div class="toolbar"><span class="muted">3D visualization (viser)</span><a id="viz-open" target="_blank" rel="noopener">open in a new tab ↗</a><button class="btn outline" id="viz-reload">reload</button></div>
   <div id="viz-missing" class="panel bar" hidden><h2>The visualization is not running</h2>
     <p>No visualization announces itself in this domain. Start it with <code>pixi run viz</code> (or <code>viz:=true</code> in the simulation launch), then reload.</p></div>
-  <iframe id="viz-frame" title="3D visualization" hidden></iframe>
+  <div id="viz-clip" hidden><iframe id="viz-frame" title="3D visualization"></iframe></div>
 </section>
 <section id="topics">
   <div class="row">
@@ -155,7 +158,7 @@ async function openViz(force = false) {
     const running = cfg.viz_running;
     vizUrl = cfg.viz_url || (running ? `${location.protocol}//${cfg.viz_host || location.hostname}:${cfg.viz_port}` : null);
     $('#viz-open').hidden = !vizUrl; if (vizUrl) $('#viz-open').href = vizUrl;
-    $('#viz-missing').hidden = running; $('#viz-frame').hidden = !running;
+    $('#viz-missing').hidden = running; $('#viz-clip').hidden = !running;
     if (running && (force || !$('#viz-frame').src)) $('#viz-frame').src = vizUrl;
   } catch (e) { $('#status').textContent = `disconnected: ${e.message}`; }
 }
