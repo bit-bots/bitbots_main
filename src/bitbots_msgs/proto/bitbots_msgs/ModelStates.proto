@@ -1,0 +1,19 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package bitbots_msgs;
+
+import "geometry_msgs/Pose.proto";
+import "geometry_msgs/Twist.proto";
+
+// Originally from the now deprecated gazebo msgs (we used it for our simulation and do not really care about gazebo).
+// Can be used for ground truth data from simulation.
+message ModelStates {
+  // model names
+  repeated string name = 1;
+  // desired pose in world frame
+  repeated geometry_msgs.Pose pose = 2;
+  // desired twist in world frame
+  repeated geometry_msgs.Twist twist = 3;
+}

@@ -1,0 +1,14 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package geometry_msgs;
+
+import "geometry_msgs/Polygon.proto";
+import "std_msgs/Header.proto";
+
+// This represents a Polygon with reference coordinate frame and timestamp
+message PolygonStamped {
+  std_msgs.Header header = 1;
+  geometry_msgs.Polygon polygon = 2;
+}

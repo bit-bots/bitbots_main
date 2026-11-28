@@ -1,0 +1,33 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package bitbots_msgs;
+
+
+message NetworkInterface {
+  string name = 1;
+  string mac_address = 2;
+  repeated string ip_addresses = 3;
+  // global statistics
+  sint64 received_bytes = 4;
+  sint64 received_packets = 5;
+  sint64 received_packets_errors = 6;
+  sint64 received_packets_dropped = 7;
+  sint64 sent_bytes = 8;
+  sint64 sent_packets = 9;
+  sint64 sent_packets_errors = 10;
+  sint64 sent_packets_dropped = 11;
+  sint64 sent_packets_collisions = 12;
+  // transmission statistics
+  // these rates are aggregations from the last 2 seconds and measured as per second
+  sint64 rate_received_bytes = 13;
+  sint64 rate_received_packets = 14;
+  sint64 rate_received_packets_errors = 15;
+  sint64 rate_received_packets_dropped = 16;
+  sint64 rate_sent_bytes = 17;
+  sint64 rate_sent_packets = 18;
+  sint64 rate_sent_packets_errors = 19;
+  sint64 rate_sent_packets_dropped = 20;
+  sint64 rate_sent_packets_collisions = 21;
+}

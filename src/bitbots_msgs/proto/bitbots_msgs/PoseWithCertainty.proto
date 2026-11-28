@@ -1,0 +1,14 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package bitbots_msgs;
+
+import "geometry_msgs/PoseWithCovariance.proto";
+
+// A pose with covariance (accuracy of the pose) and confidence (accuracy of the detection)
+message PoseWithCertainty {
+  // A pose with covariance (accuracy of the pose) and confidence (accuracy of the detection)
+  geometry_msgs.PoseWithCovariance pose = 1;
+  float confidence = 2;
+}

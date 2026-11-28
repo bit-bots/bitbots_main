@@ -1,0 +1,13 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package vision_msgs;
+
+
+// Represents a 2D point in pixel coordinates.
+// XY matches the sensor_msgs/Image convention: X is positive right and Y is positive down.
+message Point2D {
+  double x = 1;
+  double y = 2;
+}

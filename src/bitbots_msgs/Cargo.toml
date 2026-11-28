@@ -1,0 +1,27 @@
+[package]
+name = "bitbots_msgs"
+description = "Protobuf interface definitions of the Bit-Bots stack with generated Rust types"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+prost.workspace = true
+prost-types.workspace = true
+prost-reflect.workspace = true
+pyo3 = { workspace = true, optional = true }
+parking_lot = { workspace = true, optional = true }
+
+[features]
+# Python bindings of all message types (used by the bitbots_core Python extension module)
+python = ["dep:pyo3", "dep:parking_lot"]
+
+[build-dependencies]
+prost-build.workspace = true
+prost-types.workspace = true
+prost-reflect.workspace = true
+prost.workspace = true
+heck = "0.5"
+
+[lib]
+doctest = false  # Generated doc comments contain proto comments, not Rust code

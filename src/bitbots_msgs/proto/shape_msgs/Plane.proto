@@ -1,0 +1,23 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package shape_msgs;
+
+import "bitbots/options.proto";
+
+// Representation of a plane, using the plane equation ax + by + cz + d = 0.
+//
+// a := coef[0]
+// b := coef[1]
+// c := coef[2]
+// d := coef[3]
+message Plane {
+  // Representation of a plane, using the plane equation ax + by + cz + d = 0.
+  //
+  // a := coef[0]
+  // b := coef[1]
+  // c := coef[2]
+  // d := coef[3]
+  repeated double coef = 1 [(bitbots.fixed_len) = 4];
+}

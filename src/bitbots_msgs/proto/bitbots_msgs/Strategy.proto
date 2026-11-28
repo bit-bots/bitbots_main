@@ -1,0 +1,38 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package bitbots_msgs;
+
+import "bitbots/options.proto";
+
+// This message provides information about the current strategy of the robot to the team communication so that it can be
+// shared with other team robots
+message Strategy {
+  // Which role the robot has currently
+  option (bitbots.constant) = {name: "ROLE_UNDEFINED" int_value: 0 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "ROLE_IDLING" int_value: 1 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "ROLE_OTHER" int_value: 2 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "ROLE_STRIKER" int_value: 3 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "ROLE_SUPPORTER" int_value: 4 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "ROLE_DEFENDER" int_value: 5 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "ROLE_GOALIE" int_value: 6 proto_type: "uint32"};
+  // The current action of the robot
+  option (bitbots.constant) = {name: "ACTION_UNDEFINED" int_value: 0 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "ACTION_POSITIONING" int_value: 1 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "ACTION_GOING_TO_BALL" int_value: 2 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "ACTION_TRYING_TO_SCORE" int_value: 3 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "ACTION_WAITING" int_value: 4 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "ACTION_KICKING" int_value: 5 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "ACTION_SEARCHING" int_value: 6 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "ACTION_LOCALIZING" int_value: 7 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "ACTION_PASSIVE" int_value: 8 proto_type: "uint32"};
+  // Offensive strategy
+  option (bitbots.constant) = {name: "SIDE_UNDEFINED" int_value: 0 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "SIDE_LEFT" int_value: 1 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "SIDE_MIDDLE" int_value: 2 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "SIDE_RIGHT" int_value: 3 proto_type: "uint32"};
+  uint32 role = 1;
+  uint32 action = 2;
+  uint32 offensive_side = 3;
+}

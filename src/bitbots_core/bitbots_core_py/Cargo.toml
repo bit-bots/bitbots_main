@@ -1,0 +1,18 @@
+[package]
+name = "bitbots_core_py"
+description = "Python bindings of the Bit-Bots core runtime and messages"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "_native"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+bitbots_msgs = { workspace = true, features = ["python"] }
+pyo3 = { workspace = true }
+
+[features]
+# Enabled by maturin when building the wheel/extension
+extension-module = ["pyo3/extension-module"]

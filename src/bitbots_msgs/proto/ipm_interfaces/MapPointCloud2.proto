@@ -1,0 +1,28 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package ipm_interfaces;
+
+import "bitbots/options.proto";
+import "foxglove/PointCloud.proto";
+import "shape_msgs/Plane.proto";
+
+message MapPointCloud2 {
+  option (bitbots.kind) = SERVICE;
+  message Request {
+    shape_msgs.Plane plane = 1;
+    foxglove.PointCloud points = 2;
+    string plane_frame_id = 3;
+    string output_frame_id = 4;
+  }
+  message Response {
+    // Result code defintions
+    option (bitbots.constant) = {name: "RESULT_SUCCESS" int_value: 0 proto_type: "uint32"};
+    option (bitbots.constant) = {name: "RESULT_NO_CAMERA_INFO" int_value: 1 proto_type: "uint32"};
+    option (bitbots.constant) = {name: "RESULT_INVALID_PLANE" int_value: 2 proto_type: "uint32"};
+    // Returned pointcloud is only valid if result equals RESULT_SUCCESS
+    foxglove.PointCloud points = 1;
+    uint32 result = 2;
+  }
+}

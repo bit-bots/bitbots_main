@@ -1,0 +1,23 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package bitbots_msgs;
+
+import "std_msgs/Header.proto";
+
+message JointCommand {
+  std_msgs.Header header = 1;
+  // Mark this message so it has priority
+  bool from_hcm = 2;
+  repeated string joint_names = 3;
+  repeated double positions = 4;
+  // set to -1.0 for maximum
+  repeated double velocities = 5;
+  repeated double accelerations = 6;
+  repeated double max_torques = 7;
+  // Per-joint proportional gain. Empty or missing entries default to config default
+  repeated double kp = 8;
+  // Per-joint derivative gain. Empty or missing entries default to config default
+  repeated double kd = 9;
+}

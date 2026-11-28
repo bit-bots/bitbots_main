@@ -246,3 +246,6 @@ CMakeCache.txt
 
 # Mujoco log file
 MUJOCO_LOG.TXT
+
+# Generated Python message modules and stubs (pixi run msgs)
+src/bitbots_core/bitbots_core_py/python/bitbots_core/msgs/

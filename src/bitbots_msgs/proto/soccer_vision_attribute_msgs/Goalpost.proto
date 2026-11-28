@@ -1,0 +1,24 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package soccer_vision_attribute_msgs;
+
+import "bitbots/options.proto";
+
+message Goalpost {
+  option (bitbots.constant) = {name: "SIDE_UNKNOWN" int_value: 0 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "SIDE_LEFT" int_value: 1 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "SIDE_RIGHT" int_value: 2 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "TEAM_UNKNOWN" int_value: 0 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "TEAM_OWN" int_value: 1 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "TEAM_OPPONENT" int_value: 2 proto_type: "uint32"};
+  // Whether the post is a left or right post, when looking INTO the goal.
+  // Value can be SIDE_UNKNOWN, SIDE_LEFT or SIDE_RIGHT
+  uint32 side = 1;
+  // Which team's goal, the goalpost is part of. A team's goal is the one
+  // they have to defend. This can be useful if the two goals have different colors,
+  // and you know whether you're looking at your own or opponent's goal.
+  // Value can be TEAM_UNKNOWN, TEAM_OWN or TEAM_OPPONENT
+  uint32 team = 2;
+}

@@ -1,0 +1,15 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package bitbots_msgs;
+
+
+// This message is used to activate the audio output of the robot
+// This can be used for debug proposed but also for natural language team communication
+message TTS {
+  // The text will only be outputted if "filename" is empty
+  string text = 1;
+  // The higher the value, the higher the priority
+  uint32 priority = 2;
+}

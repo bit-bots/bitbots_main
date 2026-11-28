@@ -1,0 +1,19 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package soccer_geometry_msgs;
+
+import "bitbots/options.proto";
+import "geometry_msgs/Point.proto";
+
+// This represents a point in free space with uncertainty.
+message PointWithCovariance {
+  // This represents a point in free space with uncertainty.
+  geometry_msgs.Point point = 1;
+  // Row-major representation of the 3x3 covariance matrix
+  // The orientation parameters use a fixed-axis representation.
+  // In order, the parameters are:
+  // (x, y, z)
+  repeated double covariance = 2 [(bitbots.fixed_len) = 9];
+}

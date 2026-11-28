@@ -1,0 +1,18 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package geometry_msgs;
+
+import "bitbots/options.proto";
+import "geometry_msgs/Twist.proto";
+
+// This expresses velocity in free space with uncertainty.
+message TwistWithCovariance {
+  geometry_msgs.Twist twist = 1;
+  // Row-major representation of the 6x6 covariance matrix
+  // The orientation parameters use a fixed-axis representation.
+  // In order, the parameters are:
+  // (x, y, z, rotation about X axis, rotation about Y axis, rotation about Z axis)
+  repeated double covariance = 2 [(bitbots.fixed_len) = 36];
+}

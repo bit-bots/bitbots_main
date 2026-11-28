@@ -1,0 +1,14 @@
+[build-system]
+requires = ["maturin>=1.9,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "bitbots_core"
+description = "Python bindings of the Bit-Bots core runtime (middleware, clock, parameters, tf) and messages"
+requires-python = ">=3.12"
+dynamic = ["version"]
+
+[tool.maturin]
+features = ["extension-module"]
+python-source = "python"
+module-name = "bitbots_core._native"

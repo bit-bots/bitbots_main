@@ -1,0 +1,22 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package bitbots_msgs;
+
+import "bitbots/options.proto";
+import "geometry_msgs/PointStamped.proto";
+
+message LookAt {
+  option (bitbots.kind) = ACTION;
+  message Goal {
+    geometry_msgs.PointStamped look_at_position = 1;
+  }
+  message Result {
+    bool success = 1;
+  }
+  message Feedback {
+    sint32 percentage_done = 1;
+    double distance_to_goal = 2;
+  }
+}

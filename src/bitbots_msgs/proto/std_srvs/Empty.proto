@@ -1,0 +1,15 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package std_srvs;
+
+import "bitbots/options.proto";
+
+message Empty {
+  option (bitbots.kind) = SERVICE;
+  message Request {
+  }
+  message Response {
+  }
+}

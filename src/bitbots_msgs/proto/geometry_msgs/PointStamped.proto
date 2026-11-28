@@ -1,0 +1,14 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package geometry_msgs;
+
+import "geometry_msgs/Point.proto";
+import "std_msgs/Header.proto";
+
+// This represents a Point with reference coordinate frame and timestamp
+message PointStamped {
+  std_msgs.Header header = 1;
+  geometry_msgs.Point point = 2;
+}

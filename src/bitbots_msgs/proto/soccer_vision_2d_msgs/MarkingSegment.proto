@@ -1,0 +1,19 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package soccer_vision_2d_msgs;
+
+import "soccer_vision_attribute_msgs/Confidence.proto";
+import "vision_msgs/Point2D.proto";
+
+// Describes a detected straight segment marking from vision modules, in image coordinates.
+// Note that curved segments can be approximated with a number of small segments, using
+// this msg.
+message MarkingSegment {
+  // Two points defining the ends of the segment.
+  // The points should be located at the centre along the width of the segment marking.
+  vision_msgs.Point2D start = 1;
+  vision_msgs.Point2D end = 2;
+  soccer_vision_attribute_msgs.Confidence confidence = 3;
+}

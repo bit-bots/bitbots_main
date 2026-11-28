@@ -1,0 +1,36 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package soccer_vision_attribute_msgs;
+
+import "bitbots/options.proto";
+
+message Robot {
+  option (bitbots.constant) = {name: "NUMBER_UNKNOWN" int_value: 0 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "TEAM_UNKNOWN" int_value: 0 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "TEAM_OWN" int_value: 1 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "TEAM_OPPONENT" int_value: 2 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "STATE_UNKNOWN" int_value: 0 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "STATE_STANDING" int_value: 1 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "STATE_FALLEN" int_value: 2 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "STATE_KICKING" int_value: 3 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "STATE_INACTIVE" int_value: 4 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "FACING_UNKNOWN" int_value: 0 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "FACING_THIS_WAY" int_value: 1 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "FACING_AWAY" int_value: 2 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "FACING_LEFT" int_value: 3 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "FACING_RIGHT" int_value: 4 proto_type: "uint32"};
+  // The number of the robot, if it can be read from the image.
+  // Values can range from NUMBER_UNKNOWN(0) up to 255.
+  uint32 player_number = 1;
+  // Which team's robot it is.
+  // Value can be TEAM_UNKNOWN, TEAM_OWN or TEAM_OPPONENT
+  uint32 team = 2;
+  // State of the robot.
+  // Value can be one of the STATE_* constants defined in this msg
+  uint32 state = 3;
+  // An approximate direction the robot is facing in the image.
+  // Value can be one of the FACING_* constants defined in this msg
+  uint32 facing = 4;
+}

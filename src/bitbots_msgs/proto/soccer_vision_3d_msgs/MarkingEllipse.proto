@@ -1,0 +1,18 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package soccer_vision_3d_msgs;
+
+import "geometry_msgs/Pose.proto";
+import "soccer_vision_attribute_msgs/Confidence.proto";
+
+// Describes a detected ellipse marking from vision modules, in 3d coordinates.
+message MarkingEllipse {
+  // The diameter of the ellipse marking in meters
+  double diameter = 1;
+  // Center pose of the ellipse, where a zero orientation is defined
+  // as looking directly down at an ellipse marking on the ground.
+  geometry_msgs.Pose center = 2;
+  soccer_vision_attribute_msgs.Confidence confidence = 3;
+}

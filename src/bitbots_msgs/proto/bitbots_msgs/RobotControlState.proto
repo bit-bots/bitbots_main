@@ -1,0 +1,51 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package bitbots_msgs;
+
+import "bitbots/options.proto";
+
+// This message provides the current state of the hardware control manager (HCM), which is handling falling, standing up and the decision
+// between playing animations and walking
+message RobotControlState {
+  // Robot can be controlled from a higher level
+  option (bitbots.constant) = {name: "CONTROLLABLE" int_value: 0 proto_type: "uint32"};
+  // Robot is currently falling
+  // it can not be controlled and should go to a position that minimizes the damage during a fall
+  option (bitbots.constant) = {name: "FALLING" int_value: 1 proto_type: "uint32"};
+  // Robot is lying on the floor
+  // maybe reset your world model, as the state should be unsure now
+  option (bitbots.constant) = {name: "FALLEN" int_value: 2 proto_type: "uint32"};
+  // Robot is currently trying to get up again
+  option (bitbots.constant) = {name: "GETTING_UP" int_value: 3 proto_type: "uint32"};
+  // An animation is running
+  // no walking or further animations possible
+  // Falling detection is deactivated
+  option (bitbots.constant) = {name: "ANIMATION_RUNNING" int_value: 4 proto_type: "uint32"};
+  // The hardware control manager is booting
+  option (bitbots.constant) = {name: "STARTUP" int_value: 5 proto_type: "uint32"};
+  // The hardware control manager is shutting down
+  option (bitbots.constant) = {name: "SHUTDOWN" int_value: 6 proto_type: "uint32"};
+  // The robot is in penalty position
+  // It can not be controlled
+  option (bitbots.constant) = {name: "PENALTY" int_value: 7 proto_type: "uint32"};
+  // The robot is used for recording animations
+  // Reserved all controlling to a recording process
+  // No falling detection is processed and no stand ups will be done
+  option (bitbots.constant) = {name: "RECORD" int_value: 9 proto_type: "uint32"};
+  // The robot is walking
+  option (bitbots.constant) = {name: "WALKING" int_value: 10 proto_type: "uint32"};
+  // A state where the motors are turned off, but the hardware control manager is still waiting for commandos and turns the motors on,
+  // if a move commando comes
+  option (bitbots.constant) = {name: "MOTOR_OFF" int_value: 11 proto_type: "uint32"};
+  // Last status send by the hardware control manager after shutting down
+  option (bitbots.constant) = {name: "HCM_OFF" int_value: 12 proto_type: "uint32"};
+  // Robot has hardware problems and is not controllable
+  option (bitbots.constant) = {name: "HARDWARE_PROBLEM" int_value: 13 proto_type: "uint32"};
+  // Robot is currently picked up by a human. Should normally not move during this time.
+  option (bitbots.constant) = {name: "PICKED_UP" int_value: 14 proto_type: "uint32"};
+  // Robot is currently kicking the ball
+  option (bitbots.constant) = {name: "KICKING" int_value: 15 proto_type: "uint32"};
+  uint32 state = 1;
+}

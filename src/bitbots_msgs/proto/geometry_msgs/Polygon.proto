@@ -1,0 +1,12 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package geometry_msgs;
+
+import "geometry_msgs/Point32.proto";
+
+// A specification of a polygon where the first and last points are assumed to be connected
+message Polygon {
+  repeated geometry_msgs.Point32 points = 1;
+}

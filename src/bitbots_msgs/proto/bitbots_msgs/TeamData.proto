@@ -1,0 +1,33 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package bitbots_msgs;
+
+import "bitbots/options.proto";
+import "bitbots_msgs/RobotRelativeArray.proto";
+import "bitbots_msgs/Strategy.proto";
+import "geometry_msgs/PoseWithCovariance.proto";
+import "std_msgs/Header.proto";
+
+// This message contains information provided by the RoboCup Protocol for team communication.
+// Everything is in SI units (ROS standard).
+// Set belief values to 0 if object was not recognized.
+// More information here: https://github.com/bit-bots/RobocupProtocol
+message TeamData {
+  option (bitbots.constant) = {name: "STATE_UNKNOWN" int_value: 0 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "STATE_UNPENALIZED" int_value: 1 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "STATE_PENALIZED" int_value: 2 proto_type: "uint32"};
+  std_msgs.Header header = 1;
+  uint32 robot_id = 2;
+  uint32 state = 3;
+  // Absolute position value (in the map frame)
+  geometry_msgs.PoseWithCovariance robot_position = 4;
+  // ball position, rotation is not used (in the map frame)
+  geometry_msgs.PoseWithCovariance ball_absolute = 5;
+  // positions of observed robots (in the map frame)
+  bitbots_msgs.RobotRelativeArray robots = 6;
+  float time_to_position_at_ball = 7;
+  // The strategy msg includes role, action and offensive_side
+  bitbots_msgs.Strategy strategy = 8;
+}

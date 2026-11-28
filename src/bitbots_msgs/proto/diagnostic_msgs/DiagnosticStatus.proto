@@ -1,0 +1,27 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package diagnostic_msgs;
+
+import "bitbots/options.proto";
+import "diagnostic_msgs/KeyValue.proto";
+
+// This message holds the status of an individual component of the robot.
+message DiagnosticStatus {
+  // Possible levels of operations.
+  option (bitbots.constant) = {name: "OK" int_value: 0 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "WARN" int_value: 1 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "ERROR" int_value: 2 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "STALE" int_value: 3 proto_type: "uint32"};
+  // Level of operation enumerated above.
+  uint32 level = 1;
+  // A description of the test/component reporting.
+  string name = 2;
+  // A description of the status.
+  string message = 3;
+  // A hardware unique string.
+  string hardware_id = 4;
+  // An array of values associated with the status.
+  repeated diagnostic_msgs.KeyValue values = 5;
+}

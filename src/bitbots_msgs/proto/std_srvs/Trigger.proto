@@ -1,0 +1,19 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package std_srvs;
+
+import "bitbots/options.proto";
+
+message Trigger {
+  option (bitbots.kind) = SERVICE;
+  message Request {
+  }
+  message Response {
+    // indicate successful run of triggered service
+    bool success = 1;
+    // informational, e.g. for error messages
+    string message = 2;
+  }
+}

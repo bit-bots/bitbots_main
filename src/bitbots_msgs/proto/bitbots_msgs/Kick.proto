@@ -1,0 +1,42 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package bitbots_msgs;
+
+import "bitbots/options.proto";
+
+// Goal definition
+// Kick direction as an (x, y) vector in the robot's body frame (+x forward,
+// +y left); the policy uses atan2(y, x) as the kick heading. strength is the
+// kick-speed target passed to the policy. The kick stays active for `timeout`
+// seconds, after which the node clears the kick. timeout < 0 means "use the
+// node's configured default".
+message Kick {
+  option (bitbots.kind) = ACTION;
+  message Goal {
+    // Goal definition
+    // Kick direction as an (x, y) vector in the robot's body frame (+x forward,
+    // +y left); the policy uses atan2(y, x) as the kick heading. strength is the
+    // kick-speed target passed to the policy. The kick stays active for `timeout`
+    // seconds, after which the node clears the kick. timeout < 0 means "use the
+    // node's configured default".
+    double x = 1;
+    double y = 2;
+    // should be 1-5 to be in distribution for the current policy
+    double strength = 3;
+    double timeout = 4 [(bitbots.default_value) = "-1.0"];
+  }
+  message Result {
+    // Result definition
+    option (bitbots.constant) = {name: "SUCCESS" int_value: 0 proto_type: "uint32"};
+    option (bitbots.constant) = {name: "UNREACHABLE" int_value: 1 proto_type: "uint32"};
+    option (bitbots.constant) = {name: "ABORTED" int_value: 2 proto_type: "uint32"};
+    option (bitbots.constant) = {name: "REJECTED" int_value: 3 proto_type: "uint32"};
+    uint32 result = 1;
+  }
+  message Feedback {
+    // Feedback definition
+    double time_remaining = 1;
+  }
+}

@@ -1,0 +1,13 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package audio_common_msgs;
+
+
+message AudioInfo {
+  sint32 format = 1;
+  sint32 channels = 2;
+  sint32 rate = 3;
+  sint32 chunk = 4;
+}

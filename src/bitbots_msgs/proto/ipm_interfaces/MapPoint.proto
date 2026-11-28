@@ -1,0 +1,32 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package ipm_interfaces;
+
+import "bitbots/options.proto";
+import "builtin_interfaces/Time.proto";
+import "geometry_msgs/PointStamped.proto";
+import "shape_msgs/Plane.proto";
+import "vision_msgs/Point2D.proto";
+
+message MapPoint {
+  option (bitbots.kind) = SERVICE;
+  message Request {
+    shape_msgs.Plane plane = 1;
+    vision_msgs.Point2D point = 2;
+    builtin_interfaces.Time time = 3;
+    string plane_frame_id = 4;
+    string output_frame_id = 5;
+  }
+  message Response {
+    // Result code defintions
+    option (bitbots.constant) = {name: "RESULT_SUCCESS" int_value: 0 proto_type: "uint32"};
+    option (bitbots.constant) = {name: "RESULT_NO_CAMERA_INFO" int_value: 1 proto_type: "uint32"};
+    option (bitbots.constant) = {name: "RESULT_INVALID_PLANE" int_value: 2 proto_type: "uint32"};
+    option (bitbots.constant) = {name: "RESULT_NO_INTERSECTION" int_value: 3 proto_type: "uint32"};
+    // Returned point is only valid if result equals RESULT_SUCCESS
+    geometry_msgs.PointStamped point = 1;
+    uint32 result = 2;
+  }
+}

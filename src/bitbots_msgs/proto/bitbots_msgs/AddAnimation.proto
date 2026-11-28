@@ -1,0 +1,16 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package bitbots_msgs;
+
+import "bitbots/options.proto";
+
+message AddAnimation {
+  option (bitbots.kind) = SERVICE;
+  message Request {
+    string json = 1;
+  }
+  message Response {
+  }
+}

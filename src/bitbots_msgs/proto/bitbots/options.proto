@@ -1,0 +1,42 @@
+// Custom protobuf options used by the Bit-Bots interface definitions.
+// They carry information that protobuf itself cannot express but that our Rust and Python code generators use.
+
+syntax = "proto3";
+
+package bitbots;
+
+import "google/protobuf/descriptor.proto";
+
+// A named constant attached to a message (e.g. enum-like values of a field)
+message Constant {
+  string name = 1;
+  oneof value {
+    sint64 int_value = 2;
+    double double_value = 3;
+    string string_value = 4;
+    bool bool_value = 5;
+  }
+  // Protobuf scalar type of the constant (e.g. "uint32"), so generated code can use the type of the related field
+  string proto_type = 6;
+}
+
+// Marks container messages of services and actions
+enum InterfaceKind {
+  MESSAGE = 0;
+  // Nested `Request` and `Response` messages
+  SERVICE = 1;
+  // Nested `Goal`, `Result` and `Feedback` messages
+  ACTION = 2;
+}
+
+extend google.protobuf.MessageOptions {
+  repeated Constant constant = 50100;
+  InterfaceKind kind = 50101;
+}
+
+extend google.protobuf.FieldOptions {
+  // Length of a fixed size array. Generated Python defaults are filled to this length.
+  uint32 fixed_len = 50110;
+  // Default value as text literal. Applied by the generated Python dataclasses and the Rust `Msg::new()`.
+  string default_value = 50111;
+}

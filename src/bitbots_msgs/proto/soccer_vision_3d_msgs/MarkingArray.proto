@@ -1,0 +1,19 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package soccer_vision_3d_msgs;
+
+import "soccer_vision_3d_msgs/MarkingEllipse.proto";
+import "soccer_vision_3d_msgs/MarkingIntersection.proto";
+import "soccer_vision_3d_msgs/MarkingSegment.proto";
+import "std_msgs/Header.proto";
+
+// An array of markings with a header for global reference.
+// This msg type is used to publish all markings detected in 3d space.
+message MarkingArray {
+  std_msgs.Header header = 1;
+  repeated soccer_vision_3d_msgs.MarkingEllipse ellipses = 2;
+  repeated soccer_vision_3d_msgs.MarkingIntersection intersections = 3;
+  repeated soccer_vision_3d_msgs.MarkingSegment segments = 4;
+}

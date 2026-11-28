@@ -1,0 +1,35 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package bitbots_msgs;
+
+import "bitbots/options.proto";
+
+// Goal definition
+message PlayAnimation {
+  option (bitbots.kind) = ACTION;
+  message Goal {
+    // Name of the animation
+    string animation = 1;
+    // If the animation call comes from the humanoid control module,
+    // it should be played directly, interrupting other animations and walking
+    // It's probably falling or standing up
+    bool hcm = 2;
+    // Debugging controls
+    // If true, only a specific range of keyframes will be played
+    bool bounds = 3;
+    // Keyframe where we want to start (use 0 as the start of the animation)
+    uint32 start = 4;
+    // Keyframe where we want to end (use len(animation) as the end of the animation)
+    uint32 end = 5;
+  }
+  message Result {
+    // Result definition
+    bool successful = 1;
+  }
+  message Feedback {
+    // Feedback
+    uint32 percent_done = 1;
+  }
+}

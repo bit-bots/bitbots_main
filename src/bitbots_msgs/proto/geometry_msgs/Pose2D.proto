@@ -1,0 +1,14 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package geometry_msgs;
+
+
+// Deprecated as of Foxy and will potentially be removed in any following release.
+// Please use the full 3D pose.
+message Pose2D {
+  double x = 1;
+  double y = 2;
+  double theta = 3;
+}

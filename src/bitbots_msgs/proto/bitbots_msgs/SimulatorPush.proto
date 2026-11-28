@@ -1,0 +1,19 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package bitbots_msgs;
+
+import "bitbots/options.proto";
+import "geometry_msgs/Vector3.proto";
+
+message SimulatorPush {
+  option (bitbots.kind) = SERVICE;
+  message Request {
+    geometry_msgs.Vector3 force = 1;
+    bool relative = 2;
+    string robot = 3 [(bitbots.default_value) = "\"amy\""];
+  }
+  message Response {
+  }
+}

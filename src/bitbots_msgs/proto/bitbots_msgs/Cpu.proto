@@ -1,0 +1,11 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package bitbots_msgs;
+
+
+message Cpu {
+  string cpu_name = 1;
+  float cpu_usage = 2;
+}

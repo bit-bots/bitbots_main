@@ -1,0 +1,14 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package diagnostic_msgs;
+
+
+// What to label this value when viewing.
+message KeyValue {
+  // What to label this value when viewing.
+  string key = 1;
+  // A value to track over time.
+  string value = 2;
+}

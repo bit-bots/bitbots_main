@@ -1,0 +1,105 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package game_controller_hsl_interfaces;
+
+import "bitbots/options.proto";
+import "std_msgs/Header.proto";
+
+// This message defines a GameState extracted  from the RoboCupGameControlData packet received by the game controller.
+// While the game controller provides info about both teams and all players this message represents the
+// state for the currently running team/player combination.
+//
+// For the packet defition for RoboCupGameControlData see:
+// https://github.com/RoboCup-HumanoidSoccerLeague/GameController/blob/master/game_controller_msgs/headers/RoboCupGameControlData.h
+//
+// For additional documentation of the underlying meaning of fields have a look at:
+// https://github.com/RoboCup-HumanoidSoccerLeague/HSL-Rules
+message GameState {
+  option (bitbots.constant) = {name: "COMPETITION_TYPE_SMALL" int_value: 0 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "COMPETITION_TYPE_MIDDLE" int_value: 1 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "COMPETITION_TYPE_LARGE" int_value: 2 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "GAME_PHASE_NORMAL" int_value: 0 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "GAME_PHASE_PENALTY_SHOOT_OUT" int_value: 1 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "GAME_PHASE_EXTRA_TIME" int_value: 2 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "GAME_PHASE_TIMEOUT" int_value: 3 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "STATE_INITIAL" int_value: 0 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "STATE_READY" int_value: 1 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "STATE_SET" int_value: 2 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "STATE_PLAYING" int_value: 3 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "STATE_FINISHED" int_value: 4 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "SET_PLAY_NONE" int_value: 0 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "SET_PLAY_DIRECT_FREE_KICK" int_value: 1 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "SET_PLAY_INDIRECT_FREE_KICK" int_value: 2 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "SET_PLAY_PENALTY_KICK" int_value: 3 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "SET_PLAY_THROW_IN" int_value: 4 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "SET_PLAY_GOAL_KICK" int_value: 5 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "SET_PLAY_CORNER_KICK" int_value: 6 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "TEAM_BLUE" int_value: 0 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "TEAM_RED" int_value: 1 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "TEAM_YELLOW" int_value: 2 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "TEAM_BLACK" int_value: 3 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "TEAM_WHITE" int_value: 4 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "TEAM_GREEN" int_value: 5 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "TEAM_ORANGE" int_value: 6 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "TEAM_PURPLE" int_value: 7 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "TEAM_BROWN" int_value: 8 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "TEAM_GRAY" int_value: 9 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "PENALTY_NONE" int_value: 0 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "PENALTY_ILLEGAL_POSITIONING" int_value: 1 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "PENALTY_MOTION_IN_SET" int_value: 2 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "PENALTY_MOTION_IN_STOP" int_value: 3 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "PENALTY_LOCAL_GAME_STUCK" int_value: 4 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "PENALTY_INCAPABLE_ROBOT" int_value: 5 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "PENALTY_PICK_UP" int_value: 6 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "PENALTY_BALL_HOLDING" int_value: 7 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "PENALTY_LEAVING_THE_FIELD" int_value: 8 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "PENALTY_PLAYING_WITH_ARMS_HANDS" int_value: 9 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "PENALTY_PUSHING" int_value: 10 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "PENALTY_CAUTIONED" int_value: 11 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "PENALTY_SENT_OFF" int_value: 12 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "PENALTY_SUBSTITUTE" int_value: 13 proto_type: "uint32"};
+  std_msgs.Header header = 1;
+  // #### Game State
+  uint32 players_per_team = 2;
+  uint32 competition_type = 3;
+  uint32 game_phase = 4;
+  uint32 main_state = 5;
+  uint32 set_play = 6;
+  bool first_half = 7;
+  bool stopped = 8;
+  uint32 kicking_team = 9;
+  uint32 own_score = 10;
+  uint32 rival_score = 11;
+  // Seconds remaining for the game half
+  sint32 seconds_remaining = 12;
+  // Seconds remaining for current game action (e.g. kickoff)
+  sint32 secondary_time = 13;
+  uint32 own_player_color = 14;
+  uint32 own_goalie_color = 15;
+  uint32 rival_player_color = 16;
+  uint32 rival_goalie_color = 17;
+  // The number of the current penalty shot during penalty shootout
+  uint32 penalty_shot = 18;
+  // a binary pattern indicating the successful penalty shots (1 for successful, 0 for unsuccessful)
+  uint32 single_shots = 19;
+  // Number of remaining messages, that can be sent by the team
+  uint32 message_budget = 20;
+  // Extra fields to make decisions based on number of active or cautioned players.
+  // The indexes represent the players in order.
+  repeated bool team_mates_with_penalty = 21;
+  repeated bool team_mates_with_yellow_card = 22;
+  repeated bool team_mates_with_red_card = 23;
+  uint32 penalty = 24;
+  bool penalized = 25;
+  // Extra fields to differentiate between penalties, which will have the robot
+  // removed from the game to the sideline and penalties that happen in place
+  // on the field (e.g. MOTION_IN_SET)
+  bool penalized_in_place = 26;
+  uint32 seconds_till_unpenalized = 27;
+  // Number of yellow cards the player has received
+  uint32 cautions = 28;
+  bool has_yellow_card = 29;
+  bool has_red_card = 30;
+}

@@ -1,0 +1,14 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package geometry_msgs;
+
+import "geometry_msgs/Vector3.proto";
+
+// This expresses acceleration in free space broken into its linear and angular parts.
+message Accel {
+  // This expresses acceleration in free space broken into its linear and angular parts.
+  geometry_msgs.Vector3 linear = 1;
+  geometry_msgs.Vector3 angular = 2;
+}

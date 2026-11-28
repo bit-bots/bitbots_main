@@ -1,0 +1,25 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package bitbots_msgs;
+
+import "bitbots_msgs/Cpu.proto";
+import "bitbots_msgs/Filesystem.proto";
+import "bitbots_msgs/NetworkInterface.proto";
+
+message Workload {
+  string hostname = 1;
+  repeated bitbots_msgs.Cpu cpus = 2;
+  sint32 running_processes = 3;
+  float cpu_usage_overall = 4;
+  float gpu_load = 5;
+  sint64 gpu_vram_used = 6;
+  sint64 gpu_vram_total = 7;
+  float gpu_temperature = 8;
+  sint64 memory_available = 9;
+  sint64 memory_used = 10;
+  sint64 memory_total = 11;
+  repeated bitbots_msgs.Filesystem filesystems = 12;
+  repeated bitbots_msgs.NetworkInterface network_interfaces = 13;
+}

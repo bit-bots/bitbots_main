@@ -1,0 +1,14 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package geometry_msgs;
+
+import "geometry_msgs/Twist.proto";
+import "std_msgs/Header.proto";
+
+// A twist with reference coordinate frame and timestamp
+message TwistStamped {
+  std_msgs.Header header = 1;
+  geometry_msgs.Twist twist = 2;
+}

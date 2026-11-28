@@ -1,0 +1,14 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package geometry_msgs;
+
+
+// This contains the position of a point in free space
+message Point {
+  // This contains the position of a point in free space
+  double x = 1;
+  double y = 2;
+  double z = 3;
+}

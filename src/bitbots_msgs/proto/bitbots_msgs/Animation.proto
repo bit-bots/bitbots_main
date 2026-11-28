@@ -1,0 +1,14 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package bitbots_msgs;
+
+import "bitbots_msgs/JointCommand.proto";
+
+// Is this animation coming from the humanoid control module and can be executed during all robot states
+message Animation {
+  // Is this animation coming from the humanoid control module and can be executed during all robot states
+  bool from_hcm = 1;
+  bitbots_msgs.JointCommand joint_command = 2;
+}

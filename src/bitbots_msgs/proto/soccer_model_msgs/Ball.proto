@@ -1,0 +1,17 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package soccer_model_msgs;
+
+import "geometry_msgs/TwistWithCovariance.proto";
+import "soccer_geometry_msgs/PointWithCovariance.proto";
+import "std_msgs/Header.proto";
+
+// Describes a filtered ball from modelling modules, in 3d coordinates, with a header for global reference.
+// This msg type is used to publish all filtered balls from modelling modules.
+message Ball {
+  std_msgs.Header header = 1;
+  soccer_geometry_msgs.PointWithCovariance point = 2;
+  geometry_msgs.TwistWithCovariance twist = 3;
+}

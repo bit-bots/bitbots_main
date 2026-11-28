@@ -1,0 +1,15 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package soccer_vision_attribute_msgs;
+
+import "bitbots/options.proto";
+
+message Confidence {
+  option (bitbots.constant) = {name: "CONFIDENCE_UNKNOWN" double_value: -1.0 proto_type: "float"};
+  // A confidence rating in the range [0.0 - 1.0], or -1.0(CONFIDENCE_UNKNOWN) by default.
+  // 0.0 - detection module is 0% sure
+  // 1.0 - detection module is 100% sure
+  float confidence = 1 [(bitbots.default_value) = "-1.0"];
+}

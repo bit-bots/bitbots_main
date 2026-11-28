@@ -1,0 +1,12 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package bitbots_msgs;
+
+
+message Filesystem {
+  string mount_point = 1;
+  sint32 bytes_available = 2;
+  sint32 bytes_used = 3;
+}

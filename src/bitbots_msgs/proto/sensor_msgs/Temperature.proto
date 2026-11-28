@@ -1,0 +1,17 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package sensor_msgs;
+
+import "std_msgs/Header.proto";
+
+// Single temperature reading.
+message Temperature {
+  // timestamp is the time the temperature was measured
+  std_msgs.Header header = 1;
+  // Measurement of the Temperature in Degrees Celsius.
+  double temperature = 2;
+  // 0 is interpreted as variance unknown.
+  double variance = 3;
+}

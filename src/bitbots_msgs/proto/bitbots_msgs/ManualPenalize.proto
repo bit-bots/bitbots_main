@@ -1,0 +1,22 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package bitbots_msgs;
+
+import "bitbots/options.proto";
+
+// request
+message ManualPenalize {
+  option (bitbots.kind) = SERVICE;
+  message Request {
+    option (bitbots.constant) = {name: "OFF" int_value: 0 proto_type: "uint32"};
+    option (bitbots.constant) = {name: "ON" int_value: 1 proto_type: "uint32"};
+    option (bitbots.constant) = {name: "SWITCH" int_value: 2 proto_type: "uint32"};
+    uint32 penalize = 1;
+  }
+  message Response {
+    // returns false if was already in this state
+    bool success = 1;
+  }
+}

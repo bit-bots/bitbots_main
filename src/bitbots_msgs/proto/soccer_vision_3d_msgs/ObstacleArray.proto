@@ -1,0 +1,15 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package soccer_vision_3d_msgs;
+
+import "soccer_vision_3d_msgs/Obstacle.proto";
+import "std_msgs/Header.proto";
+
+// An array of obstacles with a header for global reference.
+// This msg type is used to publish all obstacles detected.
+message ObstacleArray {
+  std_msgs.Header header = 1;
+  repeated soccer_vision_3d_msgs.Obstacle obstacles = 2;
+}

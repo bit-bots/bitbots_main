@@ -1,0 +1,24 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package bitbots_msgs;
+
+import "bitbots/options.proto";
+import "bitbots_msgs/PoseWithCertainty.proto";
+
+// An another robot relative to the robot
+message RobotRelative {
+  // robot without known color
+  option (bitbots.constant) = {name: "ROBOT_UNDEFINED" int_value: 1 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "ROBOT_RED" int_value: 2 proto_type: "uint32"};
+  option (bitbots.constant) = {name: "ROBOT_BLUE" int_value: 3 proto_type: "uint32"};
+  uint32 type = 1;
+  // The number of the robot, if it is a robot and if it can be read. Put in 0 if not known
+  uint32 player_number = 2;
+  // Position (in meters)
+  bitbots_msgs.PoseWithCertainty pose = 3;
+  // Educated guess of the width and height (in meters)
+  float width = 4;
+  float height = 5;
+}

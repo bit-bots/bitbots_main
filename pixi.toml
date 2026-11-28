@@ -17,6 +17,20 @@ deploy = {cmd = "scripts/deploy_robots.py", description = "Deploys the current e
 # Default stage `pre-commit` enables ruff auto-formatting, stage `manual` disables ruff auto-formatting, only shows diff
 format = {cmd = "sh -c 'pre-commit run --all-files --hook-stage \"${PRE_COMMIT_STAGE:-pre-commit}\"'", description = "Runs code formatting and linting."}
 
+[tasks.msgs]
+cmd = "python src/bitbots_msgs/codegen/gen_stubs.py"
+description = "Generates the Python message modules and type stubs from the protobuf schemas."
+
+[tasks.build-core]
+cmd = "cargo build --release --workspace && maturin develop --uv --release -m src/bitbots_core/bitbots_core_py/Cargo.toml"
+depends-on = ["msgs"]
+description = "Builds all Rust crates of the core stack and installs the Python bindings (editable)."
+
+[tasks.test-core]
+cmd = "cargo test --workspace && python -m pytest -q src/bitbots_core/bitbots_core_py/test"
+depends-on = ["build-core"]
+description = "Runs the Rust and Python tests of the core stack."
+
 [tasks.build]
 # Skipping ZED-camera related packages as they require a local installation of the ZED SDK.
 # Use broad warnings and treat them as errors for repository code.
@@ -50,7 +64,12 @@ python = "==3.12.1, <3.13"
 # Patches
 readline = ">=8.2.999"  # This is needed because we want to install an empty readline package from our models channel that leads to the system version being used. Otherwise we might have a mismatch between bash (often accessed globally ignoring the env) and readline (provided by the env)  breaking everything.
 
-[feature.ros.dependencies]
+[feature.core.dependencies]
+# Rust + Python core stack (replaces ROS 2 during the migration, see docs/architecture/rust_migration.md)
+rust = ">=1.90,<2"  # Cargo toolchain for the workspace crates
+maturin = ">=1.9,<2"  # Builds the pyo3 Python bindings of the core runtime
+viser = ">=1.1,<2"  # Web-based 3D visualization (replaces RViz2)
+
 # Misc dependencies for our ROS 2 packages
 alsa-plugins = ">=1.2.12,<2"
 beartype = ">=0.22.6,<0.23"
@@ -198,7 +217,7 @@ clang-format = ">=21.1.0,<22"
 cppcheck = ">=2.18.3,<2.20"
 pre-commit = ">=4.4.0,<5"
 
-[feature.ros.pypi-dependencies]
+[feature.core.pypi-dependencies]
 # These are are pypi dependencies needed for our ROS 2 packages
 construct = ">=2.10.56, <3"
 syrupy = ">=5.0.0, <6"
@@ -212,7 +231,7 @@ ros-jazzy-robot-localization = ">=3.8.3,<4"
 # These are only needed on the robot
 
 
-[feature.ros.activation.env]
+[feature.core.activation.env]
 #ROS_AUTOMATIC_DISCOVERY_RANGE = "LOCALHOST"
 RCUTILS_COLORIZED_OUTPUT = "1"
 RCUTILS_CONSOLE_OUTPUT_FORMAT="[{severity}] [{name}]: {message} ({function_name}() at {file_name}:{line_number})"
@@ -222,13 +241,13 @@ PYTHONWARNINGS="ignore:::setuptools.command.install,ignore:::setuptools.command.
 ALSA_PLUGIN_DIR = "/usr/lib/x86_64-linux-gnu/alsa-lib"
 
 
-[feature.ros.activation]
+[feature.core.activation]
 scripts = [
     "install/setup.sh",
     "scripts/ros.plugin.sh",
 ]
 
 [environments]
-default = ["ros", "format"]  # Full development environment (excluding robot-only deps)
+default = ["core", "format"]  # Full development environment (excluding robot-only deps)
 format = ["format"]  # Format only environment
-robot = ["ros", "format", "robot"]  # Robot environment with additional robot-only dependencies
+robot = ["core", "format", "robot"]  # Robot environment with additional robot-only dependencies

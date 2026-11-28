@@ -1,0 +1,11 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package bitbots_msgs;
+
+
+message JointTorque {
+  repeated string joint_names = 1;
+  repeated bool on = 2;
+}

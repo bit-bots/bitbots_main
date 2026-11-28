@@ -1,0 +1,26 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package soccer_vision_3d_msgs;
+
+import "geometry_msgs/Point.proto";
+import "geometry_msgs/Vector3.proto";
+import "soccer_vision_attribute_msgs/Confidence.proto";
+
+// Describes a detected marking intersection from vision modules, in 3d coordinates.
+// An intersection is defined as a point where two or more line markings intersect.
+// The term ray is used to describe the outgoing rays from the center of the
+// intersection.
+message MarkingIntersection {
+  // Center point of the intersection
+  geometry_msgs.Point center = 1;
+  // The number of rays outgoing from an intersection. This is 3 for a T-Junction and
+  // 4 for an X-Junction
+  sint32 num_rays = 2;
+  // NOTE: The length of the array should either:
+  // - Match the number of rays specified with num_rays OR
+  // - Be empty, if the headings are unknown
+  repeated geometry_msgs.Vector3 rays = 3;
+  soccer_vision_attribute_msgs.Confidence confidence = 4;
+}

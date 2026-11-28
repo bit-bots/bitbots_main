@@ -1,0 +1,22 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package bitbots_msgs;
+
+import "bitbots/options.proto";
+
+message SetTeachingMode {
+  option (bitbots.kind) = SERVICE;
+  message Request {
+    option (bitbots.constant) = {name: "OFF" int_value: 0 proto_type: "sint32"};
+    option (bitbots.constant) = {name: "HOLD" int_value: 1 proto_type: "sint32"};
+    option (bitbots.constant) = {name: "TEACH" int_value: 2 proto_type: "sint32"};
+    // Activates the taching mode if it is off otherwise it cycles between HOLD and TEACH.
+    option (bitbots.constant) = {name: "SWITCH" int_value: 3 proto_type: "sint32"};
+    sint32 state = 1;
+  }
+  message Response {
+    bool success = 1;
+  }
+}

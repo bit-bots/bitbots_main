@@ -1,0 +1,18 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package soccer_vision_2d_msgs;
+
+import "soccer_vision_attribute_msgs/Confidence.proto";
+import "soccer_vision_attribute_msgs/Robot.proto";
+import "vision_msgs/BoundingBox2D.proto";
+
+// Describes a detected robot from vision modules, in image coordinates.
+message Robot {
+  // A bounding box that surrounds the robot in the image, this does not have to include
+  // the whole robot, but only the part of the robot that was detected.
+  vision_msgs.BoundingBox2D bb = 1;
+  soccer_vision_attribute_msgs.Robot attributes = 2;
+  soccer_vision_attribute_msgs.Confidence confidence = 3;
+}

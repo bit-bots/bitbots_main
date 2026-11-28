@@ -1,0 +1,15 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package geometry_msgs;
+
+import "bitbots/options.proto";
+
+// This represents an orientation in free space in quaternion form.
+message Quaternion {
+  double x = 1 [(bitbots.default_value) = "0"];
+  double y = 2 [(bitbots.default_value) = "0"];
+  double z = 3 [(bitbots.default_value) = "0"];
+  double w = 4 [(bitbots.default_value) = "1"];
+}

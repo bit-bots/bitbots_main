@@ -1,0 +1,14 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package audio_common_msgs;
+
+
+message AudioData {
+  repeated float float32_data = 1;
+  repeated sint32 int32_data = 2;
+  repeated sint32 int16_data = 3;
+  repeated sint32 int8_data = 4;
+  bytes uint8_data = 5;
+}

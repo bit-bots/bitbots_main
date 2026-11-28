@@ -1,0 +1,18 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package bitbots_msgs;
+
+import "bitbots/options.proto";
+import "geometry_msgs/Pose.proto";
+
+message SetObjectPose {
+  option (bitbots.kind) = SERVICE;
+  message Request {
+    string object_name = 1;
+    geometry_msgs.Pose pose = 2;
+  }
+  message Response {
+  }
+}

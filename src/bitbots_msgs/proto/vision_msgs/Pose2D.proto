@@ -1,0 +1,13 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package vision_msgs;
+
+import "vision_msgs/Point2D.proto";
+
+// Represents a 2D pose (coordinates and a radian rotation). Rotation is positive counterclockwise.
+message Pose2D {
+  vision_msgs.Point2D position = 1;
+  double theta = 2;
+}

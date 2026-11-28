@@ -1,0 +1,17 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package soccer_model_msgs;
+
+import "geometry_msgs/PoseWithCovariance.proto";
+import "geometry_msgs/TwistWithCovariance.proto";
+import "soccer_vision_attribute_msgs/Robot.proto";
+
+// Describes a filtered robot from modelling modules, in 3d coordinates.
+message Robot {
+  // Describes a filtered robot from modelling modules, in 3d coordinates.
+  geometry_msgs.PoseWithCovariance pose = 1;
+  geometry_msgs.TwistWithCovariance twist = 2;
+  soccer_vision_attribute_msgs.Robot attributes = 3;
+}

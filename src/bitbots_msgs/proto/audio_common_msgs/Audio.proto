@@ -1,0 +1,13 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package audio_common_msgs;
+
+import "audio_common_msgs/AudioData.proto";
+import "audio_common_msgs/AudioInfo.proto";
+
+message Audio {
+  audio_common_msgs.AudioData audio_data = 1;
+  audio_common_msgs.AudioInfo info = 2;
+}

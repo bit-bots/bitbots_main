@@ -1,0 +1,19 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package audio_common_msgs;
+
+import "bitbots/options.proto";
+
+message MusicPlay {
+  option (bitbots.kind) = SERVICE;
+  message Request {
+    string audio = 1;
+    string file_path = 2 [(bitbots.default_value) = "\"\""];
+    bool loop = 3 [(bitbots.default_value) = "false"];
+  }
+  message Response {
+    bool success = 1;
+  }
+}

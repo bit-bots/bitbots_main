@@ -1,0 +1,39 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package bitbots_localization;
+
+import "bitbots/options.proto";
+
+// Service to initialize localization
+message ResetFilter {
+  option (bitbots.kind) = SERVICE;
+  message Request {
+    // Constants
+    // Start at the sideline on the own half facing inwards (default game start)
+    option (bitbots.constant) = {name: "OWN_SIDELINE" int_value: 0 proto_type: "sint64"};
+    // Start somewhere on the opponents side (needs a very large number of particles)
+    option (bitbots.constant) = {name: "OPPONENT_HALF" int_value: 1 proto_type: "sint64"};
+    // Start somewhere on our own side (needs a very large number of particles)
+    option (bitbots.constant) = {name: "OWN_HALF" int_value: 2 proto_type: "sint64"};
+    // Start at a specific position with unknown orientation
+    option (bitbots.constant) = {name: "POSITION" int_value: 3 proto_type: "sint64"};
+    // Start at a specific position and orientation
+    option (bitbots.constant) = {name: "POSE" int_value: 4 proto_type: "sint64"};
+    // Request
+    // Localization mode (e.g. OWN_SIDELINE)
+    sint64 init_mode = 1;
+    // Some modes (e.g. POSITION) require additional information
+    // in meters
+    float x = 2;
+    // in meters
+    float y = 3;
+    // in radians
+    float angle = 4;
+  }
+  message Response {
+    // True if the localization was initialized successfully
+    bool success = 1;
+  }
+}

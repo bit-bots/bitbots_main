@@ -1,0 +1,24 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package audio_common_msgs;
+
+import "audio_common_msgs/AudioStamped.proto";
+import "bitbots/options.proto";
+
+message TTS {
+  option (bitbots.kind) = ACTION;
+  message Goal {
+    string text = 1;
+    string language = 2 [(bitbots.default_value) = "\"en\""];
+    float volume = 3 [(bitbots.default_value) = "1.0"];
+    float rate = 4 [(bitbots.default_value) = "1.0"];
+  }
+  message Result {
+    string text = 1;
+  }
+  message Feedback {
+    audio_common_msgs.AudioStamped audio = 1;
+  }
+}

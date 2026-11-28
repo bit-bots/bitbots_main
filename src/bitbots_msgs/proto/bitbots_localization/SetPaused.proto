@@ -1,0 +1,19 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package bitbots_localization;
+
+import "bitbots/options.proto";
+
+// Pauses and unpauses the localisation system e.g. if the robot falls down.
+message SetPaused {
+  option (bitbots.kind) = SERVICE;
+  message Request {
+    // Pauses and unpauses the localisation system e.g. if the robot falls down.
+    bool paused = 1;
+  }
+  message Response {
+    bool success = 1;
+  }
+}

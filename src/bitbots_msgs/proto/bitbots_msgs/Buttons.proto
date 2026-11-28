@@ -1,0 +1,11 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package bitbots_msgs;
+
+
+// This message tells with buttons are pressed
+message Buttons {
+  bool button1 = 1;
+}

@@ -1,0 +1,17 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package sensor_msgs;
+
+import "std_msgs/Header.proto";
+
+// Reports the state of a joystick's axes and buttons.
+message Joy {
+  // The timestamp is the time at which data is received from the joystick.
+  std_msgs.Header header = 1;
+  // The axes measurements from a joystick.
+  repeated float axes = 2;
+  // The buttons measurements from a joystick.
+  repeated sint32 buttons = 3;
+}

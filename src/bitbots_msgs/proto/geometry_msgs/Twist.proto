@@ -1,0 +1,13 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package geometry_msgs;
+
+import "geometry_msgs/Vector3.proto";
+
+// This expresses velocity in free space broken into its linear and angular parts.
+message Twist {
+  geometry_msgs.Vector3 linear = 1;
+  geometry_msgs.Vector3 angular = 2;
+}

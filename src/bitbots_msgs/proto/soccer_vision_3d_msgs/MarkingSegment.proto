@@ -1,0 +1,18 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package soccer_vision_3d_msgs;
+
+import "geometry_msgs/Point.proto";
+import "soccer_vision_attribute_msgs/Confidence.proto";
+
+// Two points defining the ends of the segment.
+// The points should be located at the centre along the width of the segment marking.
+message MarkingSegment {
+  // Two points defining the ends of the segment.
+  // The points should be located at the centre along the width of the segment marking.
+  geometry_msgs.Point start = 1;
+  geometry_msgs.Point end = 2;
+  soccer_vision_attribute_msgs.Confidence confidence = 3;
+}

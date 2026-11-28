@@ -1,0 +1,13 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package audio_common_msgs;
+
+import "audio_common_msgs/Audio.proto";
+import "std_msgs/Header.proto";
+
+message AudioStamped {
+  std_msgs.Header header = 1;
+  audio_common_msgs.Audio audio = 2;
+}

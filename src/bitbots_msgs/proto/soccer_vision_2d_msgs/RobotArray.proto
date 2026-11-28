@@ -1,0 +1,15 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package soccer_vision_2d_msgs;
+
+import "soccer_vision_2d_msgs/Robot.proto";
+import "std_msgs/Header.proto";
+
+// An array of robots with a header for global reference.
+// This msg type is used to publish all robots detected in an image.
+message RobotArray {
+  std_msgs.Header header = 1;
+  repeated soccer_vision_2d_msgs.Robot robots = 2;
+}

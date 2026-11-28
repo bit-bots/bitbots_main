@@ -1,0 +1,16 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package biped_interfaces;
+
+import "geometry_msgs/Pose.proto";
+
+// A message containing information about the poses of the robot's (l|r)_sole frames in
+// the torso frame. This message is useful for passing to inverse kinematics.
+message SolePoses {
+  // A message containing information about the poses of the robot's (l|r)_sole frames in
+  // the torso frame. This message is useful for passing to inverse kinematics.
+  geometry_msgs.Pose l_sole = 1;
+  geometry_msgs.Pose r_sole = 2;
+}

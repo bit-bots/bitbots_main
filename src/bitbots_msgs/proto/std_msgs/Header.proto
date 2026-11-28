@@ -1,0 +1,17 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package std_msgs;
+
+import "builtin_interfaces/Time.proto";
+
+// Standard metadata for higher-level stamped data types.
+// This is generally used to communicate timestamped data
+// in a particular coordinate frame.
+message Header {
+  // Two-integer timestamp that is expressed as seconds and nanoseconds.
+  builtin_interfaces.Time stamp = 1;
+  // Transform frame with which this data is associated.
+  string frame_id = 2;
+}

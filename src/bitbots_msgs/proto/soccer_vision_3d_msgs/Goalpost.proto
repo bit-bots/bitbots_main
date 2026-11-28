@@ -1,0 +1,21 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package soccer_vision_3d_msgs;
+
+import "soccer_vision_attribute_msgs/Confidence.proto";
+import "soccer_vision_attribute_msgs/Goalpost.proto";
+import "vision_msgs/BoundingBox3D.proto";
+
+// A bounding box that surrounds the goalpost in 3d space.
+// This does not have to include the whole goalpost, but only the
+// part of the goalpost that was detected.
+message Goalpost {
+  // A bounding box that surrounds the goalpost in 3d space.
+  // This does not have to include the whole goalpost, but only the
+  // part of the goalpost that was detected.
+  vision_msgs.BoundingBox3D bb = 1;
+  soccer_vision_attribute_msgs.Goalpost attributes = 2;
+  soccer_vision_attribute_msgs.Confidence confidence = 3;
+}

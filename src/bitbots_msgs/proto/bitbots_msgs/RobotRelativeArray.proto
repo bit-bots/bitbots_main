@@ -1,0 +1,15 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package bitbots_msgs;
+
+import "bitbots_msgs/RobotRelative.proto";
+import "std_msgs/Header.proto";
+
+// The header is included to get the time stamp for later use in tf
+message RobotRelativeArray {
+  // The header is included to get the time stamp for later use in tf
+  std_msgs.Header header = 1;
+  repeated bitbots_msgs.RobotRelative robots = 2;
+}

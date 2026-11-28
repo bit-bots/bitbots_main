@@ -1,0 +1,18 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package biped_interfaces;
+
+import "bitbots/options.proto";
+import "std_msgs/Header.proto";
+
+message Phase {
+  option (bitbots.constant) = {name: "LEFT_STANCE" int_value: 0 proto_type: "sint32"};
+  option (bitbots.constant) = {name: "RIGHT_SWING" int_value: 0 proto_type: "sint32"};
+  option (bitbots.constant) = {name: "RIGHT_STANCE" int_value: 1 proto_type: "sint32"};
+  option (bitbots.constant) = {name: "LEFT_SWING" int_value: 1 proto_type: "sint32"};
+  option (bitbots.constant) = {name: "DOUBLE_STANCE" int_value: 2 proto_type: "sint32"};
+  std_msgs.Header header = 1;
+  sint32 phase = 2;
+}

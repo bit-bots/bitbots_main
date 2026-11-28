@@ -1,0 +1,25 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package bitbots_msgs;
+
+import "bitbots/options.proto";
+
+// This message is used for communicating between the body behavior and the head behavior.
+// The body tells the head by this message what it shall do.
+message HeadMode {
+  // Track the last seen ball position
+  option (bitbots.constant) = {name: "TRACK_BALL" int_value: 0 proto_type: "uint32"};
+  // Look generally for all features on the field (ball, goals, corners, center point)
+  option (bitbots.constant) = {name: "SEARCH_FIELD_FEATURES" int_value: 1 proto_type: "uint32"};
+  // Simply look directly forward
+  option (bitbots.constant) = {name: "LOOK_FORWARD" int_value: 2 proto_type: "uint32"};
+  // Don't move the head
+  option (bitbots.constant) = {name: "DONT_MOVE" int_value: 3 proto_type: "uint32"};
+  // Ball Mode adapted for Penalty Kick
+  option (bitbots.constant) = {name: "SEARCH_BALL_PENALTY" int_value: 4 proto_type: "uint32"};
+  // Do a pattern which only looks in front of the robot
+  option (bitbots.constant) = {name: "SEARCH_FRONT" int_value: 5 proto_type: "uint32"};
+  uint32 head_mode = 1;
+}

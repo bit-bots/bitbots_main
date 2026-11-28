@@ -1,0 +1,17 @@
+// Converted from the ROS 2 interface definition by scripts/migration/msg2proto.py
+
+syntax = "proto3";
+
+package diagnostic_msgs;
+
+import "diagnostic_msgs/DiagnosticStatus.proto";
+import "std_msgs/Header.proto";
+
+// This message is used to send diagnostic information about the state of the robot.
+message DiagnosticArray {
+  // This message is used to send diagnostic information about the state of the robot.
+  // for timestamp
+  std_msgs.Header header = 1;
+  // an array of components being reported on
+  repeated diagnostic_msgs.DiagnosticStatus status = 2;
+}
