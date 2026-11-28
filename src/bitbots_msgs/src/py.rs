@@ -92,6 +92,22 @@ impl<T: Send + 'static> MsgRef<T> {
     }
 }
 
+/// Per-object cache of child views (nested messages and lists). Views are path based, so a cached view stays
+/// valid when the field is reassigned; caching makes repeated access cheap and keeps `msg.a is msg.a`.
+pub struct ViewCache(Box<[pyo3::sync::PyOnceLock<Py<PyAny>>]>);
+
+impl ViewCache {
+    pub fn new(n: usize) -> Self {
+        Self((0..n).map(|_| pyo3::sync::PyOnceLock::new()).collect())
+    }
+
+    #[inline]
+    pub fn get(&self, py: Python<'_>, slot: usize, create: impl FnOnce() -> PyResult<Py<PyAny>>) -> PyResult<Py<PyAny>> {
+        let cell = &self.0[slot];
+        cell.get_or_try_init(py, create).map(|v| v.clone_ref(py))
+    }
+}
+
 /// Implemented by all generated messages that have a Python class
 pub trait PyMsg: crate::Msg + PartialEq {
     type Class: PyClass<Frozen = pyo3::pyclass::boolean_struct::True> + Sync;
@@ -274,6 +290,8 @@ impl<E: PyScalar> ListOps for ScalarList<E> {
 
 struct MessageList<E: PyMsg> {
     vec: MsgRef<Vec<E>>,
+    /// Views of the elements by index (index based like the views themselves)
+    elements: Mutex<Vec<Option<Py<PyAny>>>>,
 }
 
 impl<E: PyMsg> ListOps for MessageList<E>
@@ -287,7 +305,16 @@ where
         if index >= self.len()? {
             return Err(PyIndexError::new_err("index out of range"));
         }
-        wrap_msg(py, self.vec.child(move |v: &mut Vec<E>| v.get_mut(index)))
+        if let Some(Some(view)) = self.elements.lock().get(index) {
+            return Ok(view.clone_ref(py));
+        }
+        let view = wrap_msg(py, self.vec.child(move |v: &mut Vec<E>| v.get_mut(index)))?;
+        let mut cache = self.elements.lock();
+        if cache.len() <= index {
+            cache.resize_with(index + 1, || None);
+        }
+        cache[index] = Some(view.clone_ref(py));
+        Ok(view)
     }
     fn set(&self, index: usize, value: &Bound<'_, PyAny>) -> PyResult<()> {
         let value = extract_msg::<E>(value)?;
@@ -332,7 +359,7 @@ impl RepeatedField {
     where
         E::Class: Into<pyo3::PyClassInitializer<E::Class>>,
     {
-        Self { ops: Box::new(MessageList { vec }) }
+        Self { ops: Box::new(MessageList { vec, elements: Mutex::new(Vec::new()) }) }
     }
 
     fn normalize(&self, index: isize) -> PyResult<usize> {

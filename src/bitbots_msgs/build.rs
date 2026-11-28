@@ -393,7 +393,7 @@ mod python {
         let rust = format!("crate::{}", rust_path(msg));
         let _ = writeln!(
             out,
-            "#[pyclass(name = {name:?}, module = \"bitbots_core.msgs.{module}\", frozen)]\npub struct {ident}(pub MsgRef<{rust}>);\n",
+            "#[pyclass(name = {name:?}, module = \"bitbots_core.msgs.{module}\", frozen)]\npub struct {ident}(pub MsgRef<{rust}>, pub ViewCache);\n",
             name = msg.name(),
             module = module_name(msg.package_name()),
         );
@@ -422,8 +422,9 @@ mod python {
         }
         let _ = writeln!(
             out,
-            "impl PyMsg for {rust} {{\n    type Class = {ident};\n    fn wrap(r: MsgRef<Self>) -> {ident} {{ {ident}(r) }}\n    fn inner(c: &{ident}) -> &MsgRef<Self> {{ &c.0 }}\n    fn py_repr(&self) -> String {{\n        let mut s = String::from(\"{name}(\");\n{repr}        s.push(')');\n        s\n    }}\n}}\n",
-            name = msg.name()
+            "impl PyMsg for {rust} {{\n    type Class = {ident};\n    fn wrap(r: MsgRef<Self>) -> {ident} {{ {ident}(r, ViewCache::new({nfields})) }}\n    fn inner(c: &{ident}) -> &MsgRef<Self> {{ &c.0 }}\n    fn py_repr(&self) -> String {{\n        let mut s = String::from(\"{name}(\");\n{repr}        s.push(')');\n        s\n    }}\n}}\n",
+            name = msg.name(),
+            nfields = fields.len()
         );
         let _ = writeln!(
             out,
@@ -435,15 +436,15 @@ mod python {
         let _ = writeln!(out, "#[pymethods]\nimpl {ident} {{");
         let _ = writeln!(
             out,
-            "    #[new]\n    #[pyo3(signature = (**kwargs))]\n    fn __new__(kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {{\n        let s = Self(MsgRef::owned(<{rust} as crate::Msg>::new()));\n        if let Some(kwargs) = kwargs {{ for (k, v) in kwargs.iter() {{ s.set_by_name(&k.extract::<String>()?, &v)?; }} }}\n        Ok(s)\n    }}"
+            "    #[new]\n    #[pyo3(signature = (**kwargs))]\n    fn __new__(kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {{\n        let s = Self::from_ref(MsgRef::owned(<{rust} as crate::Msg>::new()));\n        if let Some(kwargs) = kwargs {{ for (k, v) in kwargs.iter() {{ s.set_by_name(&k.extract::<String>()?, &v)?; }} }}\n        Ok(s)\n    }}"
         );
         let _ = writeln!(
             out,
-            "    /// Returns a copy with the given fields replaced\n    #[pyo3(signature = (**kwargs))]\n    fn replace(&self, kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {{\n        let s = Self(MsgRef::owned(self.0.get()?));\n        if let Some(kwargs) = kwargs {{ for (k, v) in kwargs.iter() {{ s.set_by_name(&k.extract::<String>()?, &v)?; }} }}\n        Ok(s)\n    }}"
+            "    /// Returns a copy with the given fields replaced\n    #[pyo3(signature = (**kwargs))]\n    fn replace(&self, kwargs: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {{\n        let s = Self::from_ref(MsgRef::owned(self.0.get()?));\n        if let Some(kwargs) = kwargs {{ for (k, v) in kwargs.iter() {{ s.set_by_name(&k.extract::<String>()?, &v)?; }} }}\n        Ok(s)\n    }}"
         );
         let _ = writeln!(
             out,
-            "    /// Returns an independent deep copy\n    fn copy(&self) -> PyResult<Self> {{ Ok(Self(MsgRef::owned(self.0.get()?))) }}\n    fn __copy__(&self) -> PyResult<Self> {{ self.copy() }}\n    fn __deepcopy__(&self, _memo: &Bound<'_, PyAny>) -> PyResult<Self> {{ self.copy() }}"
+            "    /// Returns an independent deep copy\n    fn copy(&self) -> PyResult<Self> {{ Ok(Self::from_ref(MsgRef::owned(self.0.get()?))) }}\n    fn __copy__(&self) -> PyResult<Self> {{ self.copy() }}\n    fn __deepcopy__(&self, _memo: &Bound<'_, PyAny>) -> PyResult<Self> {{ self.copy() }}"
         );
         let _ = writeln!(
             out,
@@ -451,7 +452,7 @@ mod python {
         );
         let _ = writeln!(
             out,
-            "    /// Decodes a message from the protobuf wire format\n    #[classmethod]\n    fn deserialize(_cls: &Bound<'_, PyType>, data: &Bound<'_, PyAny>) -> PyResult<Self> {{ Ok(Self(MsgRef::owned(decode_bytes::<{rust}>(data)?))) }}"
+            "    /// Decodes a message from the protobuf wire format\n    #[classmethod]\n    fn deserialize(_cls: &Bound<'_, PyType>, data: &Bound<'_, PyAny>) -> PyResult<Self> {{ Ok(Self::from_ref(MsgRef::owned(decode_bytes::<{rust}>(data)?))) }}"
         );
         let _ = writeln!(
             out,
@@ -511,7 +512,7 @@ mod python {
                     let mr = format!("crate::{}", rust_path(&m));
                     (
                         format!(
-                            "Ok(Py::new(py, RepeatedField::messages(self.0.child(|m: &mut {rust}| Some(&mut m.{r}))))?.into_any())"
+                            "self.1.get(py, {i}, || Ok(Py::new(py, RepeatedField::messages(self.0.child(|m: &mut {rust}| Some(&mut m.{r}))))?.into_any()))"
                         ),
                         format!("let v = extract_all(v, extract_msg::<{mr}>)?; self.0.with(|m| m.{r} = v)"),
                     )
@@ -530,7 +531,7 @@ mod python {
                     } else {
                         (
                             format!(
-                                "wrap_msg(py, self.0.child(|m: &mut {rust}| Some(m.{r}.get_or_insert_with(<{mr} as crate::Msg>::new))))"
+                                "self.1.get(py, {i}, || wrap_msg(py, self.0.child(|m: &mut {rust}| Some(m.{r}.get_or_insert_with(<{mr} as crate::Msg>::new)))))"
                             ),
                             format!("let v = extract_msg::<{mr}>(v)?; self.0.with(|m| m.{r} = Some(v))"),
                         )
@@ -540,7 +541,7 @@ mod python {
                     let t = scalar_type(&kind);
                     (
                         format!(
-                            "Ok(Py::new(py, RepeatedField::scalars(self.0.child(|m: &mut {rust}| Some(&mut m.{r}))))?.into_any())"
+                            "self.1.get(py, {i}, || Ok(Py::new(py, RepeatedField::scalars(self.0.child(|m: &mut {rust}| Some(&mut m.{r}))))?.into_any()))"
                         ),
                         format!("let v = extract_all(v, <{t} as PyScalar>::from_py)?; self.0.with(|m| m.{r} = v)"),
                     )
@@ -561,6 +562,7 @@ mod python {
             let _ = writeln!(setters, "            {pn:?} => self.set_f{i}(v),");
         }
         let _ = writeln!(out, "}}\n");
+        let _ = writeln!(out, "impl {ident} {{\n    fn from_ref(r: MsgRef<{rust}>) -> Self {{ Self(r, ViewCache::new({})) }}\n}}", fields.len());
         let _ = writeln!(
             out,
             "impl {ident} {{\n    fn set_by_name(&self, name: &str, v: &Bound<'_, PyAny>) -> PyResult<()> {{\n        match name {{\n{setters}            _ => Err(pyo3::exceptions::PyTypeError::new_err(format!(\"{} has no field '{{name}}'\"))),\n        }}\n    }}\n}}\n",

@@ -72,6 +72,7 @@ readline = ">=8.2.999"  # This is needed because we want to install an empty rea
 rust = ">=1.90,<2"  # Cargo toolchain for the workspace crates
 maturin = ">=1.9,<2"  # Builds the pyo3 Python bindings of the core runtime
 viser = ">=1.1,<2"  # Web-based 3D visualization (replaces RViz2)
+yourdfpy = ">=0.0.60,<0.1"  # URDF loading for the robot model in the viser visualization
 
 # Misc dependencies for our ROS 2 packages
 alsa-plugins = ">=1.2.12,<2"

@@ -14,6 +14,9 @@ use std::future::Future;
 
 use anyhow::{Context as _, Result};
 
+/// Default size of the compute (rayon) pool, override with `BB_RAYON_THREADS`
+pub const DEFAULT_COMPUTE_THREADS: usize = 4;
+
 /// Builds the tokio runtime of a node process
 pub fn build_runtime(
     name: &str,
@@ -42,11 +45,14 @@ pub fn build_runtime(
 }
 
 fn configure_rayon(cpus: &[usize]) {
-    let threads = std::env::var("BB_RAYON_THREADS").ok().and_then(|v| v.parse().ok()).unwrap_or(if cpus.is_empty() {
-        0 // rayon default: one thread per core
-    } else {
-        cpus.len()
-    });
+    // A few threads are enough for the per-cycle work of our nodes. More threads mostly burn CPU in rayon's
+    // spin waits between the short parallel sections, which takes time from other nodes on the robot.
+    let default_threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(DEFAULT_COMPUTE_THREADS);
+    let threads = std::env::var("BB_RAYON_THREADS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(if cpus.is_empty() { default_threads } else { cpus.len() });
+
     let cpus = cpus.to_vec();
     let _ = rayon::ThreadPoolBuilder::new()
         .num_threads(threads)
