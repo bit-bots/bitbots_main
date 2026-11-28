@@ -97,36 +97,127 @@ enum Handler {
     Service { queue: Arc<Mutex<VecDeque<Query>>>, pending: Arc<AtomicBool>, callback: Py<PyAny>, request_type: String },
 }
 
+/// How callbacks are executed
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Mode {
+    /// All callbacks on the thread calling `spin` (like the rclpy single threaded executor)
+    Single,
+    /// One thread per subscription/timer/service (callbacks of one entity run sequentially, different
+    /// entities concurrently). Futures, feedback and parameter callbacks run on an extra thread.
+    Threaded,
+    /// Callbacks run on an asyncio event loop, which is woken through `waker`
+    Async,
+}
+
 struct Executor {
+    mode: Mode,
+    /// Shared queue: all events (single/async) or only calls and parameter events (threaded)
     tx: Sender<Event>,
     rx: Receiver<Event>,
+    /// Threaded mode: queue of each handler's worker thread
+    handler_tx: Mutex<HashMap<u64, Sender<Event>>>,
     handlers: Mutex<HashMap<u64, Arc<Handler>>>,
     next_id: AtomicU64,
     param_callbacks: Mutex<HashMap<String, Py<PyAny>>>,
+    waker: Mutex<Option<Py<PyAny>>>,
+    stop: AtomicBool,
+    /// First error raised by a callback on a worker thread (re-raised by `spin`)
+    error: Mutex<Option<PyErr>>,
 }
 
 impl Executor {
-    fn new() -> Arc<Self> {
+    fn new(mode: Mode) -> Arc<Self> {
         let (tx, rx) = crossbeam_channel::unbounded();
-        Arc::new(Self {
+        let exec = Arc::new(Self {
+            mode,
             tx,
-            rx,
+            rx: rx.clone(),
+            handler_tx: Mutex::default(),
             handlers: Mutex::default(),
             next_id: AtomicU64::new(1),
             param_callbacks: Mutex::default(),
-        })
+            waker: Mutex::default(),
+            stop: AtomicBool::new(false),
+            error: Mutex::default(),
+        });
+        if mode == Mode::Threaded {
+            exec.spawn_worker(rx, "bb-callbacks".into());
+        }
+        exec
     }
 
-    fn add(&self, handler: Handler) -> u64 {
+    /// Python thread executing the events of one queue (threaded mode)
+    fn spawn_worker(self: &Arc<Self>, rx: Receiver<Event>, name: String) {
+        let exec = self.clone();
+        let _ = std::thread::Builder::new().name(name).spawn(move || {
+            Python::attach(|py| {
+                loop {
+                    if exec.stop.load(Ordering::Acquire) {
+                        break;
+                    }
+                    match py.detach(|| rx.recv_timeout(Duration::from_millis(100))) {
+                        Ok(event) => {
+                            if let Err(err) = exec.dispatch(py, event) {
+                                err.print(py);
+                                let mut first = exec.error.lock();
+                                if first.is_none() {
+                                    *first = Some(err);
+                                }
+                                exec.stop.store(true, Ordering::Release);
+                            }
+                        }
+                        Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
+                        Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
+                    }
+                }
+            });
+        });
+    }
+
+    fn add(self: &Arc<Self>, handler: Handler) -> u64 {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         self.handlers.lock().insert(id, Arc::new(handler));
+        if self.mode == Mode::Threaded {
+            let (tx, rx) = crossbeam_channel::unbounded();
+            self.handler_tx.lock().insert(id, tx);
+            self.spawn_worker(rx, format!("bb-cb-{id}"));
+        }
         id
+    }
+
+    fn remove(&self, id: u64) {
+        self.handlers.lock().remove(&id);
+        // Dropping the sender ends the worker thread
+        self.handler_tx.lock().remove(&id);
+    }
+
+    /// Queues an event for a handler (`Some(id)`) or a general call (`None`)
+    fn send(&self, id: Option<u64>, event: Event) {
+        let routed = match (self.mode, id) {
+            (Mode::Threaded, Some(id)) => self.handler_tx.lock().get(&id).map(|tx| tx.send(event)),
+            _ => Some(self.tx.send(event)),
+        };
+        let _ = routed;
+        if self.mode == Mode::Async {
+            self.wake();
+        }
+    }
+
+    fn wake(&self) {
+        Python::attach(|py| {
+            let waker = self.waker.lock().as_ref().map(|w| w.clone_ref(py));
+            if let Some(w) = waker
+                && let Err(e) = w.call0(py)
+            {
+                e.print(py);
+            }
+        });
     }
 
     fn notify(&self, id: u64, pending: &AtomicBool) {
         // Coalesce: one queued event per handler at most
         if !pending.swap(true, Ordering::AcqRel) {
-            let _ = self.tx.send(Event::Ready(id));
+            self.send(Some(id), Event::Ready(id));
         }
     }
 
@@ -217,9 +308,17 @@ pub struct NativeNode {
 impl NativeNode {
     /// Creates a node. `args` are command line arguments (`--name`, `--namespace`, `--params-file`,
     /// `-p name:=value`, `--remap from:=to`, `--use-sim-time`, `--log-level`).
+    /// `mode`: `threaded` (thread per subscription/timer/service), `single` (all callbacks in `spin`) or
+    /// `async` (callbacks on an asyncio loop, see `set_waker`).
     #[new]
-    #[pyo3(signature = (name, args = Vec::new()))]
-    fn new(py: Python<'_>, name: &str, args: Vec<String>) -> PyResult<Self> {
+    #[pyo3(signature = (name, args = Vec::new(), mode = "threaded"))]
+    fn new(py: Python<'_>, name: &str, args: Vec<String>, mode: &str) -> PyResult<Self> {
+        let mode = match mode {
+            "threaded" => Mode::Threaded,
+            "single" => Mode::Single,
+            "async" => Mode::Async,
+            other => return Err(PyValueError::new_err(format!("Unknown executor mode '{other}'"))),
+        };
         use clap::Parser;
         #[derive(clap::Parser)]
         #[command(ignore_errors = true)]
@@ -237,7 +336,7 @@ impl NativeNode {
         bitbots_core::log::init(&node, cli.node.log_level.as_deref());
         Ok(Self {
             node,
-            exec: Executor::new(),
+            exec: Executor::new(mode),
             tasks: Mutex::default(),
             publishers: Mutex::default(),
             stopped: AtomicBool::new(false),
@@ -354,7 +453,7 @@ impl NativeNode {
 
     /// Removes a subscription or timer
     fn destroy(&self, id: u64) {
-        self.exec.handlers.lock().remove(&id);
+        self.exec.remove(id);
     }
 
     /// Serves a service: `callback(request) -> response` is called by `spin`
@@ -424,7 +523,7 @@ impl NativeNode {
         let name = self.node.resolve(name).map_err(to_py_err)?;
         let session = self.node.context().session().clone();
         let key = self.node.context().keys().service(&name);
-        let tx = self.exec.tx.clone();
+        let exec = self.exec.clone();
         let response_type = format!("{type_name}.Response");
         runtime().spawn(async move {
             let result = query_once(session, key, payload, None, timeout).await;
@@ -438,7 +537,7 @@ impl NativeNode {
                     }
                     Err(QueryError::Failed(m)) => PyRuntimeError::new_err(m).into_value(py).into_any(),
                 };
-                let _ = tx.send(Event::Call(done, arg));
+                let _ = exec.send(None, Event::Call(done, arg));
             });
         });
         Ok(())
@@ -487,7 +586,7 @@ impl NativeNode {
         let id = rand_id();
         let state = Arc::new(GoalState::default());
         let st = state.clone();
-        let tx = self.exec.tx.clone();
+        let exec = self.exec.clone();
         let feedback_type = format!("{type_name}.Feedback");
         let result_type = format!("{type_name}.Result");
         let key = ctx.keys().action_goal(&name);
@@ -537,7 +636,7 @@ impl NativeNode {
                             if let Some(cb) = &feedback_callback {
                                 Python::attach(|py| {
                                     if let Ok(fb) = msgpy::decode_any(py, &feedback_type, &payload) {
-                                        let _ = tx.send(Event::Call(cb.clone_ref(py), fb));
+                                        let _ = exec.send(None, Event::Call(cb.clone_ref(py), fb));
                                     }
                                 });
                             }
@@ -647,9 +746,14 @@ impl NativeNode {
         Ok(())
     }
 
-    /// Runs queued callbacks until `stop` or Ctrl+C. Several threads may spin the same node concurrently.
+    /// Runs at most one queued callback (single and async mode). Returns whether one ran.
     #[pyo3(signature = (timeout = None))]
     fn spin_once(&self, py: Python<'_>, timeout: Option<f64>) -> PyResult<bool> {
+        if self.exec.mode == Mode::Threaded {
+            return Err(PyRuntimeError::new_err(
+                "spin_once is not available in threaded mode, callbacks run on their own threads",
+            ));
+        }
         let rx = self.exec.rx.clone();
         let wait = Duration::from_secs_f64(timeout.unwrap_or(0.1).max(0.0));
         let event = py.detach(|| rx.recv_timeout(wait).ok());
@@ -665,39 +769,65 @@ impl NativeNode {
         }
     }
 
-    /// Spins until Ctrl+C or `shutdown()`
+    /// Runs all queued callbacks without waiting (async mode: called by the event loop after a wake up)
+    fn drain(&self, py: Python<'_>) -> PyResult<usize> {
+        let mut n = 0;
+        while let Ok(e) = self.exec.rx.try_recv() {
+            self.exec.dispatch(py, e)?;
+            n += 1;
+        }
+        Ok(n)
+    }
+
+    /// Async mode: `waker()` is called (from any thread) whenever events are queued
+    fn set_waker(&self, waker: Py<PyAny>) {
+        *self.exec.waker.lock() = Some(waker);
+    }
+
+    /// Runs callbacks until Ctrl+C or `shutdown()`. In threaded mode this only waits, callbacks run on
+    /// their own threads; the first exception raised by a callback is re-raised here.
     fn spin(&self, py: Python<'_>) -> PyResult<()> {
-        let rx = self.exec.rx.clone();
-        loop {
-            let event = py.detach(|| rx.recv_timeout(Duration::from_millis(100)));
-            match event {
-                Ok(e) => {
-                    if let Err(err) = self.exec.dispatch(py, e) {
-                        if err.is_instance_of::<PyKeyboardInterrupt>(py) {
-                            return Err(err);
+        match self.exec.mode {
+            Mode::Async => {
+                Err(PyRuntimeError::new_err("Async nodes are driven by the asyncio loop, use `await node.run()`"))
+            }
+            Mode::Threaded => loop {
+                py.detach(|| std::thread::sleep(Duration::from_millis(50)));
+                py.check_signals()?;
+                if let Some(err) = self.exec.error.lock().take() {
+                    return Err(err);
+                }
+                if self.is_shutdown() {
+                    return Ok(());
+                }
+            },
+            Mode::Single => {
+                let rx = self.exec.rx.clone();
+                loop {
+                    match py.detach(|| rx.recv_timeout(Duration::from_millis(100))) {
+                        // Like rclpy: errors in callbacks end the spin
+                        Ok(e) => self.exec.dispatch(py, e)?,
+                        Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
+                            py.check_signals()?;
+                            if self.is_shutdown() {
+                                return Ok(());
+                            }
                         }
-                        // Like rclpy: errors in callbacks are fatal
-                        return Err(err);
+                        Err(_) => return Ok(()),
                     }
                 }
-                Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
-                    py.check_signals()?;
-                    if self.is_shutdown() {
-                        return Ok(());
-                    }
-                }
-                Err(_) => return Ok(()),
             }
         }
     }
 
-    /// Schedules `callback(arg)` to be called by `spin` (thread safe)
+    /// Schedules `callback(arg)` to be called by the executor (thread safe)
     fn call_soon(&self, callback: Py<PyAny>, arg: Py<PyAny>) {
-        let _ = self.exec.tx.send(Event::Call(callback, arg));
+        self.exec.send(None, Event::Call(callback, arg));
     }
 
     fn shutdown(&self) {
         self.stopped.store(true, Ordering::Release);
+        self.exec.stop.store(true, Ordering::Release);
         self.node.shutdown();
         for t in self.tasks.lock().drain(..) {
             t.abort();
@@ -706,6 +836,15 @@ impl NativeNode {
 
     fn is_shutdown(&self) -> bool {
         self.stopped.load(Ordering::Acquire)
+    }
+
+    #[getter]
+    fn mode(&self) -> &'static str {
+        match self.exec.mode {
+            Mode::Single => "single",
+            Mode::Threaded => "threaded",
+            Mode::Async => "async",
+        }
     }
 
     // -------------------------------------------------------------- parameters
@@ -723,7 +862,7 @@ impl NativeNode {
             serde_json::from_str(descriptors_json).map_err(|e| PyValueError::new_err(e.to_string()))?;
         let defaults: Value = serde_json::from_str(defaults_json).map_err(|e| PyValueError::new_err(e.to_string()))?;
         self.exec.param_callbacks.lock().insert(prefix.to_string(), on_change);
-        let tx = self.exec.tx.clone();
+        let exec = self.exec.clone();
         let p = prefix.to_string();
         let initialized = Arc::new(AtomicBool::new(false));
         let init = initialized.clone();
@@ -736,7 +875,7 @@ impl NativeNode {
                 defaults,
                 Box::new(move |v| {
                     if init.load(Ordering::Acquire) {
-                        let _ = tx.send(Event::Params(p.clone(), v.clone()));
+                        let _ = exec.send(None, Event::Params(p.clone(), v.clone()));
                     }
                     Ok(())
                 }),
@@ -785,7 +924,7 @@ impl NativeNode {
 
     /// Subscribes to parameter change events of another node. `callback(values_json)` is called by `spin`.
     fn subscribe_param_events(&self, py: Python<'_>, target: &str, callback: Py<PyAny>) -> PyResult<()> {
-        let tx = self.exec.tx.clone();
+        let exec = self.exec.clone();
         let key = self.node.context().keys().param_events(target);
         let session = self.node.context().session().clone();
         let sub = block_on(py, async move {
@@ -794,10 +933,10 @@ impl NativeNode {
                 .callback(move |sample| {
                     let text = String::from_utf8_lossy(&sample.payload().to_bytes()).to_string();
                     Python::attach(|py| {
-                        let _ = tx.send(Event::Call(
-                            callback.clone_ref(py),
-                            text.into_pyobject(py).unwrap().into_any().unbind(),
-                        ));
+                        let _ = exec.send(
+                            None,
+                            Event::Call(callback.clone_ref(py), text.into_pyobject(py).unwrap().into_any().unbind()),
+                        );
                     });
                 })
                 .await

@@ -114,3 +114,21 @@ class Clock:
 
     def sleep_until(self, time: Time) -> None:
         self.sleep((time - self.now()).seconds)
+
+    async def asleep(self, seconds: float) -> None:
+        """Awaitable sleep in clock time (does not block the event loop)."""
+        import asyncio
+
+        await asyncio.get_running_loop().run_in_executor(None, self._native.sleep, seconds)
+
+    async def arate(self, hz: float):  # noqa: ANN201
+        """Async generator ticking with ``hz`` in clock time (missed ticks are skipped): ``async for t in clock.arate(10)``."""
+        period = Duration.from_seconds(1.0 / hz)
+        next_tick = self.now()
+        while True:
+            now = self.now()
+            if next_tick < now:
+                next_tick = now
+            await self.asleep((next_tick - now).seconds)
+            yield self.now()
+            next_tick = next_tick + period

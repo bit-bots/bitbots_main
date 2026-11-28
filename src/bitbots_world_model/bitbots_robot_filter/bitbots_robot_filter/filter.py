@@ -111,7 +111,8 @@ class RobotFilter:
 
 
 def main():
-    node = Node("bitbots_robot_filter")
+    # The original ran on a single threaded executor, keep its callback semantics
+    node = Node("bitbots_robot_filter", mode="single")
     RobotFilter(node)
     node.spin()
 

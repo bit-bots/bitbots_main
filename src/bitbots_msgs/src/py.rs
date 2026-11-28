@@ -102,7 +102,12 @@ impl ViewCache {
     }
 
     #[inline]
-    pub fn get(&self, py: Python<'_>, slot: usize, create: impl FnOnce() -> PyResult<Py<PyAny>>) -> PyResult<Py<PyAny>> {
+    pub fn get(
+        &self,
+        py: Python<'_>,
+        slot: usize,
+        create: impl FnOnce() -> PyResult<Py<PyAny>>,
+    ) -> PyResult<Py<PyAny>> {
         let cell = &self.0[slot];
         cell.get_or_try_init(py, create).map(|v| v.clone_ref(py))
     }

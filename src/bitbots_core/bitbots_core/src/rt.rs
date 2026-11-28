@@ -48,10 +48,11 @@ fn configure_rayon(cpus: &[usize]) {
     // A few threads are enough for the per-cycle work of our nodes. More threads mostly burn CPU in rayon's
     // spin waits between the short parallel sections, which takes time from other nodes on the robot.
     let default_threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(DEFAULT_COMPUTE_THREADS);
-    let threads = std::env::var("BB_RAYON_THREADS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(if cpus.is_empty() { default_threads } else { cpus.len() });
+    let threads = std::env::var("BB_RAYON_THREADS").ok().and_then(|v| v.parse().ok()).unwrap_or(if cpus.is_empty() {
+        default_threads
+    } else {
+        cpus.len()
+    });
 
     let cpus = cpus.to_vec();
     let _ = rayon::ThreadPoolBuilder::new()

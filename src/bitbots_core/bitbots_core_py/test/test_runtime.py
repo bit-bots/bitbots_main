@@ -19,8 +19,8 @@ from bitbots_core import GoalStatus, LookupError, Node, Qos, Time, param  # noqa
 
 @pytest.fixture(scope="module")
 def nodes():
-    a = Node("py_a", args=[])
-    b = Node("py_b", args=["-p", "scoring.factor:=0.25"])
+    a = Node("py_a", args=[], mode="single")
+    b = Node("py_b", args=["-p", "scoring.factor:=0.25"], mode="single")
     time.sleep(0.2)
     return a, b
 

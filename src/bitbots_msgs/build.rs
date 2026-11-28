@@ -562,7 +562,11 @@ mod python {
             let _ = writeln!(setters, "            {pn:?} => self.set_f{i}(v),");
         }
         let _ = writeln!(out, "}}\n");
-        let _ = writeln!(out, "impl {ident} {{\n    fn from_ref(r: MsgRef<{rust}>) -> Self {{ Self(r, ViewCache::new({})) }}\n}}", fields.len());
+        let _ = writeln!(
+            out,
+            "impl {ident} {{\n    fn from_ref(r: MsgRef<{rust}>) -> Self {{ Self(r, ViewCache::new({})) }}\n}}",
+            fields.len()
+        );
         let _ = writeln!(
             out,
             "impl {ident} {{\n    fn set_by_name(&self, name: &str, v: &Bound<'_, PyAny>) -> PyResult<()> {{\n        match name {{\n{setters}            _ => Err(pyo3::exceptions::PyTypeError::new_err(format!(\"{} has no field '{{name}}'\"))),\n        }}\n    }}\n}}\n",

@@ -42,8 +42,12 @@ Only the ROS interfaces change; the logic stays as it is.
 | `tf2_geometry_msgs.do_transform_pose`, `ros2_numpy.numpify` | `bitbots_core.geometry` |
 | `TransformBroadcaster` | `node.tf_broadcaster` / `node.static_tf_broadcaster` |
 | `get_logger().info(..)` | `node.log.info(..)` (also the `logging` module) |
-| `rclpy.spin(node)` / `MultiThreadedExecutor` | `node.spin()` / `node.spin(threads=n)` |
-| callback groups | not needed: callbacks of one spin thread never run concurrently |
+| `rclpy.spin(node)` with `SingleThreadedExecutor` / `EventsExecutor` | `Node(name, mode="single")`, `node.spin()` |
+| `MultiThreadedExecutor` with a callback group per entity | `Node(name)` (default `mode="threaded"`: one thread per subscription/timer/service) |
+| asyncio based nodes | `Node(name, mode="async")` inside `async def main()`, `await node.run()`, `run_async(main)` |
+| `tf_buffer.lookup_transform` inside a coroutine | `await node.tf.lookup_transform_async(..)`, also `client.acall`, `action_client.asend_goal`, `goal.aresult`, `node.clock.asleep`, `async for msg in node.subscription(..)` |
+
+Choose the mode matching the executor the package used, so the callback concurrency stays the same.
 
 Messages support ROS-style mutation (`msg.pose.position.x = 1.0`, `msg.points.append(p)`) and keyword
 construction (`Pose(position=Point(x=1.0))`). Prefer keyword construction for new code.

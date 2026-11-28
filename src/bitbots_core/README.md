@@ -76,6 +76,8 @@ tokens) this gives the data flow between all nodes: `bb graph`, the web UI and r
 **Recording.** `bb record` writes MCAP with the `protobuf` encoding and one `FileDescriptorSet` schema per type.
 Foxglove, Lichtblick and the official `mcap` tooling decode these files directly.
 
-**Python execution model.** Callbacks run on the thread calling `node.spin()` (like the rclpy single threaded
-executor). `spin(threads=n)` behaves like the multi threaded executor. Blocking calls (service calls, goal
-results, tf waits) release the GIL and are safe inside callbacks. Action server goals run in their own thread.
+**Python execution model.** Three modes (`Node(name, mode=...)`): `threaded` (default) runs every subscription,
+timer and service on its own thread, so data keeps flowing while a long callback runs; `single` runs all callbacks
+on the thread calling `node.spin()` (like the rclpy single threaded executor); `async` runs callbacks (also
+coroutines) on an asyncio loop that Rust wakes up, with awaitable subscriptions, tf lookups, service and action
+calls and clock sleeps. Blocking calls release the GIL. Action server goals run in their own thread in all modes.

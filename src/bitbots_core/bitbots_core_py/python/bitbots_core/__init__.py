@@ -14,19 +14,30 @@ bindings (``bitbots_core.msgs``). A minimal node:
     node.timer(0.1, lambda: pub.publish(Twist(linear=Vector3(x=0.1))))
     node.spin()
 
-Callbacks run on the thread calling :meth:`Node.spin` (like the rclpy single threaded executor), so node
-code needs no locks. ``spin(threads=n)`` runs callbacks on ``n`` threads, like the multi threaded executor.
+Execution modes (``Node(name, mode=...)``):
+
+- ``"threaded"`` (default): every subscription, timer and service has its own thread. Callbacks of one entity run
+  sequentially, different entities concurrently, so e.g. tf and sensor data keep arriving while a long service or
+  action callback runs. :meth:`Node.spin` only waits (and re-raises the first callback error).
+- ``"single"``: all callbacks run on the thread calling :meth:`Node.spin` (like the rclpy single threaded executor),
+  so node code needs no locks.
+- ``"async"``: callbacks run on the asyncio loop (callbacks may be coroutine functions). Create the node inside the
+  running loop and ``await node.run()``. Awaitable APIs: :meth:`Node.subscription`, ``TfBuffer.*_async``,
+  ``ServiceClient.acall``, ``ActionClient.asend_goal``, ``ClientGoal.aresult``, ``Clock.asleep``/``arate`` and
+  awaiting :class:`Future`. These also work in the other modes when called from an asyncio loop.
 """
 
 from __future__ import annotations
 
+import asyncio
+import functools
 import inspect
 import logging
 import sys
 import threading
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable, Coroutine
 from dataclasses import dataclass
-from typing import Any, Generic, TypeVar
+from typing import Any, Generic, Literal, TypeVar
 
 from bitbots_core import _native
 from bitbots_core.params import ParamHandle, RemoteParams, param
@@ -49,11 +60,13 @@ __all__ = [
     "ParamHandle",
     "Publisher",
     "Qos",
+    "Subscription",
     "RemoteParams",
     "ServiceClient",
     "TfBuffer",
     "Time",
     "param",
+    "run_async",
     "spin",
 ]
 
@@ -117,17 +130,20 @@ class Future(Generic[T]):
 
     def __init__(self) -> None:
         self._done = threading.Event()
+        self._lock = threading.Lock()
         self._result: Any = None
         self._exception: BaseException | None = None
         self._callbacks: list[Callable[[Future[T]], None]] = []
 
     def _set(self, value: Any) -> None:
-        if isinstance(value, BaseException):
-            self._exception = value
-        else:
-            self._result = value
-        self._done.set()
-        for cb in self._callbacks:
+        with self._lock:
+            if isinstance(value, BaseException):
+                self._exception = value
+            else:
+                self._result = value
+            self._done.set()
+            callbacks, self._callbacks = self._callbacks, []
+        for cb in callbacks:
             cb(self)
 
     def done(self) -> bool:
@@ -145,10 +161,34 @@ class Future(Generic[T]):
         return self._exception
 
     def add_done_callback(self, callback: Callable[[Future[T]], None]) -> None:
-        if self.done():
-            callback(self)
-        else:
-            self._callbacks.append(callback)
+        with self._lock:
+            if not self._done.is_set():
+                self._callbacks.append(callback)
+                return
+        callback(self)
+
+    def __await__(self) -> Any:
+        loop = asyncio.get_running_loop()
+        aio: asyncio.Future[T] = loop.create_future()
+
+        def transfer(f: Future[T]) -> None:
+            def apply() -> None:
+                if aio.done():
+                    return
+                if f._exception is not None:
+                    aio.set_exception(f._exception)
+                else:
+                    aio.set_result(f._result)
+
+            loop.call_soon_threadsafe(apply)
+
+        self.add_done_callback(transfer)
+        return aio.__await__()
+
+
+async def _in_thread(func: Callable[..., T], *args: Any, **kwargs: Any) -> T:
+    """Runs a blocking (GIL releasing) native call without blocking the event loop."""
+    return await asyncio.get_running_loop().run_in_executor(None, functools.partial(func, *args, **kwargs))
 
 
 class ServiceClient(Generic[T]):
@@ -166,6 +206,10 @@ class ServiceClient(Generic[T]):
         future: Future[Any] = Future()
         self._node._native.call_service_async(self.name, self.srv_type.TYPE_NAME, request, future._set, timeout)
         return future
+
+    async def acall(self, request: Any, timeout: float = 10.0) -> Any:
+        """Awaitable service call."""
+        return await _in_thread(self.call, request, timeout)
 
     def service_is_ready(self) -> bool:
         return self._node._native.graph_has("srv", self.name)
@@ -201,6 +245,13 @@ class ClientGoal:
     def cancel(self) -> bool:
         return self._native.cancel()
 
+    async def aresult(self, timeout: float | None = None) -> tuple[int, Any]:
+        """Awaitable :meth:`result`."""
+        return await _in_thread(self._native.result, timeout)
+
+    async def acancel(self) -> bool:
+        return await _in_thread(self._native.cancel)
+
 
 class ActionClient:
     def __init__(self, node: Node, name: str, action_type: Any) -> None:
@@ -228,6 +279,12 @@ class ActionClient:
 
         threading.Thread(target=send, daemon=True).start()
         return future
+
+    async def asend_goal(
+        self, goal: Any, feedback_callback: Callable[[Any], None] | None = None, timeout: float = 3600.0
+    ) -> ClientGoal:
+        """Awaitable :meth:`send_goal`."""
+        return await _in_thread(self.send_goal, goal, feedback_callback, timeout)
 
     def server_is_ready(self) -> bool:
         return self._node._native.graph_has("act", self.name)
@@ -286,6 +343,16 @@ class TfBuffer:
         (at the stamp of its header, zero stamp = latest)."""
         return self._native.transform(msg, target, timeout)
 
+    async def lookup_transform_async(
+        self, target: str, source: str, time: Time | None = None, timeout: float = 0.0
+    ) -> Any:
+        """Awaitable :meth:`lookup_transform` (waits up to ``timeout`` seconds of clock time)."""
+        return await _in_thread(self.lookup_transform, target, source, time, timeout)
+
+    async def transform_async(self, msg: M, target: str, timeout: float = 0.0) -> M:
+        """Awaitable :meth:`transform`."""
+        return await _in_thread(self.transform, msg, target, timeout)
+
 
 class TfBroadcaster:
     def __init__(self, native: Any) -> None:
@@ -337,6 +404,49 @@ class _LogHandler(logging.Handler):
         self._native.log(record.levelno, self.format(record), record.pathname, record.lineno)
 
 
+class Subscription(Generic[M]):
+    """Asynchronous subscription: ``msg = await sub.recv()`` or ``async for msg in sub``.
+
+    Keeps the newest ``depth`` messages (older ones are dropped like with keep-last QoS).
+    """
+
+    def __init__(self, node: Node, topic: str, msg_type: type[M], qos: Qos) -> None:
+        self._loop = asyncio.get_running_loop()
+        self._queue: asyncio.Queue[M] = asyncio.Queue(maxsize=max(qos.depth, 1))
+        self._node = node
+        self._handle = node._native.create_subscription(
+            topic,
+            msg_type.TYPE_NAME,
+            self._push,
+            qos.depth,
+            qos.reliable,
+            qos.latched,  # type: ignore[attr-defined]
+        )
+
+    def _push(self, msg: M) -> None:
+        self._loop.call_soon_threadsafe(self._put, msg)
+
+    def _put(self, msg: M) -> None:
+        if self._queue.full():
+            self._queue.get_nowait()
+        self._queue.put_nowait(msg)
+
+    async def recv(self) -> M:
+        return await self._queue.get()
+
+    def try_recv(self) -> M | None:
+        return None if self._queue.empty() else self._queue.get_nowait()
+
+    def __aiter__(self) -> AsyncIterator[M]:
+        return self
+
+    async def __anext__(self) -> M:
+        return await self.recv()
+
+    def close(self) -> None:
+        self._node._native.destroy(self._handle)
+
+
 class Node:
     """A node of the Bit-Bots stack.
 
@@ -345,14 +455,60 @@ class Node:
     ``--use-sim-time true``, ``--log-level``).
     """
 
-    def __init__(self, name: str, args: list[str] | None = None) -> None:
-        self._native = _native.NativeNode(name, list(sys.argv[1:] if args is None else args))
+    def __init__(
+        self, name: str, args: list[str] | None = None, mode: Literal["threaded", "single", "async"] = "threaded"
+    ) -> None:
+        self.mode = mode
+        self._loop: asyncio.AbstractEventLoop | None = None
+        if mode == "async":
+            try:
+                self._loop = asyncio.get_running_loop()
+            except RuntimeError as e:
+                raise RuntimeError(
+                    "Create async nodes inside a running asyncio loop (e.g. in `async def main()`)"
+                ) from e
+        self._native = _native.NativeNode(name, list(sys.argv[1:] if args is None else args), mode)
+        self._error: BaseException | None = None
+        self._stopped: asyncio.Event | None = asyncio.Event() if mode == "async" else None
+        if self._loop is not None:
+            loop = self._loop
+            self._native.set_waker(lambda: loop.call_soon_threadsafe(self._drain))
         self.clock = Clock(self._native)
         self.log = _Logger(self._native)
         self._tf: TfBuffer | None = None
         self._tf_broadcaster: TfBroadcaster | None = None
         self._static_broadcaster: TfBroadcaster | None = None
         logging.getLogger().addHandler(_LogHandler(self._native))
+
+    def _drain(self) -> None:
+        try:
+            self._native.drain()
+        except BaseException as e:  # noqa: BLE001
+            # Like rclpy: an exception in a callback ends the node
+            self._error = e
+            if self._stopped is not None:
+                self._stopped.set()
+
+    def _cb(self, callback: Callable[..., Any]) -> Callable[..., Any]:
+        """In async mode, coroutine callbacks are scheduled as tasks on the loop."""
+        if self.mode != "async":
+            return callback
+        loop = self._loop
+        assert loop is not None
+
+        def run(*args: Any) -> None:
+            result = callback(*args)
+            if inspect.isawaitable(result):
+                task = loop.create_task(result)  # type: ignore[arg-type]
+                task.add_done_callback(self._task_done)
+
+        return run
+
+    def _task_done(self, task: asyncio.Task[Any]) -> None:
+        if not task.cancelled() and task.exception() is not None:
+            self._error = task.exception()
+            if self._stopped is not None:
+                self._stopped.set()
 
     # ------------------------------------------------------------------ names and time
 
@@ -388,18 +544,24 @@ class Node:
     ) -> int:
         """Subscribes to a topic. ``callback(msg)`` runs in ``spin``. Returns an id for :meth:`destroy`."""
         q = _qos(qos)
-        return self._native.create_subscription(topic, msg_type.TYPE_NAME, callback, q.depth, q.reliable, q.latched)  # type: ignore[attr-defined]
+        return self._native.create_subscription(
+            topic, msg_type.TYPE_NAME, self._cb(callback), q.depth, q.reliable, q.latched
+        )  # type: ignore[attr-defined]
+
+    def subscription(self, topic: str, msg_type: type[M], qos: Qos | int | None = None) -> Subscription[M]:
+        """Asynchronous subscription (``async for msg in node.subscription(...)``). Call from an asyncio loop."""
+        return Subscription(self, topic, msg_type, _qos(qos))
 
     def subscribe_raw(
         self, topic: str, callback: Callable[[bytes, dict[str, Any]], None], qos: Qos | int | None = None
     ) -> int:
         """Subscribes to encoded samples of any type (wildcards allowed). ``callback(data, info)``."""
         q = _qos(qos)
-        return self._native.create_subscription(topic, None, callback, q.depth, q.reliable, q.latched, True)
+        return self._native.create_subscription(topic, None, self._cb(callback), q.depth, q.reliable, q.latched, True)
 
     def timer(self, period: float, callback: Callable[[], None]) -> int:
         """Calls ``callback()`` every ``period`` seconds of clock time (simulation time aware)."""
-        return self._native.create_timer(period, callback)
+        return self._native.create_timer(period, self._cb(callback))
 
     def graph(self) -> list[dict[str, Any]]:
         """All entities of the communication graph (``kind``: node, pub, sub, srv, act)."""
@@ -480,20 +642,11 @@ class Node:
         self._native.call_soon(callback, arg)
 
     def spin_once(self, timeout: float = 0.1) -> bool:
-        """Runs at most one queued callback. Returns whether one ran."""
+        """Runs at most one queued callback (``single`` mode). Returns whether one ran."""
         return self._native.spin_once(timeout)
 
-    def spin(self, threads: int = 1) -> None:
-        """Runs callbacks until Ctrl+C or :meth:`shutdown`. With ``threads > 1`` callbacks may run concurrently."""
-        if threads <= 1:
-            try:
-                self._native.spin()
-            except KeyboardInterrupt:
-                pass
-            return
-        workers = [threading.Thread(target=self._spin_worker, daemon=True) for _ in range(threads - 1)]
-        for w in workers:
-            w.start()
+    def spin(self) -> None:
+        """Blocks until Ctrl+C or :meth:`shutdown`. In ``single`` mode the callbacks run here."""
         try:
             self._native.spin()
         except KeyboardInterrupt:
@@ -501,12 +654,21 @@ class Node:
         finally:
             self.shutdown()
 
-    def _spin_worker(self) -> None:
-        while not self._native.is_shutdown():
-            self._native.spin_once(0.1)
+    async def run(self) -> None:
+        """Async mode: runs until :meth:`shutdown` (or until a callback raised, which is re-raised)."""
+        assert self._stopped is not None, "run() is only available in async mode"
+        try:
+            await self._stopped.wait()
+        finally:
+            self._native.shutdown()
+        if self._error is not None:
+            raise self._error
 
     def spin_until_future_complete(self, future: Future[Any], timeout: float | None = None) -> None:
-        """Spins until ``future`` is done (or the timeout elapsed, wall time)."""
+        """Waits until ``future`` is done (or the timeout elapsed, wall time)."""
+        if self.mode != "single":
+            future._done.wait(timeout)
+            return
         import time
 
         start = time.monotonic()
@@ -517,7 +679,17 @@ class Node:
 
     def shutdown(self) -> None:
         self._native.shutdown()
+        if self._stopped is not None and self._loop is not None:
+            self._loop.call_soon_threadsafe(self._stopped.set)
 
 
-def spin(node: Node, threads: int = 1) -> None:
-    node.spin(threads)
+def spin(node: Node) -> None:
+    node.spin()
+
+
+def run_async(main: Callable[[], Coroutine[Any, Any, Any]]) -> Any:
+    """Runs ``main()`` (which creates async nodes) with asyncio, ending cleanly on Ctrl+C."""
+    try:
+        return asyncio.run(main())
+    except KeyboardInterrupt:
+        return None
