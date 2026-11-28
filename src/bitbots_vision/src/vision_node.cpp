@@ -129,6 +129,8 @@ class VisionNode : public rclcpp::Node {
   std::unique_ptr<RfdetrHandlerInterface> handler_;
   ModelConfig model_config_;
   std::string loaded_model_path_;
+  /// Path of the most recent load attempt, successful or not (for error reports).
+  std::string attempted_model_path_;
 
   // ---- Publishers ----
   rclcpp::Publisher<soccer_vision_2d_msgs::msg::BallArray>::SharedPtr ball_pub_;
@@ -179,22 +181,42 @@ class VisionNode : public rclcpp::Node {
     // Model loading (engine build/parse in particular) has many more
     // failure modes than a plain file-not-found, especially on unfamiliar
     // hardware -- catch broadly here so a bad model/environment disables
-    // vision output (handler_ stays null, guarded in image_callback())
+    // vision output (handler_ stays null, reported in image_callback())
     // instead of crashing the whole node.
+    attempted_model_path_ = model_path;
+    handler_.reset();
     try {
       model_config_ = ModelConfig::load_from(model_path);
-#ifdef BITBOTS_VISION_HAS_TENSORRT
-      RCLCPP_INFO(get_logger(), "TensorRT was available at build time -- using TensorRtHandler");
-      handler_ = std::make_unique<TensorRtHandler>(model_path, model_config_, rfdetr_config(), get_logger());
-#else
-      handler_ = std::make_unique<RfdetrHandler>(model_path, model_config_, rfdetr_config(), get_logger());
-#endif
+      handler_ = create_handler(model_path);
     } catch (const std::exception& e) {
       RCLCPP_ERROR(get_logger(), "Failed to load model from '%s': %s", model_path.c_str(), e.what());
-      handler_.reset();
+      // Forget the previously loaded path so that the next reconfigure retries
+      // loading, even when it switches back to the old path.
+      loaded_model_path_.clear();
       return;
     }
     loaded_model_path_ = model_path;
+  }
+
+  /// Create the preferred inference backend. If the TensorRT backend was
+  /// compiled in but fails to load, fall back to the ONNX Runtime backend and
+  /// say so, rather than leaving the robot without vision.
+  std::unique_ptr<RfdetrHandlerInterface> create_handler(const std::string& model_path) {
+#ifdef BITBOTS_VISION_HAS_TENSORRT
+    try {
+      auto handler = std::make_unique<TensorRtHandler>(model_path, model_config_, rfdetr_config(), get_logger());
+      RCLCPP_INFO(get_logger(), "Inference backend: TensorRT (TensorRtHandler)");
+      return handler;
+    } catch (const std::exception& e) {
+      RCLCPP_ERROR(get_logger(), "TensorRT backend failed to load: %s", e.what());
+      RCLCPP_WARN(get_logger(),
+                  "Falling back to the ONNX Runtime backend (RfdetrHandler) -- inference is degraded and slower "
+                  "than with TensorRT");
+    }
+#endif
+    auto handler = std::make_unique<RfdetrHandler>(model_path, model_config_, rfdetr_config(), get_logger());
+    RCLCPP_INFO(get_logger(), "Inference backend: ONNX Runtime (RfdetrHandler)");
+    return handler;
   }
 
   RfdetrConfig rfdetr_config() const {
@@ -221,6 +243,9 @@ class VisionNode : public rclcpp::Node {
     }
 
     if (!handler_) {
+      RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 5000,
+                            "No model loaded (loading '%s' failed, see the error above) -- vision publishes nothing",
+                            attempted_model_path_.c_str());
       return;
     }
 
