@@ -151,35 +151,52 @@ fn main() -> Result<()> {
     bitbots_core::run("power_node", |node| async move {
         let config = node.params::<Config>()?.get();
         let latest = || Qos::default().depth(1);
-        let publishers = Publishers {
+        let publishers = Arc::new(Publishers {
             voltage: node.publisher("battery_voltage", latest()).await?,
             current: node.publisher("battery_current", latest()).await?,
             temperature: node.publisher("battery_temperature", latest()).await?,
             bms_error: node.publisher("bms_error", latest()).await?,
             switch_state: node.publisher("power_switch_state", latest()).await?,
             detect_state: node.publisher("power_detect_state", latest()).await?,
-        };
-        let commands = node.subscriber::<livelybot_msg::PowerSwitch>("power_switch_control", latest()).await?;
-        let socket = Arc::new(CanSocket::open(&config.can_device)?);
-        tracing::info!("Power node started, listening on {}", config.can_device);
-        let reader_socket = socket.clone();
-        let mut reader = tokio::task::spawn_blocking(move || -> Result<()> {
-            loop {
-                let frame = reader_socket.read().context("Error receiving CAN frame")?;
-                if let Some(f) = parse(frame.can_id, &frame.data) {
-                    publish(&publishers, f)?;
-                }
-            }
         });
+        let commands = node.subscriber::<livelybot_msg::PowerSwitch>("power_switch_control", latest()).await?;
+        // The CAN interface may be down (e.g. not configured yet). Unlike the original, whose receive thread ended
+        // silently on the first error, the node keeps retrying, so the power board is used as soon as it is available.
+        let mut last_error: Option<String> = None;
         loop {
-            tokio::select! {
-                msg = commands.recv() => {
-                    let can_id = (ORANGEPI_ADDR << 7) | (1 << 1);
-                    if let Err(e) = socket.send(can_id, &[msg.control_switch as u8, msg.power_switch as u8]) {
-                        tracing::error!("Error sending CAN frame: {e}");
+            let result = async {
+                let socket = Arc::new(CanSocket::open(&config.can_device)?);
+                let reader_socket = socket.clone();
+                let reader_publishers = publishers.clone();
+                let mut reader = tokio::task::spawn_blocking(move || -> Result<()> {
+                    loop {
+                        let frame = reader_socket.read().context("Error receiving CAN frame")?;
+                        if let Some(f) = parse(frame.can_id, &frame.data) {
+                            publish(&reader_publishers, f)?;
+                        }
+                    }
+                });
+                tracing::info!("Power node started, listening on {}", config.can_device);
+                loop {
+                    tokio::select! {
+                        msg = commands.recv() => {
+                            let can_id = (ORANGEPI_ADDR << 7) | (1 << 1);
+                            if let Err(e) = socket.send(can_id, &[msg.control_switch as u8, msg.power_switch as u8]) {
+                                tracing::error!("Error sending CAN frame: {e}");
+                            }
+                        }
+                        result = &mut reader => return result?,
                     }
                 }
-                result = &mut reader => return result?,
+            }
+            .await;
+            if let Err(e) = result {
+                let message = format!("{e:#}");
+                if last_error.as_ref() != Some(&message) {
+                    tracing::warn!("{message} (retrying every second, is {} up?)", config.can_device);
+                    last_error = Some(message);
+                }
+                node.clock().sleep(std::time::Duration::from_secs(1)).await;
             }
         }
     })
