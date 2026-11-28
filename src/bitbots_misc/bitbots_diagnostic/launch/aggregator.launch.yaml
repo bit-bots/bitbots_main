@@ -1,0 +1,11 @@
+# Groups the diagnostics of all nodes (e.g. the motors of robot_node) into /diagnostics_agg, used by the HCM
+args:
+  sim: {default: "false", description: Use simulation time}
+env:
+  BB_USE_SIM_TIME: $(arg sim)
+actions:
+  - node:
+      name: diagnostic_aggregator
+      exec: diagnostic_aggregator
+      log_level: warn
+      respawn: true

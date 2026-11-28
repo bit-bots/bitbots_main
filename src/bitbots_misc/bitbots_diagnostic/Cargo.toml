@@ -1,0 +1,18 @@
+[package]
+name = "bitbots_diagnostic"
+description = "Diagnostic aggregator: groups /diagnostics by analyzers (config/analyzers.yaml) into /diagnostics_agg"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "diagnostic_aggregator"
+path = "src/main.rs"
+
+[dependencies]
+bitbots_core.workspace = true
+bitbots_launch.workspace = true
+tokio.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+serde_yaml_ng.workspace = true
