@@ -51,6 +51,8 @@ fabric.properties
 ### ROS template
 build/
 bin/
+# Rust binary targets are source, not build output
+!src/**/src/bin/
 msg_gen/
 srv_gen/
 msg/*Action.msg
