@@ -1,0 +1,30 @@
+[package]
+name = "bitbots_cli"
+description = "Command line tools of the Bit-Bots stack (bb): topics, nodes, graph, parameters, services, recording, playback, router and launch"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "bb"
+path = "src/main.rs"
+
+[dependencies]
+bitbots_core.workspace = true
+bitbots_msgs.workspace = true
+bitbots_launch.workspace = true
+zenoh.workspace = true
+zenoh-ext.workspace = true
+tokio.workspace = true
+clap.workspace = true
+mcap.workspace = true
+prost.workspace = true
+prost-types.workspace = true
+prost-reflect.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml_ng.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+regex = "1"
+memmap2 = "0.9"

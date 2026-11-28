@@ -65,6 +65,9 @@ pub struct NodeArgs {
     /// Number of tokio worker threads
     #[arg(long = "worker-threads")]
     pub worker_threads: Option<usize>,
+    /// Accept parameters without declaration (used by the blackboard)
+    #[arg(long = "allow-undeclared-params", hide = true)]
+    pub allow_undeclared_params: bool,
 }
 
 fn parse_key_value(s: &str) -> std::result::Result<(String, String), String> {
@@ -83,6 +86,8 @@ pub struct NodeOptions {
     pub remaps: Vec<(String, String)>,
     /// Implementation language shown in introspection
     pub language: &'static str,
+    /// Accept parameters without declaration (used by the blackboard)
+    pub allow_undeclared_params: bool,
 }
 
 impl NodeOptions {
@@ -98,6 +103,7 @@ impl NodeOptions {
             params: args.params.iter().map(|(k, v)| (k.clone(), parse_override_value(v))).collect(),
             remaps: args.remaps.clone(),
             language: "rust",
+            allow_undeclared_params: args.allow_undeclared_params,
         }
     }
 
@@ -168,7 +174,7 @@ impl Node {
             startup.insert(k.clone(), v.clone());
         }
         startup.remove("use_sim_time");
-        let params = ParamStore::new(startup, false);
+        let params = ParamStore::new(startup, options.allow_undeclared_params);
 
         let node = Self(Arc::new(NodeInner {
             ctx: ctx.clone(),

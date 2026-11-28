@@ -6,6 +6,9 @@ members = [
     "src/bitbots_core/bitbots_core",
     "src/bitbots_core/bitbots_params_derive",
     "src/bitbots_core/bitbots_core_py",
+    "src/bitbots_core/bitbots_cli",
+    "src/bitbots_core/bitbots_launch",
+    "src/bitbots_core/bitbots_blackboard_server",
 ]
 # Built separately as a pixi-build python package (see its pixi.toml)
 exclude = ["src/bitbots_navigation/bitbots_rust_nav"]

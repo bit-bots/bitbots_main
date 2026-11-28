@@ -1,0 +1,13 @@
+[package]
+name = "bitbots_blackboard_server"
+description = "Global parameter blackboard node (field dimensions, team and robot settings)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bitbots_core.workspace = true
+tokio.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+clap.workspace = true

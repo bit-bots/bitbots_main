@@ -71,22 +71,42 @@ pub fn zenoh_config_from_env() -> Result<zenoh::Config> {
     let set = |config: &mut zenoh::Config, key: &str, value: String| {
         config.insert_json5(key, &value).map_err(|e| anyhow::anyhow!("Invalid zenoh config {key}={value}: {e}"))
     };
-    // Same topology as rmw_zenoh: peers discover each other through the router (gossip) and then
-    // communicate directly. Multicast scouting is disabled to avoid cross-talk between robots.
+    // Same topology as rmw_zenoh: peers find each other through the router (gossip) and connect directly
+    // on the same host. The router forwards between peers that are not directly connected (e.g. other
+    // hosts). Multicast scouting is disabled to avoid cross-talk between robots.
     set(&mut config, "mode", "\"peer\"".into())?;
     set(&mut config, "connect/endpoints", serde_json::to_string(&endpoints)?)?;
+    set(&mut config, "listen/endpoints", "[\"tcp/127.0.0.1:0\"]".into())?;
     set(&mut config, "scouting/multicast/enabled", "false".into())?;
     set(&mut config, "scouting/gossip/enabled", "true".into())?;
+    set(&mut config, "scouting/gossip/target", "{ router: [\"router\", \"peer\"], peer: [\"router\", \"peer\"] }".into())?;
+    set(&mut config, "scouting/gossip/autoconnect", "{ router: [], peer: [\"router\", \"peer\"] }".into())?;
     // Keep retrying to connect to the router in the background instead of failing at startup
     set(&mut config, "connect/timeout_ms", "{ router: -1, peer: -1, client: 0 }".into())?;
     set(&mut config, "connect/exit_on_failure", "{ router: false, peer: false, client: true }".into())?;
-    // Do not listen on all interfaces with a random port by default, only locally
-    set(&mut config, "listen/endpoints", "[\"tcp/0.0.0.0:0\"]".into())?;
     // Needed by latched topics (zenoh-ext advanced publishers)
     set(&mut config, "timestamping/enabled", "{ router: true, peer: true, client: true }".into())?;
     // Large messages (images) are sent through shared memory between processes on the same host
     set(&mut config, "transport/shared_memory/enabled", "true".into())?;
     Ok(config)
+}
+
+/// Waits until the session is connected to a router (like rmw_zenoh), so discovery works from the start
+#[allow(clippy::disallowed_methods)] // Connection checks run in wall time
+async fn wait_for_router(session: &Session) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        if session.info().routers_zid().await.next().is_some() {
+            // Give the router a moment to forward the existing declarations
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            return;
+        }
+        if std::time::Instant::now() >= deadline {
+            tracing::warn!("Not connected to a zenoh router, other processes will not be discovered. Start one with `bb router`.");
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
 }
 
 impl Context {
@@ -97,11 +117,15 @@ impl Context {
             .or_else(|| std::env::var("ROS_DOMAIN_ID").ok().and_then(|v| v.parse().ok()))
             .unwrap_or(0);
         let use_sim_time = options.use_sim_time.or_else(|| env_flag(env::USE_SIM_TIME)).unwrap_or(false);
+        let custom_config = options.zenoh_config.is_some();
         let config = match options.zenoh_config {
             Some(c) => c,
             None => zenoh_config_from_env()?,
         };
         let session = zenoh::open(config).await.map_err(|e| anyhow::anyhow!("Failed to open zenoh session: {e}"))?;
+        if !custom_config {
+            wait_for_router(&session).await;
+        }
         let keys = Keys::new(domain);
         let clock = if use_sim_time { Clock::sim() } else { Clock::system() };
 
