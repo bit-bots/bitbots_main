@@ -1,0 +1,13 @@
+[project]
+name = "bitbots_team_communication"
+version = "1.0.0"
+description = "Team communication with the RoboCup protobuf protocol (UDP)"
+requires-python = ">=3.12"
+dependencies = ["bitbots_core", "protobuf", "psutil", "transforms3d", "numpy", "jaxtyping"]
+
+[project.scripts]
+team_comm = "bitbots_team_communication.bitbots_team_communication:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"

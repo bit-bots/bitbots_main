@@ -21,8 +21,9 @@ deploy = {cmd = "scripts/deploy_robots.py", description = "Deploys the current e
 format = {cmd = "sh -c 'pre-commit run --all-files --hook-stage \"${PRE_COMMIT_STAGE:-pre-commit}\"'", description = "Runs code formatting and linting."}
 
 [tasks.msgs]
-cmd = "python src/bitbots_msgs/codegen/gen_stubs.py && cargo run --quiet -p bitbots_core_py --bin stub_gen"
-description = "Generates the Python message modules and type stubs (messages from the protobuf schemas, runtime via pyo3-stub-gen)."
+cmd = "python src/bitbots_msgs/codegen/gen_stubs.py && cargo run --quiet -p bitbots_core_py --bin stub_gen && protoc --proto_path=$TEAM_COMM/RobocupProtocol --python_out=$TEAM_COMM --pyi_out=$TEAM_COMM robocup_extension.proto"
+env = { TEAM_COMM = "src/bitbots_team_communication/bitbots_team_communication/bitbots_team_communication" }
+description = "Generates the Python message modules and type stubs (messages from the protobuf schemas, runtime via pyo3-stub-gen) and the RoboCup team communication protocol module."
 
 [tasks.build]
 # Without a package: all Rust crates and the Python bindings (editable). With a package: only that crate.

@@ -246,9 +246,12 @@ def main() -> None:
         "modifications (``msg.replace(x=2.0)``) and mutated in place (``msg.pose.position.x = 1.0``):\n"
         "nested fields and lists are write-through views into the Rust struct.\n"
         '"""\n\n'
+        "from collections.abc import MutableSequence\n"
         "from typing import Any\n\n"
         "from bitbots_core._native import msgs as _native\n\n"
         "RepeatedField = _native.RepeatedField\n"
+        "# Lists of messages support the sequence protocol, so they count as sequences (e.g. for type checks)\n"
+        "MutableSequence.register(RepeatedField)\n"
         "get_type = _native.get_type\n"
         "\n\ndef _load(type_name: str, data: bytes) -> Any:\n"
         '    """Restores a pickled message."""\n'

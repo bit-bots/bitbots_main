@@ -1,0 +1,50 @@
+team_comm:
+  ros__parameters:
+    # "auto" uses the IPv4 broadcast address of the connected Wi-Fi interface.
+    # Alternatively, set a specific UDP broadcast address, e.g. 172.20.255.255.
+    # Sets local mode if set to loopback (127.0.0.1)
+    target_ip: auto
+
+    # Only used in non-local mode
+    target_port: 10006
+    receive_port: 10006
+
+    # Only used in local mode on loopback
+    # the team communication will bind to one of these ports and send to the other ports, depending on its bot_id
+    local_target_ports:
+      - 4001
+      - 4002
+      - 4003
+      - 4004
+
+    # Rate of published messages in Hz
+    rate: 2
+    # Increase rate by this factor when kicking
+    increase_rate_during_kick_factor: 1
+    # Always publish during kick instead of only on switch to kicking
+    always_publish_during_kick: false
+
+    # average walking speed in [m/s]
+    avg_walking_speed: 0.2
+
+    # lifetime of data [s]
+    lifetime: 1
+
+    # Maximum allowed serialized message size in bytes
+    max_message_size: 512
+
+    # ROS Topics
+    topics:
+      team_data_topic: "team_data"
+      strategy_topic: "strategy"
+      time_to_ball_topic: "time_to_ball"
+      pose_topic: "pose_with_covariance"
+      ball_topic: "ball_position_relative_filtered"
+      ball_velocity_topic: "ball_relative_movement"
+      robots_topic: "robots_relative"
+      cmd_vel_topic: "cmd_vel"
+      gamestate_topic: "gamestate"
+      move_base_goal_topic: "move_base/current_goal"
+
+    # TF Frames
+    map_frame: "map"
