@@ -32,6 +32,9 @@ use crate::{
     time::{Clock, Time, wall_now},
 };
 
+/// Received payloads up to this size are copied out of the receive buffer of zenoh (see the subscriber callback)
+const COPY_PAYLOAD_MAX: usize = 64 * 1024;
+
 /// Quality of service of a publisher or subscriber
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Qos {
@@ -366,7 +369,13 @@ impl RawSubscriber {
             }
             let meta = sample.attachment().and_then(|a| SampleMeta::decode(&a.to_bytes()));
             let topic = keys.topic_from_key(sample.key_expr().as_str()).unwrap_or_default().to_string();
-            let payload = sample.payload().clone();
+            // Small payloads are views into the receive batch buffer of zenoh. Keeping them in the queue would keep
+            // the whole buffer alive, so the receive task would allocate (and zero) a new one for the next batch.
+            // Copying them out lets the buffer be reused. Large payloads are fragmented and have their own buffer.
+            let payload = match sample.payload().to_bytes() {
+                bytes if bytes.len() <= COPY_PAYLOAD_MAX => ZBytes::from(bytes.into_owned()),
+                _ => sample.payload().clone(),
+            };
             let raw = RawSample { topic, payload, type_name: sample_type, meta, recv_wall, recv_time };
             q.stats.record(
                 meta.map_or(0, |m| m.publisher_id),
