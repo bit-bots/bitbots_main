@@ -7,9 +7,9 @@ from fabric.exceptions import GroupException
 class Build(AbstractTask):
     def __init__(self, remote_workspace: str, package: str = "", pre_clean: bool = False) -> None:
         """
-        Task to build using colcon in the remote workspace.
+        Task to build the workspace (Rust crates, Python bindings) in the remote workspace.
 
-        :param remote_workspace: Path to the remote workspace to run colcon in
+        :param remote_workspace: Path to the remote workspace to build
         :param package: Limit compilation to file from this package, if empty, all packages will be build
         :param pre_clean: Whether to clean the source directory before building
         """
@@ -21,7 +21,7 @@ class Build(AbstractTask):
 
     def _run(self, connections: Group) -> GroupResult:
         """
-        Compile source code using colcon in the remote workspace.
+        Compile the source code in the remote workspace (`pixi run build`).
 
         :param connections: The connections to remote servers.
         :return: The results of the task.
@@ -56,7 +56,7 @@ class Build(AbstractTask):
 
     def _build(self, connections: Group) -> GroupResult:
         """
-        Build the source code using colcon in the remote workspace.
+        Build the source code in the remote workspace (`pixi run build`).
 
         :param connections: The connections to remote servers.
         :return: The results of the task.

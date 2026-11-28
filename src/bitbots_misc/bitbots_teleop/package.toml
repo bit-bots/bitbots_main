@@ -1,0 +1,5 @@
+# Package without Rust or Python code (found by the launcher with `$(find bitbots_teleop)`)
+[package]
+name = "bitbots_teleop"
+version = "1.2.1"
+description = "Teleoperation of the robot (keyboard: scripts/teleop_keyboard.py)"

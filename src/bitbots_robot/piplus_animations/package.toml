@@ -1,0 +1,5 @@
+# Package without Rust or Python code (found by the launcher with `$(find piplus_animations)`)
+[package]
+name = "piplus_animations"
+version = "1.0.3"
+description = "Animation files for the Pi Plus robot"

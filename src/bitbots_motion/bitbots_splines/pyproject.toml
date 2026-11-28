@@ -1,0 +1,10 @@
+[project]
+name = "bitbots_splines"
+version = "1.3.1"
+description = "Smooth splines (based on the code by team Rhoban FC)"
+requires-python = ">=3.12"
+dependencies = ["numpy", "beartype"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"

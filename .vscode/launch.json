@@ -2,9 +2,10 @@
     "version": "0.2.0",
     "configurations": [
         {
-            "name": "ROS: Attach",
-            "type": "ros",
-            "request": "attach"
+            "name": "Python: Attach to a running node",
+            "type": "debugpy",
+            "request": "attach",
+            "processId": "${command:pickProcess}"
         }
     ]
 }

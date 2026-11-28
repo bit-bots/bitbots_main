@@ -1,4 +1,3 @@
-
 import numpy as np
 from bitbots_core.msgs.sensor_msgs import Imu
 from transforms3d.quaternions import quat2mat

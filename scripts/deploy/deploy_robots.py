@@ -98,7 +98,7 @@ class DeployRobots:
         )
 
         # Optional arguments
-        parser.add_argument("-p", "--package", default="", help="Build only the given ROS package.")
+        parser.add_argument("-p", "--package", default="", help="Build only the given Rust crate.")
         parser.add_argument(
             "--clean",
             "--clean-build",

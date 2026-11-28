@@ -1,15 +1,28 @@
 # Migration from ROS 2 to the core stack
 
-The stack moves from ROS 2 to `bitbots_core` (Rust runtime on zenoh with protobuf messages and Python bindings,
+The stack moved from ROS 2 to `bitbots_core` (Rust runtime on zenoh with protobuf messages and Python bindings,
 see `src/bitbots_core/README.md`). The overall structure, the data flow between the nodes and the algorithms stay
-the same; packages map to crates (Rust) or Python packages using `bitbots_core`. During the migration the ROS 2
-environment stays available (`pixi.toml` feature `core` still contains the ROS dependencies), but the two stacks do
-not talk to each other, so a pipeline has to be ported as a whole before it runs on the new stack.
+the same; packages map to crates (Rust) or Python packages using `bitbots_core`. There is no ROS 2 interoperability,
+so a pipeline has to be ported as a whole before it runs on the new stack.
+
+## The ROS 2 reference
+
+The ROS 2 code, including the packages that are not ported yet, is removed from this branch. The last ROS 2 state of
+`main` that the migration is based on is tagged `ros2-migration-basis`. Check it out next to this workspace to read the
+original of a package while porting it (it has its own pixi environment with ROS 2 to run the original):
+
+```shell
+git worktree add ../bitbots_ros2 ros2-migration-basis
+```
+
+Bring the package over from there (`git checkout ros2-migration-basis -- src/<path>`), port it as described below
+and remove its ROS 2 files. Libraries imported with git-subrepo (`src/lib`) can be imported again from upstream.
 
 ## Porting a C++ package to Rust
 
 1. Add a `Cargo.toml` in the package directory and the crate to the workspace `Cargo.toml`. Remove
    `CMakeLists.txt`, `package.xml` and the C++ sources once the Rust version is complete.
+   Packages without code (configuration, descriptions) get a `package.toml` instead.
 2. Parameters: convert the `generate_parameter_library` YAML into `#[derive(Params)]` structs (descriptions,
    bounds, `read_only`). Keep the existing parameter files; ROS 2 style files load unchanged.
 3. Node structure: create publishers/subscribers/services in `main`, then one `tokio::select!` loop over the timer,
@@ -60,6 +73,8 @@ Python packages use a `pyproject.toml`. In launch files, `python: <package>.<mod
 | ROS 2 | core stack |
 |---|---|
 | `rmw_zenohd` | `bb router` / `pixi run router` |
+| `colcon build` / `colcon test` | `pixi run build` / `pixi run test` |
+| `ROS_DOMAIN_ID`, `scripts/ros_bind_robot.sh` | `BB_DOMAIN_ID`, `source scripts/bind_robot.sh <robot>` |
 | `ros2 topic list/echo/pub/hz/bw/info` | `bb topic list/echo/pub/hz/bw/info`, plus `bb topic latency` |
 | `ros2 node`, `ros2 service`, `ros2 param`, `ros2 interface` | `bb node`, `bb service`, `bb param`, `bb interface` |
 | `ros2 launch` | `bb launch <package> <file>.launch.yaml name:=value` |
@@ -69,81 +84,58 @@ Python packages use a `pyproject.toml`. In launch files, `python: <package>.<mod
 
 ## Status
 
-| Package | Language | Status |
-|---|---|---|
-| `bitbots_behavior/bitbots_blackboard` | Python | to port |
-| `bitbots_behavior/bitbots_body_behavior` | Python | to port |
-| `bitbots_misc/bitbots_bringup` | Python | to port |
-| `bitbots_misc/bitbots_diagnostic` | Python | to port |
-| `bitbots_misc/bitbots_docs` | Python | to port |
-| `bitbots_misc/bitbots_education` | Python | to port |
-| `bitbots_misc/bitbots_extrinsic_calibration` | C++ | to port |
-| `bitbots_misc/bitbots_ipm` | Python | to port |
-| `bitbots_misc/bitbots_parameter_blackboard` | Python | node **replaced** by bitbots_blackboard_server, configs unchanged |
-| `bitbots_misc/bitbots_player_state` | Python | to port |
-| `bitbots_misc/bitbots_robot_description` | config/interfaces | to port |
-| `bitbots_misc/bitbots_teleop` | Python | to port |
-| `bitbots_misc/bitbots_tts` | Python | to port |
-| `bitbots_misc/bitbots_utils` | Python, C++ | to port |
-| `bitbots_misc/bitbots_whistle_detector` | Python | to port |
-| `bitbots_misc/system_monitor` | Python | to port |
-| `bitbots_motion/bitbots_animation_rqt` | Python | to port |
-| `bitbots_motion/bitbots_animation_server` | Python | to port |
-| `bitbots_motion/bitbots_emergency` | C++ | to port |
-| `bitbots_motion/bitbots_hcm` | Python, C++ | to port |
-| `bitbots_motion/bitbots_head_mover` | C++ | to port |
-| `bitbots_motion/bitbots_rl_motion` | Python | to port |
-| `bitbots_motion/bitbots_splines` | Python, C++ | to port |
-| `bitbots_msgs` | Python | **ported** (protobuf, ROS definitions kept until all consumers are ported) |
-| `bitbots_navigation/bitbots_localization_handler` | Python | to port |
-| `bitbots_navigation/bitbots_odometry` | Python, C++ | to port |
-| `bitbots_navigation/bitbots_path_planning` | Python | to port |
-| `bitbots_robot/piplus_animations` | config/interfaces | to port |
-| `bitbots_robot/piplus_description` | config/interfaces | to port |
-| `bitbots_simulation/bitbots_mujoco_sim` | Python | to port |
-| `bitbots_team_communication/bitbots_team_communication` | Python, C++ | to port |
-| `bitbots_team_communication/bitbots_team_data_sim_rqt` | Python | to port |
-| `bitbots_vision` | Python, C++ | to port |
-| `bitbots_world_model/bitbots_ball_filter` | Python | to port |
-| `lib/audio_common/audio_common` | C++ | to port |
-| `lib/audio_common/audio_common_msgs` | config/interfaces | to port |
-| `lib/biped_interfaces` | config/interfaces | to port |
-| `lib/bitbots_tf_buffer` | Python, C++ | **replaced** by `bitbots_core::tf` / `node.tf` |
-| `lib/domain_bridge` | C++ | obsolete (zenoh routers connect domains/robots) |
-| `lib/dynamic_stack_decider/dynamic_stack_decider` | Python | to port |
-| `lib/dynamic_stack_decider/dynamic_stack_decider_visualization` | Python | to port |
-| `lib/game_controller_hsl/game_controller_hsl` | Python | to port |
-| `lib/game_controller_hsl/game_controller_hsl_interfaces` | config/interfaces | to port |
-| `lib/humanoid_base_footprint` | C++ | to port |
-| `lib/imu_tools/imu_complementary_filter` | Python, C++ | to port |
-| `lib/imu_tools/imu_filter_madgwick` | Python, C++ | to port |
-| `lib/imu_tools/imu_tools` | config/interfaces | to port |
-| `lib/imu_tools/rviz_imu_plugin` | C++ | to port |
-| `lib/ipm/ipm_image_node` | Python | to port |
-| `lib/ipm/ipm_interfaces` | config/interfaces | to port |
-| `lib/ipm/ipm_library` | Python | to port |
-| `lib/ipm/ipm_service` | Python | to port |
-| `lib/particle_filter` | C++ | **ported** into bitbots_localization (`filter.rs`) |
-| `lib/ros2_numpy` | Python | **replaced** by `bitbots_core.geometry` |
-| `lib/ros2_python_extension/ros2_python_extension` | C++ | to port |
-| `lib/rot_conv_lib` | C++ | to port |
-| `lib/soccer_field_map_generator/soccer_field_map_generator` | Python | to port |
-| `lib/soccer_interfaces/soccer_geometry_msgs` | config/interfaces | to port |
-| `lib/soccer_interfaces/soccer_interfaces` | config/interfaces | to port |
-| `lib/soccer_interfaces/soccer_model_msgs` | config/interfaces | to port |
-| `lib/soccer_interfaces/soccer_vision_2d_msgs` | config/interfaces | to port |
-| `lib/soccer_interfaces/soccer_vision_3d_msgs` | config/interfaces | to port |
-| `lib/soccer_interfaces/soccer_vision_attribute_msgs` | config/interfaces | to port |
-| `lib/soccer_ipm/soccer_ipm` | Python | to port |
-| `lib/soccer_vision_3d_rviz_markers` | Python | **replaced** by bitbots_viz (soccer vision displays) |
-| `lib/udp_bridge` | Python | to port (or replace by a zenoh router link between robot and PC) |
+Ported (in this branch):
 
-Notes on the remaining packages:
-- `lib/dynamic_stack_decider` (and its visualization) is plain Python; only its ROS debug publishing needs the new
-  API. Port it together with `bitbots_blackboard`/`bitbots_body_behavior`, which use it.
-- `lib/game_controller_hsl` and `bitbots_team_communication` contain UDP/protobuf code that stays; only the node
-  interfaces change.
-- `bitbots_vision`, `bitbots_odometry`, `bitbots_head_mover`, `bitbots_splines`, `bitbots_emergency` and the C++
-  parts of `bitbots_hcm` are ported to Rust like `bitbots_localization`.
-- `lib/livelybot_hardware_sdk` (hardware) and `lib/zed-ros2-*` (ZED SDK) need a hardware bridge; these are ported
-  last and validated on the robot.
+| Package | Language | Notes |
+|---|---|---|
+| `bitbots_core/*` | Rust, Python | runtime, CLI (`bb`), launch, blackboard server, web UI (`bb-web`) |
+| `bitbots_msgs` | protobuf | interfaces of all packages (also the not yet ported ones) |
+| `bitbots_misc/bitbots_bringup` | launch | `sim_motion.launch.yaml`; the other launch files follow with their packages |
+| `bitbots_misc/bitbots_extrinsic_calibration` | Rust | |
+| `bitbots_misc/bitbots_parameter_blackboard` | config | node replaced by `bitbots_blackboard_server` |
+| `bitbots_misc/bitbots_robot_description` | Rust | robot state publisher (replaces `robot_state_publisher`) |
+| `bitbots_misc/bitbots_teleop` | Python | keyboard teleop; the joystick node follows with the joystick driver |
+| `bitbots_misc/bitbots_tts` | Python | `speak()` helper; the TTS node follows with the audio packages |
+| `bitbots_misc/bitbots_utils` | Python | rotation helpers and performance timing; ROS parameter helpers replaced by `bitbots_core` |
+| `bitbots_misc/bitbots_viz` | Python | 3D visualization (replaces RViz2) |
+| `bitbots_motion/bitbots_animation_server` | Python | |
+| `bitbots_motion/bitbots_hcm` | Python | the C++ node shell is ported to Python |
+| `bitbots_motion/bitbots_rl_motion` | Python | |
+| `bitbots_motion/bitbots_splines` | Python | the C++ splines follow with their users |
+| `bitbots_navigation/bitbots_base_footprint` | Rust | replaces `lib/humanoid_base_footprint` |
+| `bitbots_navigation/bitbots_localization` | Rust | includes `lib/particle_filter` |
+| `bitbots_navigation/bitbots_odometry` | Rust | |
+| `bitbots_navigation/bitbots_rust_nav` | Rust | unchanged (no ROS 2) |
+| `bitbots_robot/piplus_animations`, `piplus_description` | data | |
+| `bitbots_simulation/bitbots_mujoco_sim` | Python | |
+| `bitbots_world_model/bitbots_robot_filter` | Python | |
+| `lib/dynamic_stack_decider` | Python | ROS debug publishing and the rqt visualization removed (upstream needs the same change) |
+
+To port (from `ros2-migration-basis`):
+
+| Package | Language | Notes |
+|---|---|---|
+| `bitbots_behavior/bitbots_blackboard`, `bitbots_body_behavior` | Python | uses the DSD |
+| `bitbots_misc/bitbots_diagnostic`, `system_monitor` | Python | |
+| `bitbots_misc/bitbots_education` | Python | |
+| `bitbots_misc/bitbots_ipm` | Python | with `lib/ipm`, `lib/soccer_ipm` |
+| `bitbots_misc/bitbots_player_state` | Python | |
+| `bitbots_misc/bitbots_whistle_detector` | Python | audio |
+| `bitbots_motion/bitbots_animation_rqt` | Python | an animation editor in `bb-web` or the visualization |
+| `bitbots_motion/bitbots_emergency`, `bitbots_head_mover` | C++ | to Rust like `bitbots_localization` |
+| `bitbots_navigation/bitbots_localization_handler`, `bitbots_path_planning` | Python | path planning uses `bitbots_rust_nav` |
+| `bitbots_team_communication/*` | Python, C++ | UDP/protobuf code stays, only the node interfaces change |
+| `bitbots_vision` | Python, C++ | |
+| `bitbots_world_model/bitbots_ball_filter` | Python | |
+| `lib/game_controller_hsl` | Python | UDP code stays, only the node interfaces change |
+| `lib/audio_common` | C++ | audio |
+| `lib/imu_tools` | C++ | IMU filter of the hardware interface |
+| `lib/livelybot_hardware_sdk` | C++ | hardware interface, ported last and validated on the robot |
+| `lib/zed-ros2-*` | C++ | camera driver (ZED SDK), ported last |
+| `lib/soccer_field_map_generator` | Python | tool to generate the field maps; only its packaging is ROS 2 |
+| `lib/udp_bridge` | Python | possibly replaced by a zenoh router link between robot and PC |
+
+Replaced or obsolete: `lib/bitbots_tf_buffer` (`bitbots_core::tf`), `lib/ros2_numpy` (`bitbots_core.geometry`),
+`lib/soccer_vision_3d_rviz_markers` (soccer vision displays of `bitbots_viz`), `lib/domain_bridge` (zenoh routers
+connect domains and robots), `lib/biped_interfaces` and `lib/soccer_interfaces` (protobuf in `bitbots_msgs`),
+`lib/launch` (`bitbots_launch`), `lib/rot_conv_lib` and `lib/ros2_python_extension` (no users left).

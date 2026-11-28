@@ -9,9 +9,9 @@ from fabric.exceptions import GroupException
 class Launch(AbstractTask):
     def __init__(self, remote_workspace: str, tmux_session_name: str) -> None:
         """
-        Launch the teamplayer ROS software on a remote machine in a new tmux session.
+        Launch the teamplayer software on a remote machine in a new tmux session.
 
-        :param remote_workspace: Path to the remote workspace to run colcon in
+        :param remote_workspace: Path to the remote workspace
         :param tmux_session_name: Name of the fresh tmux session to launch the teamplayer in
         """
         super().__init__()
@@ -21,8 +21,8 @@ class Launch(AbstractTask):
 
     def _run(self, connections: Group) -> GroupResult:
         """
-        Launch the teamplayer ROS software on a remote machine in a new tmux session.
-        Fails if ROS 2 nodes are already running or
+        Launch the teamplayer software on a remote machine in a new tmux session.
+        Fails if nodes are already running or
         a tmux session called "teamplayer" is already running.
         This is, as we want to make sure, nothing else interferes with
         the newly launched teamplayer software.
@@ -30,11 +30,11 @@ class Launch(AbstractTask):
         :param connections: The connections to remote servers.
         :return: The results of the task.
         """
-        # Check if ROS 2 nodes are already running
+        # Check if nodes are already running
         node_running_results = self._check_nodes_already_running(connections)
         if not node_running_results.succeeded:
             return node_running_results
-        # Some hosts have no ROS 2 nodes already running, continuing
+        # Some hosts have no nodes already running, continuing
 
         # Check if tmux session is already running
         tmux_session_running_results = self._check_tmux_session_already_running(
@@ -49,13 +49,17 @@ class Launch(AbstractTask):
 
     def _check_nodes_already_running(self, connections: Group) -> GroupResult:
         """
-        Check if ROS 2 nodes are already running on the remote machines.
+        Check if nodes are already running on the remote machines.
 
         :param connections: The connections to remote servers.
-        :return: Results, with success if ROS 2 nodes are not already running
+        :return: Results, with success if nodes are not already running
         """
-        print_debug("Checking if ROS 2 nodes are already running")
-        cmd = f"cd {self._remote_workspace} && pixi run --environment robot ros2 node list -c"
+        print_debug("Checking if nodes are already running")
+        # Counts the running nodes without the node of the bb CLI itself. Without a zenoh router no node can run.
+        cmd = (
+            f"cd {self._remote_workspace} && "
+            "(timeout 10 pixi run --environment robot bb node list 2>/dev/null || true) | grep -v '^/bb_cli' | wc -l"
+        )
 
         print_debug(f"Calling '{cmd}'")
         try:
@@ -90,11 +94,9 @@ class Launch(AbstractTask):
             )
 
         if no_nodes_already_running_results.succeeded:
-            print_debug(
-                f"No ROS 2 nodes are already running on {self._succeeded_hosts(no_nodes_already_running_results)}"
-            )
+            print_debug(f"No nodes are already running on {self._succeeded_hosts(no_nodes_already_running_results)}")
         if no_nodes_already_running_results.failed:
-            print_error(f"ROS 2 nodes are already running on {self._failed_hosts(no_nodes_already_running_results)}")
+            print_error(f"nodes are already running on {self._failed_hosts(no_nodes_already_running_results)}")
         return no_nodes_already_running_results
 
     def _check_tmux_session_already_running(self, connections: Group) -> GroupResult:
@@ -152,7 +154,7 @@ class Launch(AbstractTask):
     def _launch_teamplayer(self, connections: Group) -> GroupResult:
         print_debug("Launching teamplayer")
         # Create tmux session
-        cmd = f"tmux new-session -d -s {self._tmux_session_name} && tmux send-keys -t {self._tmux_session_name} 'cd {self._remote_workspace} && pixi run --environment robot ros2 launch bitbots_bringup teamplayer.launch record:=true tts:=false' Enter"
+        cmd = f"tmux new-session -d -s {self._tmux_session_name} && tmux send-keys -t {self._tmux_session_name} 'cd {self._remote_workspace} && pixi run --environment robot bb launch bitbots_bringup teamplayer.launch.yaml record:=true tts:=false' Enter"
 
         print_debug(f"Calling '{cmd}'")
         try:

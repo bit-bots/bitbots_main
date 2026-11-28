@@ -1,0 +1,5 @@
+# Package without Rust or Python code (found by the launcher with `$(find bitbots_bringup)`)
+[package]
+name = "bitbots_bringup"
+version = "2.3.1"
+description = "Main launch files of the Hamburg Bit-Bots code base"

@@ -1,4 +1,3 @@
-
 import numpy as np
 from bitbots_core.msgs.geometry_msgs import Twist
 

@@ -19,7 +19,7 @@ class Configure(AbstractTaskWhichRequiresSudo):
         """
         Configure the game settings and WiFi on the given Targets with user input.
 
-        :param remote_workspace: Path to the remote workspace to run rosdep in
+        :param remote_workspace: Path to the remote workspace
         """
         super().__init__()
         self._show_status = False

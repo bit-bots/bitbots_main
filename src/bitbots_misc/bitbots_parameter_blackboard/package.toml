@@ -1,0 +1,5 @@
+# Package without Rust or Python code (found by the launcher with `$(find bitbots_parameter_blackboard)`)
+[package]
+name = "bitbots_parameter_blackboard"
+version = "2.3.1"
+description = "Global parameters: field dimensions, game settings and parameters shared by several nodes"

@@ -1,0 +1,5 @@
+# Package without Rust or Python code (found by the launcher with `$(find piplus_description)`)
+[package]
+name = "piplus_description"
+version = "2.1.2"
+description = "URDF description of the Pi Plus robot"

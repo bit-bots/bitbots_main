@@ -1,0 +1,10 @@
+[project]
+name = "dynamic_stack_decider"
+version = "0.5.3"
+description = "Dynamic Stack Decider, a lightweight architecture to create complex agents"
+requires-python = ">=3.12"
+dependencies = ["pyyaml"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"

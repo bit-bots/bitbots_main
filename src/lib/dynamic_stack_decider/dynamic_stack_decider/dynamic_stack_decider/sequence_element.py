@@ -61,7 +61,7 @@ class SequenceElement(AbstractStackElement):
         Pop a single element of the sequence
         """
         assert not self.in_last_element(), (
-            "It is not possible to pop a single element when" "the last element of the sequence is active"
+            "It is not possible to pop a single element whenthe last element of the sequence is active"
         )
         # Save the current action to return it
         popped_action = self.current_action

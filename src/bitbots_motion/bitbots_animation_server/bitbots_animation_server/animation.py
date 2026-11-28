@@ -1,5 +1,3 @@
-
-
 class Keyframe:
     """
     A pose which the robot reaches at :attr:`duration` seconds in the future.

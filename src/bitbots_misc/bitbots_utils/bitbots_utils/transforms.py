@@ -2,10 +2,10 @@ import math
 from typing import Literal
 
 import numpy as np
-from geometry_msgs.msg import Quaternion
-from ros2_numpy import msgify
 from transforms3d.euler import euler2quat, quat2euler
 from transforms3d.quaternions import mat2quat, qinverse, quat2mat, rotate_vector
+
+from bitbots_core.msgs.geometry_msgs import Quaternion
 
 
 def wxyz2xyzw(quat_wxyz: np.ndarray) -> np.ndarray:
@@ -126,4 +126,5 @@ def compute_imu_orientation_from_world(robot_quat_in_world) -> tuple[tuple[float
 
 
 def quat_from_yaw(yaw: float | int) -> Quaternion:
-    return msgify(Quaternion, wxyz2xyzw(euler2quat(yaw, 0, 0, axes="szxy")))
+    x, y, z, w = wxyz2xyzw(euler2quat(yaw, 0, 0, axes="szxy"))
+    return Quaternion(x=float(x), y=float(y), z=float(z), w=float(w))

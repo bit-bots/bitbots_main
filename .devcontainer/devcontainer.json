@@ -26,7 +26,7 @@
         "Mastermori.dsd", // DSD support
         "mohsen1.prettify-json", // JSON formatting
         "MS-CEINTL.vscode-language-pack-de", // German language pack
-        "Ranch-Hand-Robotics.rde-pack", // ROS2 development environment
+        "rust-lang.rust-analyzer", // Rust support
         "ms-python.python", // Python support
         "ms-python.vscode-pylance", // Python support
         "ms-vscode.cpptools-extension-pack", // C++ support

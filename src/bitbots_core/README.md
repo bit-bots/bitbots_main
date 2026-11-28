@@ -39,7 +39,7 @@ per-publisher sequence number, the wall time of sending, the header stamp and th
 (`meta.rs`), so latency, age and losses can be measured without decoding.
 
 **Messages.** The `.proto` files in `src/bitbots_msgs/proto` are the source of truth. They were converted from
-the ROS interfaces (`scripts/migration/msg2proto.py`), keeping comments, constants, defaults and fixed array
+the ROS interfaces (at the tag `ros2-migration-basis`), keeping comments, constants, defaults and fixed array
 sizes as custom options. Types that visualization tools render natively are Foxglove schemas: tf
 (`foxglove.FrameTransforms`), images, camera calibration, point clouds, scene updates (markers), grids (maps)
 and logs. In Rust, messages are prost structs implementing `Msg` (`stamp_ns()`, `new()` with defaults).

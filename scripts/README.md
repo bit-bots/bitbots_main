@@ -41,8 +41,8 @@ These different tasks can be performed:
     ./deploy_robots.py --sync --build nuc1 nuc2
     ```
 
-- Only build the `bitbots_utils` ROS package on the `nuc1` host:
+- Only build the `bitbots_localization` crate on the `nuc1` host:
 
     ```shell
-    ./deploy_robots.py --package bitbots_utils nuc1
+    ./deploy_robots.py --package bitbots_localization nuc1
     ```

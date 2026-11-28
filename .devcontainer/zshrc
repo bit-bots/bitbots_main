@@ -52,7 +52,7 @@ bindkey "^[[1;5D" backward-word
 export PROMPT="%K{black} 🐋 %K{blue}%F{black} %~ %f%k%F{blue}%f "  # Prefix the prompt with DOCKER
 
 # Some user instructions
-echo "Hello there! Welcome to the Bit-Bots ROS 2 development environment!"
+echo "Hello there! Welcome to the Bit-Bots development environment!"
 echo "If you just (re)build this container a few manual steps are nessessary:"
 echo "Create a ssh key with 'ssh-keygen -q -f $HOME/.ssh/id_rsa -N \"\" &&  cat $HOME/.ssh/id_rsa.pub'."
 echo "Copy the commands output and add it to your GitHub account ('https://github.com/settings/keys') (ctrl+click to open in browser)."

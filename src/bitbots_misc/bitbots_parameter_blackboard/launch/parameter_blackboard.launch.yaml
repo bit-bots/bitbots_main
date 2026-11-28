@@ -1,0 +1,20 @@
+# Global parameter blackboard (field, global parameters and game settings), read by the other nodes
+args:
+  sim: {default: "false", description: Use simulation time and the simulation settings}
+  fieldname: {default: $(if $(arg sim) hsl_kid labor), description: Field to load the parameters for}
+env:
+  BB_USE_SIM_TIME: $(arg sim)
+actions:
+  - node:
+      name: parameter_blackboard
+      exec: bitbots_blackboard_server
+      params:
+        - $(find bitbots_parameter_blackboard)/config/fields/$(arg fieldname)/config.yaml
+        - $(find bitbots_parameter_blackboard)/config/global_parameters.yaml
+        - $(find bitbots_parameter_blackboard)/config/game_settings.yaml
+        - {simulation_active: $(arg sim), field.name: $(arg fieldname)}
+      # Per robot game settings of simulated teams (one domain per robot)
+      optional_params:
+        - $(if $(arg sim) $(find bitbots_parameter_blackboard)/config/sim_game_settings_$(env BB_DOMAIN_ID 0).yaml none)
+      log_level: warn
+      respawn: true

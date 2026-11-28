@@ -3,26 +3,32 @@
 ## Workspace Overview
 
 This repository contains the Hamburg Bit-Bots software stack for RoboCup
-humanoid soccer robots. It is a ROS 2 workspace with packages for behavior,
-motion, navigation, perception, world modeling, team communication, simulation,
-robot support, shared messages, and operational tooling. Packages are grouped by
-capability under `src/`; reusable or externally maintained projects are imported
-under `src/lib`.
+humanoid soccer robots. It contains packages for behavior, motion, navigation,
+perception, world modeling, simulation, robot support, shared messages, and
+operational tooling. Packages are grouped by capability under `src/`; reusable
+or externally maintained projects are imported under `src/lib`.
 
-The stack is implemented primarily in C++ and Python, with selected Rust
-components. ROS 2 packages use `ament_cmake` or Python packaging and are built and
-tested with `colcon` through Pixi tasks. Pixi and RoboStack provide the
-reproducible ROS and development environment. Common foundational technologies
-include:
+The stack runs on `bitbots_core`, the team's own runtime (zenoh transport,
+protobuf messages, tokio, Python bindings), which replaced ROS 2. It is
+implemented in Rust and Python. Rust crates are members of the Cargo workspace in
+the repository root, Python packages are used directly from the source tree.
+Pixi provides the reproducible development environment. Common foundational
+technologies include:
 
-- ROS 2 client libraries, launch, parameters, actions, services, topics, TF, and
-  plugin infrastructure.
-- CMake, Eigen, OpenCV, and pybind11 for native robotics and vision code.
-- Python with pytest, mypy, Ruff, and ROS Python tooling.
+- `bitbots_core`: nodes, topics, services, actions, parameters, tf, clock
+  (simulation time), launch, recording, introspection, and the `bb` CLI.
+- Protobuf interfaces in `src/bitbots_msgs/proto` (prost in Rust, pyo3 classes
+  in Python).
+- nalgebra, rayon, and tokio for Rust nodes; numpy and ONNX Runtime in Python.
+- Python with pytest, mypy, and Ruff.
 - The Dynamic Stack Decider for behavior and state-machine-like control.
-- MuJoCo for simulation and ONNX Runtime for learned models where applicable.
-- pre-commit, clang-format, and cppcheck for repository-wide quality checks
+- MuJoCo for simulation, viser for the 3D visualization, and `bb-web` for web
+  based introspection.
+- pre-commit with Ruff and cargo fmt for repository-wide quality checks
   (available through Pixi).
+
+Packages that are not ported from ROS 2 yet are not part of this branch. They
+are available at the tag `ros2-migration-basis` (see `docs/migration.md`).
 
 Do not assume every package uses every technology. Inspect the affected
 package's manifests and nearby code before choosing tools or patterns.
@@ -35,8 +41,8 @@ package's manifests and nearby code before choosing tools or patterns.
   Do not perform unrelated refactors or reformat unrelated files.
 - Preserve existing user changes in a dirty worktree.
   Never discard or overwrite changes that are unrelated to the task.
-- Inspect `package.xml`, `CMakeLists.txt`, `setup.py`, and `setup.cfg` as
-  applicable before changing a package's build, dependencies, or entry points.
+- Inspect `Cargo.toml`, `pyproject.toml`, or `package.toml` as applicable before
+  changing a package's build, dependencies, or entry points.
 - Update documentation, configuration examples, and tests when changing public
   behavior, parameters, interfaces, or developer workflows.
 - When working on code comments or documentation, do not write down concrete values,
@@ -46,55 +52,55 @@ package's manifests and nearby code before choosing tools or patterns.
 
 ## Development Environment
 
-This ROS 2 workspace is managed by Pixi. Run development commands through the
-repository's Pixi environments; do not invoke `colcon`, ROS 2 tools, or formatters
-directly from the host shell.
+This workspace is managed by Pixi. Run development commands through the
+repository's Pixi environments; do not invoke `cargo`, `maturin`, the `bb` tools,
+or formatters directly from the host shell.
 
 - Use the `default` environment for normal development.
-  It contains the `ros` and `format` features.
+  It contains the `core` and `format` features.
 - Use the `format` environment only for formatting-only work.
 - Use the `robot` environment only when robot-specific dependencies are needed.
 - Prefer `pixi run -e <environment> <command>` over `pixi shell`.
   A persistent shell can become stale after environment changes.
 - Use `pixi task list` to inspect available repository tasks.
-- Do not manually `source install/setup.bash` (or `local_setup.bash`) inside a
-  Pixi environment. Pixi's shell activation already sources the workspace
-  overlay, so `ros2`, built executables, and package resolution work directly.
+- The Pixi activation (`scripts/core.plugin.sh`) puts the Python packages of the
+  workspace on `PYTHONPATH`; `bb launch` does the same for launched nodes.
 
 Common commands:
 
-- Build the workspace with `pixi run -e default build`.
-  Use the argument `--parallel-workers 2` for resource constrained environments
-  (< 8 CPU cores, < 8 GB unused RAM), but prefer the default parallelism on CI
-  and powerful developer machines.
-- Build selected packages with
-  `pixi run -e default build --packages-select <package...>`.
-- Run all tests with `pixi run -e default test`.
-- Test selected packages with
-  `pixi run -e default test --packages-select <package...>`.
+- Build all crates and the Python bindings with `pixi run -e default build`.
+- Build a single crate with `pixi run -e default build <crate>`.
+- Run all Rust and Python tests with `pixi run -e default test`.
+- Run the tests of one crate with `pixi run -e default cargo test -p <crate>` and
+  of one Python package with `pixi run -e default python -m pytest <path>`.
 - Run formatting and linting with `pixi run -e default format`.
   Review the resulting diff because this task may modify files.
 - Run one-off tools with `pixi run -e default <command>`.
-- Clean all workspace build artifacts with `pixi run -e default clean`.
-- Clean one package with `pixi run -e default clean <package>`.
+- Start the zenoh router needed for discovery between processes with
+  `pixi run -e default router`.
+- Clean all build artifacts (including `target/`) with `pixi run -e default clean`
+  and one crate with `pixi run -e default clean <crate>`.
 - Use `pixi clean` only to reset Pixi's local environment data.
   This requires downloading dependencies and rebuilding afterward.
 
-The Pixi environments provide the pinned compiler, ROS 2 installation,
-dependencies, activation variables, and workspace setup used by CI. Direct host
-commands may use incompatible installations or incomplete environment state.
+The Pixi environments provide the pinned toolchains, dependencies, activation
+variables, and workspace setup used by CI. Direct host commands may use
+incompatible installations or incomplete environment state.
 
-## Core Stack (ROS 2 migration)
+## Core Stack
 
-The stack is being migrated from ROS 2 to `bitbots_core` (Rust runtime on zenoh with protobuf messages and
-Python bindings). Read `src/bitbots_core/README.md` and `docs/migration.md` before porting or writing nodes.
+Read `src/bitbots_core/README.md` before writing or porting nodes, and
+`docs/migration.md` before porting a package from ROS 2.
 
-- Rust crates are members of the Cargo workspace in the repository root. Build and test them with
-  `pixi run -e default build-core` and `pixi run -e default test-core`.
-- Interfaces are the `.proto` files in `src/bitbots_msgs/proto`. Regenerate the Python stubs with
-  `pixi run -e default msgs` after changing them.
+- Interfaces are the `.proto` files in `src/bitbots_msgs/proto`. Regenerate the
+  Python message modules and stubs with `pixi run -e default msgs` after changing
+  them, and rebuild the affected crates and the Python bindings.
 - Node logic must use the node clock. Raw OS time is forbidden by `clippy.toml`.
-- Launch files of ported packages are `launch/*.launch.yaml` (`bb launch`).
+- Parameters are declared statically (`#[derive(Params)]` in Rust, dataclasses
+  with `param()` in Python).
+- Launch files are `launch/*.launch.yaml` (`bb launch <package> <file>`).
+- To port a package, read its original at the tag `ros2-migration-basis`, keep
+  its algorithms and behavior, and only replace the ROS 2 interfaces.
 
 ## Dependencies
 
@@ -108,22 +114,24 @@ Python bindings). Read `src/bitbots_core/README.md` and `docs/migration.md` befo
 - Keep version constraints consistent with neighboring entries and explain any
   new pin or upper bound in a comment when it is not self-evident.
 
-## ROS Packages
+## Packages
 
-- Follow the package's existing Python or CMake structure rather than creating a
+- Follow the package's existing Rust or Python structure rather than creating a
   new layout.
-- Keep `package.xml`, build-system declarations, exports, and runtime imports in
-  sync when adding or removing dependencies.
-- When changing a message, service, or action definition, identify and rebuild
-  the interface package and affected consumers. Update mocks, tests, and
-  documentation that depend on the interface.
-- For packages using `generate_parameter_library`, edit the source parameter
-  definition rather than generated headers or installed output.
+- Packages are found by their manifest: `Cargo.toml` (Rust crate, also listed as a
+  workspace member in the root `Cargo.toml`), `pyproject.toml` (Python package
+  with a module of the same name), or `package.toml` (no code, e.g. robot
+  descriptions, animations, configuration, launch files).
+- Keep manifests, workspace membership, and runtime imports in sync when adding
+  or removing dependencies.
+- When changing a protobuf interface, identify and rebuild the consumers. Update
+  mocks, tests, and documentation that depend on the interface.
 - Reuse existing launch patterns and substitutions. Keep launch argument,
   parameter, topic, and namespace names consistent across launch files, config
-  files, and node declarations.
-- When editing or creating launch files, consider whether there is a need for passing
-  through the `use_sim_time` parameter. Most packages should support simulation time.
+  files, and parameter declarations.
+- When editing or creating launch files, consider whether simulation time
+  (`BB_USE_SIM_TIME`, usually from a `sim` argument) has to be passed through.
+  Most packages should support simulation time.
 
 ## Configuration
 
@@ -138,8 +146,8 @@ Python bindings). Read `src/bitbots_core/README.md` and `docs/migration.md` befo
 
 ## Generated Files
 
-- Do not manually edit files marked as generated or files produced in `build/`,
-  `install/`, or `log/`.
+- Do not manually edit files marked as generated or files produced in `target/`
+  (e.g. the Python message modules and stubs generated by `pixi run msgs`).
 - Locate and edit the source schema, parameter definition, model, or generator,
   then regenerate output through the repository's normal tooling.
 - Treat lockfiles as generated artifacts, but commit their updates when an
@@ -204,5 +212,5 @@ Several robot behaviors use the Dynamic Stack Decider (DSD). Read
 - Keep decision result strings consistent with branches in the corresponding
   `.dsd` file. Decision results conventionally use uppercase names.
 - Validate DSD changes with the package's parsing test, such as
-  `test_dsd_file.py` or `test_dsd_valid.py`, through the selected-package Pixi
-  test command.
+  `test_dsd_valid.py`, e.g.
+  `pixi run -e default python -m pytest src/bitbots_motion/bitbots_hcm/test`.

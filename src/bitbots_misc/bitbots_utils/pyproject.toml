@@ -1,0 +1,10 @@
+[project]
+name = "bitbots_utils"
+version = "2.3.1"
+description = "Utilities shared by several packages (rotations, fused angles, performance timing)"
+requires-python = ">=3.12"
+dependencies = ["bitbots_core", "numpy", "transforms3d", "beartype"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"

@@ -2,7 +2,6 @@
 authors = ["Florian Vahl <7vahl@informatik.uni-hamburg.de>"]
 channels = [
     "https://data.bit-bots.de/conda-misc/output/",  # For self hosted misc (non-ROS, neural network weights, ...) packages
-    "robostack-jazzy", # Robostack jazzy channel for ROS packages
     "conda-forge"  # General conda-forge channel
 ]
 name = "bitbots_main"
@@ -11,7 +10,6 @@ preview = ["pixi-build"]
 version = "0.1.0"
 
 [tasks]
-zenoh = "ros2 run rmw_zenoh_cpp rmw_zenohd"
 sim = {cmd = "bb launch bitbots_bringup sim_motion.launch.yaml", description = "Starts the MuJoCo simulation with the motion stack (core stack). Drive with: python src/bitbots_misc/bitbots_teleop/scripts/teleop_keyboard.py"}
 viz = {cmd = "python -m bitbots_viz", cwd = "src/bitbots_misc/bitbots_viz", description = "Starts the viser based 3D visualization on http://localhost:8080 (replaces RViz2)."}
 web = {cmd = "bb-web", description = "Starts the web based introspection on http://localhost:8090 (replaces rqt)."}
@@ -25,41 +23,27 @@ format = {cmd = "sh -c 'pre-commit run --all-files --hook-stage \"${PRE_COMMIT_S
 cmd = "python src/bitbots_msgs/codegen/gen_stubs.py && cargo run --quiet -p bitbots_core_py --bin stub_gen"
 description = "Generates the Python message modules and type stubs (messages from the protobuf schemas, runtime via pyo3-stub-gen)."
 
-[tasks.build-core]
-cmd = "cargo build --release --workspace && maturin develop --uv --release -m src/bitbots_core/bitbots_core_py/Cargo.toml"
-depends-on = ["msgs"]
-description = "Builds all Rust crates of the core stack and installs the Python bindings (editable)."
-
-[tasks.test-core]
-cmd = "cargo test --workspace && python -m pytest -q src/bitbots_core/bitbots_core_py/test"
-depends-on = ["build-core"]
-description = "Runs the Rust and Python tests of the core stack."
-
 [tasks.build]
-# Skipping ZED-camera related packages as they require a local installation of the ZED SDK.
-# Use broad warnings and treat them as errors for repository code.
-# C++ also enables pedantic diagnostics. C keeps pedantic diagnostics non-fatal because ROS generators emit C code
-# that is not pedantic-clean.
-cmd = "colcon build --symlink-install --packages-skip zed_wrapper zed_components zed_msgs zed_ros2 --cmake-args -G 'Unix Makefiles' -DCMAKE_C_FLAGS='-Wall -Wextra -Werror -Wno-error=pedantic' -DCMAKE_CXX_FLAGS='-Wall -Wextra -Wpedantic -Werror' "
-description = "Builds all ROS 2 packages. Add --packages-select <package names> to build specific packages."
-
-[feature.robot.tasks.build]
-cmd = "colcon build --symlink-install --cmake-args -G 'Unix Makefiles' -DCMAKE_C_FLAGS='-Wall -Wextra -Wno-error=pedantic' -DCMAKE_CXX_FLAGS='-Wall -Wextra -Wpedantic' "
-description = "Builds all ROS 2 packages. Add --packages-select <package names> to build specific packages."
-
-[tasks.clean]
-cmd = "rm -rf 'build/{{ package }}' 'install/{{ package }}' {{ 'log' if not package }}"
+# Without a package: all Rust crates and the Python bindings (editable). With a package: only that crate.
+cmd = "{{ 'cargo build --release -p ' + package if package else 'cargo build --release --workspace && maturin develop --uv --release -m src/bitbots_core/bitbots_core_py/Cargo.toml' }}"
 args = [{ arg = "package", default = "" }]
-description = "Cleans build and install files for all ROS 2 packages or a specific one if given."
+depends-on = ["msgs"]
+description = "Builds the Rust crates and installs the Python bindings of the core runtime (editable). Python packages need no build."
 
 [tasks.test]
-description = "Runs tests for all ROS 2 packages. Pass additional colcon args (e.g. --packages-select)"
-# Skipping packages in the src/lib directory as they are not "our" responsibility. They should be tested separately in their own repositories.
-cmd = "colcon test --parallel-workers 1 --event-handlers console_direct+ --return-code-on-test-failure --packages-skip audio_common domain_bridge humanoid_base_footprint ipm_image_node soccer_ipm zed_wrapper zed_components zed_msgs zed_ros2 launch launch_pytest launch_testing"
+cmd = "cargo test --workspace && python -m pytest -q src scripts/deploy/tests"
+depends-on = ["build"]
+description = "Runs the Rust and Python tests."
+
+[tasks.clean]
+# Cleaning everything also removes the cargo target directory and leftovers of the former colcon build
+cmd = "{{ 'cargo clean --release -p ' + package if package else 'rm -rf target build install log' }}"
+args = [{ arg = "package", default = "" }]
+description = "Cleans the build files of all packages or of the given crate."
 
 [tasks.sit]
 description = "Sits the robot down."
-cmd = "ros2 service call /sit std_srvs/srv/Empty"
+cmd = "bb service call /sit std_srvs.Empty"
 
 [dependencies]
 # Base dependencies
@@ -69,13 +53,13 @@ python = "==3.12.1, <3.13"
 readline = ">=8.2.999"  # This is needed because we want to install an empty readline package from our models channel that leads to the system version being used. Otherwise we might have a mismatch between bash (often accessed globally ignoring the env) and readline (provided by the env)  breaking everything.
 
 [feature.core.dependencies]
-# Rust + Python core stack (replaces ROS 2, see docs/migration.md)
+# Rust + Python core stack (see src/bitbots_core/README.md)
 rust = ">=1.90,<2"  # Cargo toolchain for the workspace crates
 maturin = ">=1.9,<2"  # Builds the pyo3 Python bindings of the core runtime
 viser = ">=1.1,<2"  # Web-based 3D visualization (replaces RViz2)
 yourdfpy = ">=0.0.60,<0.1"  # URDF loading for the robot model in the viser visualization
 
-# Misc dependencies for our ROS 2 packages
+# Misc dependencies of our packages (including the ones that are not ported from ROS 2 yet)
 alsa-plugins = ">=1.2.12,<2"
 beartype = ">=0.22.6,<0.23"
 breathe = ">=4.36.0,<5"
@@ -120,7 +104,6 @@ pytest = ">=9.0.1,<9.1"  # Constraint to avoid issues with pytest 9.1 and newer,
 pytest-mock = ">=3.15.1,<4"
 pyyaml = ">=6.0.3,<7"
 rich = ">=14.2.0,<15"
-rospkg = ">=1.6.0,<2"
 rsync = ">=3.4.3,<4"
 ruff = ">=0.14.6,<0.15"
 scipy = ">=1.17.1,<2"
@@ -132,75 +115,6 @@ yaml-cpp = ">=0.8.0,<0.9"
 regex = ">=2026.4.4,<2027"
 onnxruntime = ">=1.24.2,<2"  # CPU Onnxruntime for python (motion, tts, ...)
 libonnxruntime-webgpu = ">=1.24.3,<2"  # GPU onnxruntime for cpp (self compiled)
-
-# Official ROS 2 packages
-colcon-common-extensions = ">=0.3.0,<0.4"
-colcon-notification = ">=0.3.0,<0.4"
-ros-jazzy-action-msgs = ">=2.0.3,<3"
-ros-jazzy-ament-cmake = ">=2.5.4,<3"
-ros-jazzy-ament-cmake-clang-format = ">=0.17.3,<0.18"
-ros-jazzy-ament-cmake-mypy = ">=0.17.3,<0.18"
-ros-jazzy-ament-copyright = ">=0.17.3,<0.18"
-ros-jazzy-ament-flake8 = ">=0.17.3,<0.18"
-ros-jazzy-ament-mypy = ">=0.17.3,<0.18"
-ros-jazzy-ament-pep257 = ">=0.17.3,<0.18"
-ros-jazzy-backward-ros = ">=1.0.8,<2"
-ros-jazzy-builtin-interfaces = ">=2.0.3,<3"
-ros-jazzy-camera-info-manager = ">=5.1.7,<6"
-ros-jazzy-control-toolbox = ">=4.7.1,<5"
-ros-jazzy-controller-interface = ">=4.37.0,<5"
-ros-jazzy-controller-manager = ">=4.37.0,<5"
-ros-jazzy-cv-bridge = ">=4.1.0,<5"
-ros-jazzy-demo-nodes-cpp = ">=0.33.7,<0.34"
-ros-jazzy-desktop = ">=0.11.0,<0.12"
-ros-jazzy-diagnostic-aggregator = ">=4.2.6,<5"
-ros-jazzy-diagnostic-msgs = ">=5.3.6,<6"
-ros-jazzy-foxglove-bridge = ">=3.2,<4"
-ros-jazzy-generate-parameter-library = ">=0.6.0,<0.7"
-ros-jazzy-geometry-msgs = ">=5.3.6,<6"
-ros-jazzy-hardware-interface = ">=4.37.0,<5"
-ros-jazzy-image-proc = ">=5.0.11,<6"
-ros-jazzy-image-publisher = ">=5.0.11,<6"
-ros-jazzy-image-transport = ">=5.1.7,<6"
-ros-jazzy-joint-state-publisher = ">=2.4.0,<3"
-ros-jazzy-joint-state-publisher-gui = ">=2.4.0,<3"
-ros-jazzy-moveit-core = ">=2.12.3,<3"
-ros-jazzy-nav-msgs = ">=5.3.6,<6"
-ros-jazzy-plotjuggler = ">=3.10.11,<4"
-ros-jazzy-plotjuggler-ros = ">=2.3.1,<3"
-ros-jazzy-pluginlib = ">=5.4.2,<6"
-ros-jazzy-rclpy = ">=7.1.5,<8"
-ros-jazzy-robot-state-publisher = ">=3.3.3,<4"
-ros-jazzy-ros2launch = ">=0.26.9,<0.27"
-ros-jazzy-rosbag2 = ">=0.26.9,<0.27"
-ros-jazzy-rosbridge-suite = ">=2.3.0,<3"
-ros-jazzy-rosgraph-msgs = ">=2.0.3,<3"
-ros-jazzy-rosidl-default-generators = ">=1.6.0,<2"
-ros-jazzy-rosidl-default-runtime = ">=1.6.0,<2"
-ros-jazzy-rosidl-runtime-c = ">=4.6.7,<5"
-ros-jazzy-rqt-gui = ">=1.6.0,<2"
-ros-jazzy-rqt-gui-py = ">=1.6.0,<2"
-ros-jazzy-sensor-msgs = ">=5.3.6,<6"
-ros-jazzy-std-msgs = ">=5.3.6,<6"
-ros-jazzy-std-srvs = ">=5.3.6,<6"
-ros-jazzy-test-msgs = ">=2.0.3,<3"
-ros-jazzy-tf-transformations = ">=1.1.0,<2"
-ros-jazzy-tf2 = ">=0.36.14,<0.37"
-ros-jazzy-tf2-eigen = ">=0.36.14,<0.37"
-ros-jazzy-tf2-geometry-msgs = ">=0.36.14,<0.37"
-ros-jazzy-tf2-ros = ">=0.36.14,<0.37"
-ros-jazzy-topic-tools = ">=1.3.3,<2"
-ros-jazzy-trajectory-msgs = ">=5.3.6,<6"
-ros-jazzy-transmission-interface = ">=4.37.0,<5"
-ros-jazzy-urdf = ">=2.10.0,<3"
-ros-jazzy-urdfdom-py = ">=1.2.1,<2"
-ros-jazzy-vision-msgs = ">=4.1.1,<5"
-ros-jazzy-vision-opencv = ">=4.1.0,<5"
-ros-jazzy-visualization-msgs = ">=5.3.6,<6"
-ros-jazzy-xacro = ">=2.1.1,<3"
-ros-jazzy-rqt-robot-monitor = ">=1.0.6,<2"
-ros-jazzy-web-video-server = ">=3.0.0,<4"
-ros-jazzy-rmw-zenoh-cpp = ">=0.2.9,<0.3"
 
 # Neural network models / data packages
 bitbots_model_2026_07_02_flo_yoeo_rf_detr_wm_torso_extension = ">=1.0.0,<2"
@@ -223,33 +137,24 @@ cppcheck = ">=2.18.3,<2.20"
 pre-commit = ">=4.4.0,<5"
 
 [feature.core.pypi-dependencies]
-# These are are pypi dependencies needed for our ROS 2 packages
+# PyPI dependencies of our packages
 construct = ">=2.10.56, <3"
 syrupy = ">=5.0.0, <6"
 exhale = ">=0.3.7, <0.4"
 mjviser = ">=0.0.12, <0.0.15"
 
 [feature.robot.dependencies]
-ros-jazzy-nmea-msgs = ">=2.1.0,<3"
-ros-jazzy-geographic-msgs = ">=1.0.6,<2"
-ros-jazzy-robot-localization = ">=3.8.3,<4"
 # These are only needed on the robot
 
 
 [feature.core.activation.env]
-#ROS_AUTOMATIC_DISCOVERY_RANGE = "LOCALHOST"
-RCUTILS_COLORIZED_OUTPUT = "1"
-RCUTILS_CONSOLE_OUTPUT_FORMAT="[{severity}] [{name}]: {message} ({function_name}() at {file_name}:{line_number})"
-RMW_IMPLEMENTATION = "rmw_zenoh_cpp"
-COLCON_LOG_LEVEL = "30"
-PYTHONWARNINGS="ignore:::setuptools.command.install,ignore:::setuptools.command.easy_install,ignore:::pkg_resources,ignore:easy_install command is deprecated,ignore:setup.py install is deprecated,ignore:pkg_resources:DeprecationWarning"
 ALSA_PLUGIN_DIR = "/usr/lib/x86_64-linux-gnu/alsa-lib"
+PYTHONNOUSERSITE = "1"  # Packages in ~/.local must not shadow the ones of the environment
 
 
 [feature.core.activation]
 scripts = [
-    "install/setup.sh",
-    "scripts/ros.plugin.sh",
+    "scripts/core.plugin.sh",  # Python packages of the workspace on PYTHONPATH, aliases
 ]
 
 [environments]

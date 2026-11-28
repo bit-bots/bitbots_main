@@ -1,0 +1,10 @@
+[project]
+name = "bitbots_tts"
+version = "2.0.0"
+description = "Helper to request speech output"
+requires-python = ">=3.12"
+dependencies = ["bitbots_core", "beartype"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
