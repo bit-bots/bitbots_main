@@ -10,13 +10,13 @@ import os
 from os import walk
 from os.path import abspath, dirname, exists, join, normpath
 
-from ament_index_python import get_package_share_directory
+from bitbots_core.paths import find_package
 
 
 class ResourceManager:
     def __init__(self, robot_type: str):
         # Get the path to the animations folder
-        self.basepath = abspath(os.path.join(get_package_share_directory(robot_type + "_animations"), "animations"))
+        self.basepath = abspath(os.path.join(find_package(robot_type + "_animations"), "animations"))
 
         self.cache: dict[str, str] = {}
         self.files: list[str] = []

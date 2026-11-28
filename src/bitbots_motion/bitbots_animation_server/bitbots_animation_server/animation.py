@@ -1,4 +1,3 @@
-from typing import Optional
 
 
 class Keyframe:
@@ -16,10 +15,10 @@ class Keyframe:
     def __init__(
         self,
         goals,
-        torque: Optional[dict[str, float]] = None,
+        torque: dict[str, float] | None = None,
         duration: float = 1.0,
         pause: float = 0.0,
-        stabilization_functions: Optional[dict[str, str]] = None,
+        stabilization_functions: dict[str, str] | None = None,
     ):
         self.duration = float(duration)
         self.pause = float(pause)

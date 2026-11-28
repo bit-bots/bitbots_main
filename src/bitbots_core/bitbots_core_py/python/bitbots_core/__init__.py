@@ -337,6 +337,11 @@ class GoalHandle:
         return self._native.goal
 
     @property
+    def id(self) -> int:
+        """Unique id of the goal."""
+        return self._native.id
+
+    @property
     def is_cancel_requested(self) -> bool:
         return self._native.is_cancel_requested
 
@@ -651,13 +656,18 @@ class Node:
         execute: Callable[[GoalHandle], Any],
         goal_callback: Callable[[Any], bool] | None = None,
     ) -> None:
-        """Serves an action. ``execute(goal_handle)`` runs in its own thread per goal. It finishes the goal with
+        """Serves an action. ``execute(goal_handle)`` (a function or coroutine function) runs in its own thread per
+        goal. It finishes the goal with
         ``succeed``/``abort``/``canceled`` or returns the result (see :class:`GoalHandle`); otherwise the goal is
         aborted when it returns. ``goal_callback(goal) -> bool`` can reject goals before they are executed."""
 
         def run(native: Any) -> None:
             handle = GoalHandle(native)
-            handle._complete(execute(handle))
+            result = execute(handle)
+            if inspect.iscoroutine(result):
+                # Coroutine execute callbacks (like rclpy async callbacks) run on an event loop of the goal thread
+                result = asyncio.run(result)
+            handle._complete(result)
 
         self._native.create_action_server(name, action_type.TYPE_NAME, run, goal_callback)
 

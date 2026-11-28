@@ -1,0 +1,9 @@
+args:
+  sim: {default: "false", description: Use simulation time}
+env:
+  BB_USE_SIM_TIME: $(arg sim)
+actions:
+  - node:
+      name: animation_server
+      python: bitbots_animation_server.animation_node
+      respawn: true

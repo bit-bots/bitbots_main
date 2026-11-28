@@ -1,0 +1,13 @@
+[project]
+name = "bitbots_animation_server"
+version = "1.0.0"
+description = "Plays keyframe animations (action server)"
+requires-python = ">=3.12"
+dependencies = ["bitbots_core", "bitbots_splines", "numpy", "simpleeval"]
+
+[project.scripts]
+animation_node = "bitbots_animation_server.animation_node:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"

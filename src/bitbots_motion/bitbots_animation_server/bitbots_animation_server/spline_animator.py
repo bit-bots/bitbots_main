@@ -1,10 +1,13 @@
 import math
 from copy import deepcopy
+from typing import Any
 
+from bitbots_core.msgs.sensor_msgs import JointState
 from bitbots_splines.smooth_spline import SmoothSpline
-from rclpy.clock import Clock
-from rclpy.impl.rcutils_logger import RcutilsLogger as Logger
-from sensor_msgs.msg import JointState
+
+from bitbots_core import Clock
+
+Logger = Any
 
 from bitbots_animation_server.animation import Animation
 
