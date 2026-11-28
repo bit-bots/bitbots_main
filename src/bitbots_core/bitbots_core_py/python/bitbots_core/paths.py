@@ -6,7 +6,8 @@ import functools
 import os
 from pathlib import Path
 
-_MARKERS = ("Cargo.toml", "pyproject.toml", "package.xml", "setup.py")
+# Rust crates, Python packages and packages without code (same as the launcher)
+_MARKERS = ("Cargo.toml", "pyproject.toml", "package.toml")
 _SKIP = {"target", "build", "install", "log", "node_modules", "__pycache__"}
 
 
@@ -27,7 +28,7 @@ def workspace_root() -> Path:
 
 @functools.cache
 def _index() -> dict[str, Path]:
-    index: dict[str, Path] = {}
+    dirs: list[Path] = []
     stack = [workspace_root() / "src"]
     while stack:
         d = stack.pop()
@@ -36,8 +37,12 @@ def _index() -> dict[str, Path]:
         except OSError:
             continue
         if any((d / m).exists() for m in _MARKERS):
-            index.setdefault(d.name, d)
+            dirs.append(d)
         stack += [e for e in entries if e.is_dir() and not e.name.startswith(".") and e.name not in _SKIP]
+    # Sorted, so the outermost directory of a name wins (e.g. a repository containing a package of its name)
+    index: dict[str, Path] = {}
+    for d in sorted(dirs):
+        index.setdefault(d.name, d)
     return index
 
 

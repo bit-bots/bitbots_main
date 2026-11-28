@@ -28,8 +28,9 @@
 //!
 //! Substitutions: `$(arg name)`, `$(env NAME [default])`, `$(find package)`, `$(eq a b)`, `$(not x)`,
 //! `$(and a b)`, `$(or a b)`, `$(if cond then else)`. Conditions (`if`/`unless`) accept `true/false/1/0`.
-//! Node options: `name`, `exec` or `python`, `args`, `params`, `remap`, `namespace`, `env`, `respawn`,
-//! `respawn_delay`, `required`, `rt_priority`, `cpus`, `log_level`, `if`, `unless`.
+//! Node options: `name`, `exec` or `python`, `args`, `params`, `optional_params` (parameter files that are only
+//! loaded if they exist, e.g. per robot overrides), `remap`, `namespace`, `env`, `respawn`, `respawn_delay`,
+//! `required`, `rt_priority`, `cpus`, `log_level`, `if`, `unless`.
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -66,17 +67,19 @@ pub fn workspace_root() -> PathBuf {
     }
 }
 
-fn package_index() -> &'static HashMap<String, PathBuf> {
-    static INDEX: OnceLock<HashMap<String, PathBuf>> = OnceLock::new();
-    INDEX.get_or_init(|| {
-        let mut index = HashMap::new();
+/// Files that mark a package directory: Rust crates, Python packages and packages without code (`package.toml`)
+pub const PACKAGE_MARKERS: [&str; 3] = ["Cargo.toml", "pyproject.toml", "package.toml"];
+
+/// All package directories below `src` (in a stable order)
+fn package_dirs() -> &'static [PathBuf] {
+    static DIRS: OnceLock<Vec<PathBuf>> = OnceLock::new();
+    DIRS.get_or_init(|| {
+        let mut dirs = Vec::new();
         let mut stack = vec![workspace_root().join("src")];
         while let Some(dir) = stack.pop() {
             let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-            let is_package =
-                ["Cargo.toml", "pyproject.toml", "package.xml", "setup.py"].iter().any(|f| dir.join(f).exists());
-            if is_package && let Some(name) = dir.file_name().and_then(|n| n.to_str()) {
-                index.entry(name.to_string()).or_insert_with(|| dir.clone());
+            if PACKAGE_MARKERS.iter().any(|f| dir.join(f).exists()) {
+                dirs.push(dir.clone());
             }
             for entry in entries.flatten() {
                 let path = entry.path();
@@ -88,6 +91,21 @@ fn package_index() -> &'static HashMap<String, PathBuf> {
                 {
                     stack.push(path);
                 }
+            }
+        }
+        dirs.sort();
+        dirs
+    })
+}
+
+fn package_index() -> &'static HashMap<String, PathBuf> {
+    static INDEX: OnceLock<HashMap<String, PathBuf>> = OnceLock::new();
+    INDEX.get_or_init(|| {
+        let mut index = HashMap::new();
+        // Sorted, so the outermost directory of a name wins (e.g. a repository containing a package of its name)
+        for dir in package_dirs() {
+            if let Some(name) = dir.file_name().and_then(|n| n.to_str()) {
+                index.entry(name.to_string()).or_insert_with(|| dir.clone());
             }
         }
         index
@@ -102,15 +120,13 @@ pub fn find_package(name: &str) -> Result<PathBuf> {
         .ok_or_else(|| anyhow!("Package '{name}' not found in {}", workspace_root().join("src").display()))
 }
 
-/// Directories of all Python packages of the workspace (containing `<name>/__init__.py`)
+/// Directories of all Python packages of the workspace (package directories containing `<name>/__init__.py`)
 pub fn python_roots() -> Vec<String> {
-    let mut roots: Vec<String> = package_index()
+    package_dirs()
         .iter()
-        .filter(|(name, dir)| dir.join(name).join("__init__.py").exists())
-        .map(|(_, dir)| dir.display().to_string())
-        .collect();
-    roots.sort();
-    roots
+        .filter(|dir| dir.file_name().is_some_and(|name| dir.join(name).join("__init__.py").exists()))
+        .map(|dir| dir.display().to_string())
+        .collect()
 }
 
 /// Resolves an executable: cargo binaries of the workspace (newest of release/debug), then `PATH`
@@ -277,8 +293,9 @@ struct ArgDecl {
 
 #[derive(Debug, Deserialize, Default)]
 struct LaunchFile {
+    /// In declaration order, so defaults can refer to the arguments declared before them
     #[serde(default)]
-    args: BTreeMap<String, ArgDecl>,
+    args: serde_yaml_ng::Mapping,
     #[serde(default)]
     env: BTreeMap<String, Yaml>,
     #[serde(default)]
@@ -370,6 +387,14 @@ fn node_spec(map: &serde_yaml_ng::Mapping, scope: &Scope) -> Result<NodeSpec> {
                     }
                 }
                 other => args.extend(["--params-file".into(), yaml_to_string(&other)]),
+            }
+        }
+    }
+    if let Some(Yaml::Sequence(files)) = map.get("optional_params") {
+        for f in files {
+            let file = substitute(&yaml_to_string(f), scope)?;
+            if Path::new(&file).is_file() {
+                args.extend(["--params-file".into(), file]);
             }
         }
     }
@@ -479,8 +504,12 @@ fn load_into(path: &Path, given: &BTreeMap<String, String>, parent: &Scope, out:
         namespace: parent.namespace.clone(),
         file: path.to_path_buf(),
     };
+    let mut declared = Vec::new();
     for (name, decl) in &file.args {
-        let value = match given.get(name) {
+        let name = yaml_to_string(name);
+        let decl: ArgDecl = serde_yaml_ng::from_value(decl.clone())
+            .with_context(|| format!("Invalid declaration of argument '{name}' in {}", path.display()))?;
+        let value = match given.get(&name) {
             Some(v) => v.clone(),
             None => match &decl.default {
                 Some(d) => substitute(&yaml_to_string(d), &scope)?,
@@ -488,9 +517,10 @@ fn load_into(path: &Path, given: &BTreeMap<String, String>, parent: &Scope, out:
             },
         };
         scope.args.insert(name.clone(), value);
+        declared.push(name);
     }
     for name in given.keys() {
-        if !file.args.contains_key(name) {
+        if !declared.contains(name) {
             eprintln!("Warning: argument '{name}' is not declared by {}", path.display());
         }
     }
@@ -715,5 +745,46 @@ mod tests {
         assert!(specs[1].args.contains(&"/robot".to_string()));
         let sim = load(&outer, &BTreeMap::from([("sim".to_string(), "true".to_string())])).unwrap();
         assert_eq!(sim.len(), 1);
+    }
+
+    #[test]
+    fn defaults_can_use_earlier_arguments() {
+        let dir = std::env::temp_dir().join(format!("bb_launch_defaults_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("defaults.launch.yaml");
+        // `sim` sorts after `field`, the declaration order decides
+        std::fs::write(
+            &file,
+            "args:\n  sim: {default: 'false'}\n  field: {default: $(if $(arg sim) hsl_kid labor)}\nactions:\n  - node: {name: a, exec: /bin/true, params: [{field: $(arg field)}]}\n",
+        )
+        .unwrap();
+        let field = |args: &[(&str, &str)]| {
+            let given = args.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            load(&file, &given).unwrap()[0].args.clone()
+        };
+        assert!(field(&[]).contains(&"field:=\"labor\"".to_string()));
+        assert!(field(&[("sim", "true")]).contains(&"field:=\"hsl_kid\"".to_string()));
+        assert!(field(&[("sim", "true"), ("field", "x")]).contains(&"field:=\"x\"".to_string()));
+    }
+
+    #[test]
+    fn optional_params_are_loaded_only_if_they_exist() {
+        let dir = std::env::temp_dir().join(format!("bb_launch_optional_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let existing = dir.join("existing.yaml");
+        std::fs::write(&existing, "a: 1\n").unwrap();
+        let file = dir.join("optional.launch.yaml");
+        std::fs::write(
+            &file,
+            format!(
+                "actions:\n  - node: {{name: a, exec: /bin/true, optional_params: [{}, {}]}}\n",
+                existing.display(),
+                dir.join("missing.yaml").display()
+            ),
+        )
+        .unwrap();
+        let specs = load(&file, &BTreeMap::new()).unwrap();
+        let files: Vec<&String> = specs[0].args.windows(2).filter(|w| w[0] == "--params-file").map(|w| &w[1]).collect();
+        assert_eq!(files, vec![&existing.display().to_string()]);
     }
 }
