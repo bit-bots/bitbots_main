@@ -1,0 +1,15 @@
+# Head mover with the parameter blackboard and the robot description
+args:
+  sim: {default: "false", description: Use simulation time}
+env:
+  BB_USE_SIM_TIME: $(arg sim)
+actions:
+  - include:
+      file: $(find bitbots_parameter_blackboard)/launch/parameter_blackboard.launch.yaml
+      args: {sim: $(arg sim)}
+  - include:
+      file: $(find bitbots_robot_description)/launch/load_robot_description.launch.yaml
+      args: {sim: $(arg sim)}
+  - include:
+      file: $(find bitbots_head_mover)/launch/head_mover.launch.yaml
+      args: {sim: $(arg sim)}

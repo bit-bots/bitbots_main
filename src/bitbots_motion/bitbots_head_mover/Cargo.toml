@@ -1,0 +1,16 @@
+[package]
+name = "bitbots_head_mover"
+description = "Head movement: search patterns, ball tracking and the look at action"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "move_head"
+path = "src/main.rs"
+
+[dependencies]
+bitbots_core.workspace = true
+tokio.workspace = true
+anyhow.workspace = true
+tracing.workspace = true

@@ -462,6 +462,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "bitbots_head_mover"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bitbots_core",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "bitbots_launch"
 version = "0.1.0"
 dependencies = [
