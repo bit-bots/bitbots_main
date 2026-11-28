@@ -9,9 +9,12 @@ actions:
       name: motion_odometry
       exec: motion_odometry
       params:
-        - $(find bitbots_odometry)/config/odometry_config_$(arg robot_name).yaml
+        - $(find bitbots_odometry)/config/odometry_config_default.yaml
         - base_link_frame: $(arg tf_prefix)base_link
           r_sole_frame: $(arg tf_prefix)r_sole
           l_sole_frame: $(arg tf_prefix)l_sole
           odom_frame: $(arg tf_prefix)odom
+      # Robot specific scaling, if there is a configuration for the robot
+      optional_params:
+        - $(find bitbots_odometry)/config/odometry_config_$(arg robot_name).yaml
       respawn: true

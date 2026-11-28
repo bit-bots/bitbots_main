@@ -7,4 +7,5 @@ actions:
   - node:
       name: bitbots_path_planning
       python: bitbots_path_planning.path_planning
-      params: [$(find bitbots_path_planning)/config/path_planning_parameters_$(arg robot_name).yaml]
+      # Robot specific parameters, if there is a configuration for the robot
+      optional_params: [$(find bitbots_path_planning)/config/path_planning_parameters_$(arg robot_name).yaml]

@@ -63,6 +63,19 @@ fn env_flag(name: &str) -> Option<bool> {
     std::env::var(name).ok().map(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
 }
 
+/// Whether a zenoh endpoint (e.g. `tcp/172.20.1.15:7447`) is on this host: a loopback address or an address of one of
+/// the host's interfaces (checked by binding a socket to it)
+fn endpoint_is_local(endpoint: &str) -> bool {
+    use std::net::{ToSocketAddrs, UdpSocket};
+    let address = endpoint.split_once('/').map_or(endpoint, |(_, a)| a);
+    let address = address.split('#').next().unwrap_or(address);
+    let Ok(resolved) = address.to_socket_addrs() else {
+        // Unresolvable: assume local, so the default topology is kept
+        return true;
+    };
+    resolved.into_iter().any(|a| a.ip().is_loopback() || UdpSocket::bind((a.ip(), 0)).is_ok())
+}
+
 /// Builds the zenoh configuration from the environment (`tool`: see [`ContextOptions::tool`])
 pub fn zenoh_config_from_env(tool: bool) -> Result<zenoh::Config> {
     if let Ok(path) = std::env::var(env::ZENOH_CONFIG) {
@@ -79,6 +92,19 @@ pub fn zenoh_config_from_env(tool: bool) -> Result<zenoh::Config> {
         set(&mut config, "mode", "\"client\"".into())?;
         set(&mut config, "connect/endpoints", serde_json::to_string(&endpoints)?)?;
         set(&mut config, "scouting/multicast/enabled", "false".into())?;
+        set(&mut config, "timestamping/enabled", "{ router: true, peer: true, client: true }".into())?;
+        return Ok(config);
+    }
+    // A process whose router runs on another host (e.g. a developer machine bound to a robot) cannot be reached
+    // directly by the peers there (they only listen on the loopback interface), so it joins as a client and
+    // communicates through the router. As a peer, its loopback address would be gossiped to the peers of the
+    // other host, which would try to connect to it forever.
+    if !endpoints.is_empty() && !endpoints.iter().any(|e| endpoint_is_local(e)) {
+        set(&mut config, "mode", "\"client\"".into())?;
+        set(&mut config, "connect/endpoints", serde_json::to_string(&endpoints)?)?;
+        set(&mut config, "scouting/multicast/enabled", "false".into())?;
+        set(&mut config, "connect/timeout_ms", "{ router: -1, peer: -1, client: -1 }".into())?;
+        set(&mut config, "connect/exit_on_failure", "{ router: false, peer: false, client: false }".into())?;
         set(&mut config, "timestamping/enabled", "{ router: true, peer: true, client: true }".into())?;
         return Ok(config);
     }
@@ -228,5 +254,19 @@ impl Context {
             .encoding(zenoh::bytes::Encoding::APPLICATION_PROTOBUF.with_schema(rosgraph_msgs::Clock::TYPE_NAME))
             .wait()
             .map_err(|e| anyhow::anyhow!("{e}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_and_remote_endpoints() {
+        assert!(endpoint_is_local("tcp/127.0.0.1:7447"));
+        assert!(endpoint_is_local("tcp/localhost:7447"));
+        assert!(endpoint_is_local("tcp/[::1]:7447"));
+        // Documentation address range (RFC 5737), never assigned to an interface
+        assert!(!endpoint_is_local("tcp/192.0.2.1:7447"));
     }
 }
