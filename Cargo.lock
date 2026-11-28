@@ -346,6 +346,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "bitbots_base_footprint"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bitbots_core",
+ "nalgebra",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "bitbots_blackboard_server"
 version = "0.1.0"
 dependencies = [

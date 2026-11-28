@@ -146,3 +146,29 @@ mod tests {
         assert!((rotated[7] - 1.0).abs() < 1e-12, "x variance becomes y variance");
     }
 }
+
+/// Fused yaw of a rotation (like `rot_conv::FYawOfQuat`), in (-pi, pi]. Unlike the Euler yaw it does not depend
+/// on the order of the tilt, which makes it the natural heading of a tilted robot.
+pub fn fused_yaw(q: &UnitQuaternion<f64>) -> f64 {
+    use std::f64::consts::PI;
+    let mut yaw = 2.0 * q.k.atan2(q.w);
+    if yaw > PI {
+        yaw -= 2.0 * PI;
+    }
+    if yaw <= -PI {
+        yaw += 2.0 * PI;
+    }
+    yaw
+}
+
+#[cfg(test)]
+mod fused_tests {
+    use super::*;
+
+    #[test]
+    fn fused_yaw_matches_yaw_without_tilt() {
+        for yaw in [-3.0, -1.0, 0.0, 0.5, 3.1] {
+            assert!((fused_yaw(&UnitQuaternion::from_euler_angles(0.0, 0.0, yaw)) - yaw).abs() < 1e-12);
+        }
+    }
+}

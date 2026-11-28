@@ -1,0 +1,17 @@
+[package]
+name = "bitbots_base_footprint"
+description = "Publishes the base_footprint frame between the feet of a humanoid (port of humanoid_base_footprint)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "base_footprint"
+path = "src/main.rs"
+
+[dependencies]
+bitbots_core.workspace = true
+tokio.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+nalgebra.workspace = true
