@@ -111,10 +111,8 @@ if(TENSORRT_INCLUDE_DIR
    AND CUDA_INCLUDE_DIR
    AND CUDA_CUDART_LIBRARY)
   set(BITBOTS_VISION_HAS_TENSORRT TRUE)
-  message(
-    STATUS
-      "Found TensorRT: ${TENSORRT_NVINFER_LIBRARY} -- TensorRtHandler will be built and preferred at runtime"
-  )
+  message(STATUS "Found TensorRT: ${TENSORRT_NVINFER_LIBRARY}")
+  message(STATUS "TensorRtHandler will be built and preferred at runtime")
 else()
   set(BITBOTS_VISION_HAS_TENSORRT FALSE)
   message(

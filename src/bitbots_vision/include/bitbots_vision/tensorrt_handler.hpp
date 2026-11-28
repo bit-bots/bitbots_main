@@ -20,20 +20,24 @@ namespace bitbots_vision {
 
 /// TensorRT-native RF-DETR inference handler (no ONNX Runtime involved),
 /// preferred over `RfdetrHandler` whenever TensorRT was found at build time
-/// -- see CMakeLists.txt and vision_node.cpp. Targets JetPack 5.1.5
-/// (TensorRT 8.5.2 / CUDA 11.4), but only relies on TensorRT APIs that have
-/// been stable since TensorRT 8.0.
+/// -- see CMakeLists.txt and vision_node.cpp. Targets the TensorRT 8.x
+/// shipped with JetPack 5. It uses the binding-index API (`getBindingIndex`,
+/// `getBindingDimensions`, `enqueueV2`), which is deprecated since TensorRT
+/// 8.5 and removed in TensorRT 10, so moving to a newer JetPack requires
+/// porting it to the named-tensor API.
 ///
 /// On first construction for a given model directory, a TensorRT engine is
 /// built from `<model_dir>/onnx/rfdetr.onnx` and cached to
 /// `<model_dir>/onnx/rfdetr_trt<version>_r<revision>.engine` (this can take
 /// several minutes on a Jetson); subsequent runs load the cached engine
 /// directly (a few seconds). The cache is rebuilt automatically if the .onnx
-/// file is newer than the cached engine, and the file name encodes the
-/// TensorRT version and the engine build revision so stale engines are never
-/// loaded. A TensorRT engine is also tied to the GPU it was built on --
-/// delete the cached engine to force a rebuild after a driver upgrade or a
-/// GPU swap.
+/// file is newer than the cached engine or if the cached engine cannot be
+/// read or deserialized, and the file name encodes the TensorRT version and
+/// the engine build revision so stale engines are never loaded. The cache is
+/// written atomically, so an interrupted write never leaves a truncated
+/// engine behind. A TensorRT engine is also tied to the GPU it was built on
+/// -- delete the cached engine to force a rebuild after a driver upgrade or
+/// a GPU swap.
 ///
 /// Inference (input upload, network, output download) is captured into a
 /// CUDA graph after the first frame and replayed afterwards, which avoids
@@ -160,7 +164,15 @@ class TensorRtHandler : public RfdetrHandlerInterface {
 
   // ----- Helpers -----
   void build_or_load_engine(const std::string& model_path);
+  /// Deserialize the cached engine into `engine_`. Returns false (and logs
+  /// why) if the cache cannot be read or deserialized, so it gets rebuilt.
+  bool load_cached_engine(const std::string& engine_cache_path);
+  /// Build the engine from the ONNX model into `engine_` and try to cache it.
+  void build_engine(const std::string& onnx_path, const std::string& engine_cache_path);
   void allocate_buffers();
+  /// Free all CUDA resources. Used by the destructor and when construction
+  /// fails part way, since the destructor does not run in that case.
+  void release_cuda_resources();
   void preprocess(const cv::Mat& bgr_image);
   void run_inference();
   /// Enqueue one complete inference on `stream_` without a CUDA graph.
