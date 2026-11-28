@@ -2,8 +2,11 @@
 #
 # Training: repository AMP_mjlab (worktree AMP_mjlab-kick-noballvel, branch amp-soccer-kick),
 # task PiPlus-AMP-Kick-DA, run
-# piplus_amp_kick_symmetric/2026-11-08_10-24-15_kick_clipobs_noairtime_swing80,
-# checkpoint model_13000.pt (iteration 13000). The run was stopped at this iteration.
+# piplus_amp_kick_symmetric/2026-11-14_14-53-32_kick_legmodel_v4,
+# checkpoint model_29999.pt (iteration 29999, the end of the run). This training uses the
+# handoff model of the leg actuators (kp 50, kd 2.0, torque limit, delay of 2 to 4 physics
+# steps, randomized for each environment). The kd of the leg joints is 2.0, the nominal
+# value of this model. The mirror loss was switched off after iteration 10000.
 # The ball position has a tanh bound (ball.pos_tanh_scale 3.0). The last action in the
 # observation is the action after the clip to the soft joint limits.
 # The joint order, default pose, gains, action scale, joint ranges, history length and
@@ -92,18 +95,18 @@ piplus_amp_kick_node:
         0.60,  # l_shoulder_roll_joint
         0.60,  # l_upper_arm_joint
         0.60,  # l_elbow_joint
-        1.10,  # r_hip_pitch_joint
-        1.40,  # r_hip_roll_joint
-        1.10,  # r_thigh_joint
-        1.10,  # r_calf_joint
-        1.10,  # r_ankle_pitch_joint
-        1.10,  # r_ankle_roll_joint
-        1.10,  # l_hip_pitch_joint
-        1.40,  # l_hip_roll_joint
-        1.10,  # l_thigh_joint
-        1.10,  # l_calf_joint
-        1.10,  # l_ankle_pitch_joint
-        1.10,  # l_ankle_roll_joint
+        2.00,  # r_hip_pitch_joint
+        2.00,  # r_hip_roll_joint
+        2.00,  # r_thigh_joint
+        2.00,  # r_calf_joint
+        2.00,  # r_ankle_pitch_joint
+        2.00,  # r_ankle_roll_joint
+        2.00,  # l_hip_pitch_joint
+        2.00,  # l_hip_roll_joint
+        2.00,  # l_thigh_joint
+        2.00,  # l_calf_joint
+        2.00,  # l_ankle_pitch_joint
+        2.00,  # l_ankle_roll_joint
       ]
       action_scales: [
         0.1000,  # r_shoulder_pitch_joint
@@ -210,8 +213,8 @@ piplus_amp_kick_node:
       position_clip: 10.0
       # Scale in meters of the tanh bound of the ball position: each axis becomes
       # s * tanh(x / s) after the clip. Null turns the bound off. The value must agree with
-      # the training of the model. The current model (kick_clipobs_noairtime_swing80,
-      # model_13000) was trained with BALL_POS_TANH_SCALE_M = 3.0.
+      # the training of the model. The current model (kick_legmodel_v4,
+      # model_29999) was trained with BALL_POS_TANH_SCALE_M = 3.0.
       pos_tanh_scale: 3.0
 
     command:

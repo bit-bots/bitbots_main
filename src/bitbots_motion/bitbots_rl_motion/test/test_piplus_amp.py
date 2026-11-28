@@ -322,7 +322,7 @@ def test_ball_position_tanh_bound():
 
 
 def test_shipped_kick_model_has_the_ball_tanh_bound():
-    """The shipped kick model (kick_clipobs_noairtime_swing80, model_13000) was trained with BALL_POS_TANH_SCALE_M = 3.0."""
+    """The shipped kick model (kick_legmodel_v4, model_29999) was trained with BALL_POS_TANH_SCALE_M = 3.0."""
     assert parse_optional_scale(load_params("piplus_amp_kick_node")["ball"]["pos_tanh_scale"]) == 3.0
 
 

@@ -54,14 +54,17 @@ Provenance
      - Checkpoint
    * - Walk
      - ``piplus_amp_mjlab`` (branch ``main``), task ``Mjlab-Velocity-Flat-Amp-DA-HighTorque-PiPlus``
-     - ``logs/rsl_rl/piplus_velocity_amp_symmetric/2026-11-04_08-26-04_gait_pause_double_support``
-       (resumed from ``model_22050.pt`` of ``2026-11-03_23-19-04_gait_pause_double_support``)
+     - ``logs/rsl_rl/piplus_velocity_amp_symmetric/2026-11-13_19-43-49_walk_legmodel_v4``
      - ``model_29999.pt`` (iteration 29999)
    * - Kick
      - ``AMP_mjlab`` (worktree ``AMP_mjlab-kick-noballvel``, branch ``amp-soccer-kick``), task ``PiPlus-AMP-Kick-DA``
-     - ``logs/rsl_rl/piplus_amp_kick_symmetric/2026-11-08_10-24-15_kick_clipobs_noairtime_swing80``
-     - ``model_13000.pt`` (iteration 13000, the run was stopped there)
+     - ``logs/rsl_rl/piplus_amp_kick_symmetric/2026-11-14_14-53-32_kick_legmodel_v4``
+     - ``model_29999.pt`` (iteration 29999, the end of the run)
 
+Both trainings use the handoff model of the leg actuators:
+kp 50 and kd 2.0 as nominal values, a torque limit, a command delay of 2 to 4 physics steps, and per-environment randomization.
+Thus, the leg kd in both configs is 2.0 (before: 1.1, and 1.4 for the hip roll joints). The arm gains did not change.
+The kick training switched its mirror loss off after iteration 10000.
 The kick model observes the ball position with a tanh bound (see `Ball position bound`_)
 and the last action after the clip to the soft joint limits (see `Safety clamps`_).
 The config sets ``ball.pos_tanh_scale`` to 3.0, the value of the training.

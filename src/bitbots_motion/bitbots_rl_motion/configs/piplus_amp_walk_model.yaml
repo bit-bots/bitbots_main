@@ -1,9 +1,10 @@
 # Configuration of the Pi Plus AMP velocity walk policy with a gait clock.
 #
 # Training: repository piplus_amp_mjlab, task Mjlab-Velocity-Flat-Amp-DA-HighTorque-PiPlus,
-# run piplus_velocity_amp_symmetric/2026-11-04_08-26-04_gait_pause_double_support, checkpoint
-# model_29999.pt (iteration 29999, resumed from model_22050.pt of run
-# 2026-11-03_23-19-04_gait_pause_double_support). The joint order, default pose, gains, action scales,
+# run piplus_velocity_amp_symmetric/2026-11-13_19-43-49_walk_legmodel_v4, checkpoint
+# model_29999.pt (iteration 29999). This training uses the handoff model of the leg actuators
+# (kp 50, kd 2.0, torque limit, delay of 2 to 4 physics steps, randomized for each environment).
+# The kd of the leg joints is 2.0, the nominal value of this model. The joint order, default pose, gains, action scales,
 # joint ranges, gait frequency range, command ranges and control period come from the
 # env.yaml of this run and from the robot model of the training.
 # See the "Pi Plus AMP walk and kick policies" page in bitbots_docs.
@@ -89,18 +90,18 @@ piplus_amp_walk_node:
         0.60,  # l_shoulder_roll_joint
         0.60,  # l_upper_arm_joint
         0.60,  # l_elbow_joint
-        1.10,  # r_hip_pitch_joint
-        1.40,  # r_hip_roll_joint
-        1.10,  # r_thigh_joint
-        1.10,  # r_calf_joint
-        1.10,  # r_ankle_pitch_joint
-        1.10,  # r_ankle_roll_joint
-        1.10,  # l_hip_pitch_joint
-        1.40,  # l_hip_roll_joint
-        1.10,  # l_thigh_joint
-        1.10,  # l_calf_joint
-        1.10,  # l_ankle_pitch_joint
-        1.10,  # l_ankle_roll_joint
+        2.00,  # r_hip_pitch_joint
+        2.00,  # r_hip_roll_joint
+        2.00,  # r_thigh_joint
+        2.00,  # r_calf_joint
+        2.00,  # r_ankle_pitch_joint
+        2.00,  # r_ankle_roll_joint
+        2.00,  # l_hip_pitch_joint
+        2.00,  # l_hip_roll_joint
+        2.00,  # l_thigh_joint
+        2.00,  # l_calf_joint
+        2.00,  # l_ankle_pitch_joint
+        2.00,  # l_ankle_roll_joint
       ]
       action_scales: [
         0.3500,  # r_shoulder_pitch_joint
