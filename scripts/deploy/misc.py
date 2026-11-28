@@ -5,12 +5,13 @@ import os
 import re
 import subprocess
 import sys
+import threading
 from collections.abc import Iterable
 from typing import Any
 
 import yaml
 from fabric import Connection, GroupResult, ThreadingGroup
-from paramiko import AuthenticationException
+from paramiko import Agent, AgentKey, AuthenticationException
 from rich import box
 from rich.console import Console
 from rich.console import Group as RichGroup
@@ -114,6 +115,56 @@ def check_ssh_configuration(user: str, host: str) -> None:
         print_error(f"OpenSSH could not read the SSH configuration:\n{error}")
 
     result.check_returncode()
+
+
+def _is_security_key(key: AgentKey) -> bool:
+    """Whether the agent key is a FIDO security key (OpenSSH 'sk-' key types, including their certificates)."""
+    return key.get_name().startswith("sk-")
+
+
+_warned_security_keys: set[bytes] = set()
+_warned_security_keys_lock = threading.Lock()
+
+
+def _warn_about_skipped_security_keys(keys: Iterable[AgentKey]) -> None:
+    """Warn once per run about each security key that is hidden from the deploy connections."""
+    with _warned_security_keys_lock:
+        new_keys = [key for key in keys if key.asbytes() not in _warned_security_keys]
+        _warned_security_keys.update(key.asbytes() for key in new_keys)
+    if new_keys:
+        names = ", ".join(f"'{key.comment or key.get_name()}' ({key.get_name()})" for key in new_keys)
+        print_warning(
+            f"Not using these FIDO security keys from your SSH agent to connect to the targets: {names}. "
+            "Paramiko signs with every agent key it tries and aborts the whole connection when a security key "
+            "is not present or not touched, so the remaining keys would never be tried. "
+            "Use a regular SSH key for the robots."
+        )
+
+
+class _AgentWithoutSecurityKeys(Agent):
+    """
+    SSH agent that hides FIDO security keys from paramiko.
+
+    Paramiko asks the agent for a signature with each key instead of first asking the server whether it accepts
+    the key. Signing with a security key fails when the key is not present or not touched, and that failure
+    closes the transport, so authentication fails even if a later agent key would have been accepted
+    (https://github.com/paramiko/paramiko/issues/1574).
+    """
+
+    def get_keys(self) -> tuple[AgentKey, ...]:
+        keys = super().get_keys()
+        security_keys = [key for key in keys if _is_security_key(key)]
+        if security_keys:
+            _warn_about_skipped_security_keys(security_keys)
+        return tuple(key for key in keys if not _is_security_key(key))
+
+
+def _create_connection(host: str, user: str, connection_timeout: int | None) -> Connection:
+    """Create a connection to the host that does not try FIDO security keys from the SSH agent."""
+    connection = Connection(host, user=user, connect_timeout=connection_timeout)
+    # Paramiko's SSHClient only creates its own agent if none is set yet, so this agent is used for authentication.
+    connection.client._agent = _AgentWithoutSecurityKeys()
+    return connection
 
 
 # Read the known targets
@@ -252,7 +303,7 @@ def _get_connections_from_target_candidates(
         return reason
 
     def _try_connect(target_ip: str) -> tuple[str, Connection | None, str | None]:
-        connection = Connection(target_ip, user=user, connect_timeout=connection_timeout)
+        connection = _create_connection(target_ip, user, connection_timeout)
         try:
             print_debug(f"Connecting to {connection.user}@{connection.host}...")
             connection.open()
@@ -346,9 +397,7 @@ def _get_connections_from_all_known_targets(user: str, connection_timeout: int |
     target_ips: list[str] = list(KNOWN_TARGETS.keys())
 
     # Create connections
-    connections: list[Connection] = [
-        Connection(host, user=user, connect_timeout=connection_timeout) for host in target_ips
-    ]
+    connections: list[Connection] = [_create_connection(host, user, connection_timeout) for host in target_ips]
 
     # Connect to all hosts
     open_connections: list[Connection] = []
