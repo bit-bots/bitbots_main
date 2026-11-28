@@ -18,6 +18,7 @@
   <depend>bitbots_msgs</depend>
   <depend>rclpy</depend>
   <depend>std_msgs</depend>
+  <depend>std_srvs</depend>
   <depend>tf_transformations</depend>
   <depend>joy_linux</depend>
 

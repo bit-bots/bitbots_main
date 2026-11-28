@@ -8,13 +8,13 @@ from typing import Optional
 import rclpy
 from geometry_msgs.msg import Twist
 from rclpy.action import ActionClient
-from rclpy.duration import Duration
 from rclpy.experimental.events_executor import EventsExecutor
 from rclpy.node import Node
 from sensor_msgs.msg import Joy
+from std_srvs.srv import Empty
 
-from bitbots_msgs.action import Kick
-from bitbots_msgs.msg import TTS, HeadMode, JointCommand
+from bitbots_msgs.action import Kick, PlayAnimation
+from bitbots_msgs.msg import HeadMode, JointCommand
 
 
 class HeadControlMode(Enum):
@@ -82,7 +82,7 @@ class JoyNode(Node):
             self.declare_parameter(f"{controller_type}.walking.stick_right", 0)
             self.declare_parameter(f"{controller_type}.walking.duo_turn", False)
             self.declare_parameter(f"{controller_type}.walking.gain_turn", 0.0)
-            self.declare_parameter(f"{controller_type}.walking.btn_full_stop", 0)
+            self.declare_parameter(f"{controller_type}.walking.btn_full_stop", 1)
             self.declare_parameter(f"{controller_type}.head.gain_pitch", 0.0)
             self.declare_parameter(f"{controller_type}.head.stick_pitch", 4)
             self.declare_parameter(f"{controller_type}.head.gain_yaw", 0.0)
@@ -96,8 +96,10 @@ class JoyNode(Node):
             self.declare_parameter(f"{controller_type}.kick.min_strength", 1.0)
             self.declare_parameter(f"{controller_type}.kick.max_strength", 5.0)
             self.declare_parameter(f"{controller_type}.kick.timeout", -1.0)
-            self.declare_parameter(f"{controller_type}.misc.btn_cheering", 0)
-            self.declare_parameter(f"{controller_type}.misc.btn_say", 0)
+            self.declare_parameter(f"{controller_type}.animations.btn_modifier", 0)
+            self.declare_parameter(f"{controller_type}.animations.axis_x", 6)
+            self.declare_parameter(f"{controller_type}.animations.axis_y", 7)
+            self.declare_parameter(f"{controller_type}.hcm.sit_buttons", [4, 5, 3])
 
         selected_controller_type = self.get_parameter("type").get_parameter_value().string_value
 
@@ -178,23 +180,32 @@ class JoyNode(Node):
         }
         self._validate_kick_config(self.config["kick"])
 
-        self.config["misc"] = {
-            "btn_cheering": self.get_parameter(f"{selected_controller_type}.misc.btn_cheering")
+        self.config["animations"] = {
+            "btn_modifier": self.get_parameter(f"{selected_controller_type}.animations.btn_modifier")
             .get_parameter_value()
             .integer_value,
-            "btn_say": self.get_parameter(f"{selected_controller_type}.misc.btn_say")
+            "axis_x": self.get_parameter(f"{selected_controller_type}.animations.axis_x")
+            .get_parameter_value()
+            .integer_value,
+            "axis_y": self.get_parameter(f"{selected_controller_type}.animations.axis_y")
             .get_parameter_value()
             .integer_value,
         }
+        self._validate_animations_config(self.config["animations"])
+
+        self.config["hcm"] = {
+            "sit_buttons": list(
+                self.get_parameter(f"{selected_controller_type}.hcm.sit_buttons")
+                .get_parameter_value()
+                .integer_array_value
+            ),
+        }
+        self._validate_hcm_config(self.config["hcm"])
 
         print(self.config)
 
         # --- Initialize Topics ---
         self.create_subscription(Joy, "joy", self.joy_cb, 1)
-        self.speak_pub = self.create_publisher(TTS, "speak", 1)
-        self.speak_msg = TTS()
-
-        self.speak_msg.priority = 1
 
         self.walk_publisher = self.create_publisher(Twist, "cmd_vel", 1)
 
@@ -227,19 +238,14 @@ class JoyNode(Node):
         self._active_kick_goal_handle = None
         self._last_kick_btn_pressed = False
 
-        # --- init animation action ---
-        # self.anim_client = ActionClient(self, PlayAnimationAction, 'animation')
-        # self.anim_goal = PlayAnimationAction.Goal()
-        # self.anim_goal.hcm = False
+        # --- init animation action client ---
+        self._anim_client = ActionClient(self, PlayAnimation, "animation")
+        self._anim_in_flight = False
+        self._last_anim_request: Optional[str] = None
 
-        # first_try = self.anim_client.wait_for_server(Duration(seconds=1))
-
-        # if not first_try:
-        #    self.get_logger().error(
-        #        "Animation Action Server not running! Teleop can not work without animation action server. "
-        #        "Will now wait until server is accessible!")
-        # self.anim_client.wait_for_server()
-        # self.get_logger().warn("Animation server running, will go on.")
+        # --- init HCM sit service client ---
+        self._sit_client = self.create_client(Empty, "sit")
+        self._last_sit_combo_pressed = False
 
     @property
     def head_control_mode(self) -> HeadControlMode:
@@ -397,17 +403,138 @@ class JoyNode(Node):
             self._active_kick_goal_handle.cancel_goal_async()
             self._active_kick_goal_handle = None
 
-    def play_animation(self, name):
-        return
-        self.anim_goal.animation = name
-        self.anim_client.send_goal_async(self.anim_goal)
-        self.anim_client.wait_for_result()
+    @staticmethod
+    def _validate_animations_config(anim_cfg: dict) -> None:
+        for key in ("btn_modifier", "axis_x", "axis_y"):
+            if anim_cfg[key] < 0:
+                raise ValueError(f"Animation parameter '{key}' must be non-negative, got {anim_cfg[key]}")
 
-    def send_text(self, text):
-        self.speak_msg.text = text
-        self.speak_pub.publish(self.speak_msg)
-        # don't send it multiple times
-        self.get_clock().sleep_for(Duration(seconds=0.1))
+    @staticmethod
+    def _validate_hcm_config(hcm_cfg: dict) -> None:
+        sit_buttons = hcm_cfg["sit_buttons"]
+        if not sit_buttons:
+            raise ValueError("HCM parameter 'sit_buttons' must contain at least one button index")
+        for idx in sit_buttons:
+            if idx < 0:
+                raise ValueError(f"HCM parameter 'sit_buttons' indices must be non-negative, got {idx}")
+
+    def play_animation(self, name: str) -> bool:
+        """Send an asynchronous PlayAnimation goal to the animation action server."""
+        if self._anim_in_flight:
+            self.get_logger().warning(f"An animation is already in flight; ignoring request for '{name}'.")
+            return False
+
+        if not self._anim_client.server_is_ready():
+            self.get_logger().error(f"Animation action server 'animation' is not available; cannot play '{name}'.")
+            return False
+
+        goal = PlayAnimation.Goal()
+        goal.animation = name
+        goal.hcm = False
+
+        self.get_logger().info(f"Playing animation '{name}'.")
+        self._anim_in_flight = True
+        send_future = self._anim_client.send_goal_async(goal)
+        send_future.add_done_callback(lambda future: self._anim_goal_response_cb(name, future))
+        return True
+
+    def _anim_goal_response_cb(self, name: str, future) -> None:
+        try:
+            goal_handle = future.result()
+        except Exception as e:
+            self.get_logger().error(f"Failed to send animation goal '{name}': {e}")
+            self._anim_in_flight = False
+            return
+
+        if goal_handle is None or not goal_handle.accepted:
+            self.get_logger().warning(f"Animation goal '{name}' was rejected by 'animation' action server.")
+            self._anim_in_flight = False
+            return
+
+        goal_handle.get_result_async().add_done_callback(lambda res_future: self._anim_result_cb(name, res_future))
+
+    def _anim_result_cb(self, name: str, future) -> None:
+        self._anim_in_flight = False
+        try:
+            wrapped_result = future.result()
+        except Exception as e:
+            self.get_logger().error(f"Failed to retrieve animation result for '{name}': {e}")
+            return
+
+        if wrapped_result.result.successful:
+            self.get_logger().info(f"Animation '{name}' finished successfully.")
+        else:
+            self.get_logger().warning(f"Animation '{name}' finished unsuccessfully.")
+
+    def _handle_animation_input(self, msg: Joy, suppressed: bool) -> None:
+        anim_cfg = self.config["animations"]
+        modifier_idx = anim_cfg["btn_modifier"]
+        axis_x_idx = anim_cfg["axis_x"]
+        axis_y_idx = anim_cfg["axis_y"]
+
+        if modifier_idx >= len(msg.buttons):
+            self.get_logger().error(
+                f"Joy message has {len(msg.buttons)} buttons; cannot read configured animation modifier button "
+                f"(btn_modifier={modifier_idx}).",
+                throttle_duration_sec=5.0,
+            )
+            return
+        if axis_x_idx >= len(msg.axes) or axis_y_idx >= len(msg.axes):
+            self.get_logger().error(
+                f"Joy message has {len(msg.axes)} axes; cannot read configured animation D-pad axes "
+                f"(axis_x={axis_x_idx}, axis_y={axis_y_idx}).",
+                throttle_duration_sec=5.0,
+            )
+            return
+
+        requested_anim: Optional[str] = None
+        if bool(msg.buttons[modifier_idx]):
+            dpad_x = float(msg.axes[axis_x_idx])
+            dpad_y = float(msg.axes[axis_y_idx])
+            if dpad_y < -0.5:
+                requested_anim = "sit"
+            elif dpad_y > 0.5:
+                requested_anim = "walkready"
+            elif dpad_x > 0.5:
+                requested_anim = "cheering"
+
+        if not suppressed and requested_anim is not None and requested_anim != self._last_anim_request:
+            self.play_animation(requested_anim)
+        self._last_anim_request = requested_anim
+
+    def send_hcm_sit(self) -> bool:
+        """Call the HCM 'sit' service asynchronously."""
+        if not self._sit_client.service_is_ready():
+            self.get_logger().error("HCM sit service 'sit' is not available; cannot send sit signal.")
+            return False
+
+        self.get_logger().info("Sending sit signal to HCM ('sit' service).")
+        future = self._sit_client.call_async(Empty.Request())
+        future.add_done_callback(self._sit_response_cb)
+        return True
+
+    def _sit_response_cb(self, future) -> None:
+        try:
+            future.result()
+        except Exception as e:
+            self.get_logger().error(f"Failed to call HCM 'sit' service: {e}")
+
+    def _handle_hcm_sit_combo(self, msg: Joy) -> bool:
+        sit_buttons = self.config["hcm"]["sit_buttons"]
+        if max(sit_buttons) >= len(msg.buttons):
+            self.get_logger().error(
+                f"Joy message has {len(msg.buttons)} buttons; cannot read configured HCM sit combo buttons "
+                f"(sit_buttons={sit_buttons}).",
+                throttle_duration_sec=5.0,
+            )
+            return False
+
+        sit_combo_pressed = all(bool(msg.buttons[idx]) for idx in sit_buttons)
+        if sit_combo_pressed and not self._last_sit_combo_pressed:
+            self.cancel_active_kick()
+            self.send_hcm_sit()
+        self._last_sit_combo_pressed = sit_combo_pressed
+        return sit_combo_pressed
 
     def set_head_mode(self, mode):
         msg = HeadMode()
@@ -482,6 +609,8 @@ class JoyNode(Node):
                 self.head_msg.positions = [yaw_goal, pitch_goal]
                 self.head_pub.publish(self.head_msg)
 
+        sit_combo_pressed = self._handle_hcm_sit_combo(msg)
+
         kick_btn_idx = self.config["kick"]["btn_kick"]
         if kick_btn_idx >= len(msg.buttons):
             self.get_logger().error(
@@ -491,17 +620,14 @@ class JoyNode(Node):
             )
         else:
             kick_btn_pressed = bool(msg.buttons[kick_btn_idx])
-            if not full_stop_pressed and kick_btn_pressed and not self._last_kick_btn_pressed:
+            if not full_stop_pressed and not sit_combo_pressed and kick_btn_pressed and not self._last_kick_btn_pressed:
                 if self.head_control_mode == HeadControlMode.DIRECT_CONTROL:
                     self.get_logger().info("RL kick is disabled while head is in direct control mode.")
                 else:
                     self.trigger_rl_kick(msg)
             self._last_kick_btn_pressed = kick_btn_pressed
 
-        if msg.buttons[self.config["misc"]["btn_cheering"]]:
-            self.play_animation("cheering")
-        elif msg.buttons[self.config["misc"]["btn_say"]]:
-            self.send_text("Goal!")
+        self._handle_animation_input(msg, suppressed=full_stop_pressed or sit_combo_pressed)
 
 
 def main():

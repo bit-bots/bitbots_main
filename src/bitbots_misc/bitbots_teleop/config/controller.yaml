@@ -26,9 +26,12 @@
         min_strength: 1.0
         max_strength: 5.0
         timeout: -1.0
-      misc:
-        btn_cheering: 0
-        btn_say: 3
+      animations:
+        btn_modifier: 0
+        axis_x: 6
+        axis_y: 7
+      hcm:
+        sit_buttons: [4, 5, 3]
 
     noname:
       walking:
@@ -55,6 +58,9 @@
         min_strength: 1.0
         max_strength: 5.0
         timeout: -1.0
-      misc:
-        btn_cheering: 0
-        btn_say: 3
+      animations:
+        btn_modifier: 0
+        axis_x: 6
+        axis_y: 7
+      hcm:
+        sit_buttons: [4, 5, 3]

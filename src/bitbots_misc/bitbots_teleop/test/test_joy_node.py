@@ -9,7 +9,7 @@ from bitbots_teleop.joy_node import HeadControlMode, JoyNode, compute_kick_from_
 from rclpy.parameter import Parameter
 from sensor_msgs.msg import Joy
 
-from bitbots_msgs.action import Kick
+from bitbots_msgs.action import Kick, PlayAnimation
 from bitbots_msgs.msg import HeadMode
 
 
@@ -107,6 +107,12 @@ def _create_node_with_mock_client(controller_type: str = "xbox"):
     mock_client = MagicMock()
     mock_client.server_is_ready.return_value = True
     node._kick_client = mock_client
+    mock_anim_client = MagicMock()
+    mock_anim_client.server_is_ready.return_value = True
+    node._anim_client = mock_anim_client
+    mock_sit_client = MagicMock()
+    mock_sit_client.service_is_ready.return_value = True
+    node._sit_client = mock_sit_client
     return node, mock_client
 
 
@@ -309,6 +315,135 @@ def test_joy_node_head_mode_cycling_and_direct_control(rclpy_context):
         node.destroy_node()
 
 
+def test_joy_node_animations_a_plus_dpad_and_no_say(rclpy_context):
+    node, _ = _create_node_with_mock_client()
+    try:
+        assert not hasattr(node, "speak_pub")
+        assert not hasattr(node, "send_text")
+
+        def _finish_anim(send_future, result_future):
+            goal_handle = MagicMock()
+            goal_handle.accepted = True
+            goal_handle.get_result_async.return_value = result_future
+            send_future.set_result(goal_handle)
+            wrapped = MagicMock()
+            wrapped.result = PlayAnimation.Result(successful=True)
+            result_future.set_result(wrapped)
+
+        # D-pad without A must not play any animation
+        axes_down = [0.0] * 8
+        axes_down[7] = -1.0
+        node.joy_cb(_make_joy(axes=axes_down, buttons=[0] * 11))
+        assert node._anim_client.send_goal_async.call_count == 0
+
+        # A (btn 0) + D-pad down -> "sit"
+        a_buttons = [0] * 11
+        a_buttons[0] = 1
+        f1, r1 = _FakeFuture(), _FakeFuture()
+        node._anim_client.send_goal_async.return_value = f1
+        node.joy_cb(_make_joy(axes=axes_down, buttons=a_buttons))
+        assert node._anim_client.send_goal_async.call_count == 1
+        goal = node._anim_client.send_goal_async.call_args[0][0]
+        assert isinstance(goal, PlayAnimation.Goal)
+        assert goal.animation == "sit"
+        assert goal.hcm is False
+
+        # Holding A + D-pad down must not re-send
+        node.joy_cb(_make_joy(axes=axes_down, buttons=a_buttons))
+        assert node._anim_client.send_goal_async.call_count == 1
+
+        # While in flight, switching to A + D-pad up is ignored
+        axes_up = [0.0] * 8
+        axes_up[7] = 1.0
+        node.joy_cb(_make_joy(axes=axes_up, buttons=a_buttons))
+        assert node._anim_client.send_goal_async.call_count == 1
+
+        # Finish animation, release D-pad, then A + D-pad up -> "walkready"
+        _finish_anim(f1, r1)
+        node.joy_cb(_make_joy(axes=[0.0] * 8, buttons=a_buttons))
+        f2, r2 = _FakeFuture(), _FakeFuture()
+        node._anim_client.send_goal_async.return_value = f2
+        node.joy_cb(_make_joy(axes=axes_up, buttons=a_buttons))
+        assert node._anim_client.send_goal_async.call_count == 2
+        assert node._anim_client.send_goal_async.call_args[0][0].animation == "walkready"
+        _finish_anim(f2, r2)
+
+        # A + D-pad left -> "cheering"
+        axes_left = [0.0] * 8
+        axes_left[6] = 1.0
+        f3, r3 = _FakeFuture(), _FakeFuture()
+        node._anim_client.send_goal_async.return_value = f3
+        node.joy_cb(_make_joy(axes=axes_left, buttons=a_buttons))
+        assert node._anim_client.send_goal_async.call_count == 3
+        assert node._anim_client.send_goal_async.call_args[0][0].animation == "cheering"
+        _finish_anim(f3, r3)
+
+        # A + D-pad right -> unmapped (no animation sent)
+        axes_right = [0.0] * 8
+        axes_right[6] = -1.0
+        node.joy_cb(_make_joy(axes=axes_right, buttons=a_buttons))
+        assert node._anim_client.send_goal_async.call_count == 3
+
+        # Unavailable server drops cleanly without locking in-flight state
+        node._anim_client.server_is_ready.return_value = False
+        node.joy_cb(_make_joy(axes=axes_down, buttons=a_buttons))
+        assert node._anim_client.send_goal_async.call_count == 3
+        assert node._anim_in_flight is False
+    finally:
+        node.destroy_node()
+
+
+def test_joy_node_hcm_sit_combo_lb_rb_y(rclpy_context):
+    node, mock_kick_client = _create_node_with_mock_client()
+    try:
+        # Start an active kick first so we can verify LB+RB+Y cancels it
+        send_future = _FakeFuture()
+        result_future = _FakeFuture()
+        goal_handle = MagicMock()
+        goal_handle.accepted = True
+        goal_handle.get_result_async.return_value = result_future
+        mock_kick_client.send_goal_async.return_value = send_future
+
+        axes = [0.0] * 8
+        axes[4] = 1.0
+        kick_buttons = [0] * 11
+        kick_buttons[5] = 1
+        node.joy_cb(_make_joy(axes=axes, buttons=kick_buttons))
+        send_future.set_result(goal_handle)
+        assert mock_kick_client.send_goal_async.call_count == 1
+
+        # Partial combo (LB + Y without RB) does not call sit
+        partial_buttons = [0] * 11
+        partial_buttons[4] = 1  # LB
+        partial_buttons[3] = 1  # Y
+        node.joy_cb(_make_joy(axes=axes, buttons=partial_buttons))
+        assert node._sit_client.call_async.call_count == 0
+
+        # Full combo LB (4) + RB (5) + Y (3) calls sit service, cancels active kick, and does not trigger a new kick
+        sit_future = _FakeFuture()
+        node._sit_client.call_async.return_value = sit_future
+        combo_buttons = [0] * 11
+        combo_buttons[4] = 1  # LB
+        combo_buttons[5] = 1  # RB
+        combo_buttons[3] = 1  # Y
+        node.joy_cb(_make_joy(axes=axes, buttons=combo_buttons))
+        assert node._sit_client.call_async.call_count == 1
+        goal_handle.cancel_goal_async.assert_called_once()
+        assert mock_kick_client.send_goal_async.call_count == 1
+
+        # Holding the combo does not resend sit
+        node.joy_cb(_make_joy(axes=axes, buttons=combo_buttons))
+        assert node._sit_client.call_async.call_count == 1
+
+        # Unavailable sit service drops cleanly
+        node.joy_cb(_make_joy(axes=axes, buttons=[0] * 11))
+        node._sit_client.service_is_ready.return_value = False
+        node.joy_cb(_make_joy(axes=axes, buttons=combo_buttons))
+        assert node._sit_client.call_async.call_count == 1
+    finally:
+        node.destroy_node()
+
+
 def test_controller_yaml_loads_for_all_profiles(rclpy_context):
     config_path = Path(__file__).resolve().parents[1] / "config" / "controller.yaml"
     with config_path.open() as f:
@@ -329,7 +464,8 @@ def test_controller_yaml_loads_for_all_profiles(rclpy_context):
         # Initialize with parameter_overrides from controller.yaml
         rclpy.node.Node.__init__(node, f"joy_node_test_{controller_type}", parameter_overrides=overrides)
         try:
-            # Verify all head and kick parameters exist in YAML and pass validation
+            # Verify all head, kick, animations, and hcm parameters exist in YAML and pass validation
+            assert "misc" not in ros_params[controller_type]
             head_yaml = ros_params[controller_type]["head"]
             JoyNode._validate_head_config(head_yaml)
             assert set(head_yaml.keys()) == {
@@ -351,5 +487,15 @@ def test_controller_yaml_loads_for_all_profiles(rclpy_context):
                 "max_strength",
                 "timeout",
             }
+            anim_yaml = ros_params[controller_type]["animations"]
+            JoyNode._validate_animations_config(anim_yaml)
+            assert set(anim_yaml.keys()) == {
+                "btn_modifier",
+                "axis_x",
+                "axis_y",
+            }
+            hcm_yaml = ros_params[controller_type]["hcm"]
+            JoyNode._validate_hcm_config(hcm_yaml)
+            assert set(hcm_yaml.keys()) == {"sit_buttons"}
         finally:
             node.destroy_node()
