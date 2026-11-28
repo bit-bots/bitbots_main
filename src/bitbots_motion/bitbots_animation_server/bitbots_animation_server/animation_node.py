@@ -280,7 +280,7 @@ class AnimationNode(Node):
 
                 await self.clock.asleep(execution_duration + 0.02)  # Wait for the next iteration
 
-            except (ExternalShutdownException, KeyboardInterrupt):
+            except KeyboardInterrupt:
                 sys.exit(0)
         return finish(successful=False)
 

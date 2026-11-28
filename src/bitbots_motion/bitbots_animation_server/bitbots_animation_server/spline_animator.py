@@ -5,11 +5,10 @@ from typing import Any
 from bitbots_core.msgs.sensor_msgs import JointState
 from bitbots_splines.smooth_spline import SmoothSpline
 
+from bitbots_animation_server.animation import Animation
 from bitbots_core import Clock
 
 Logger = Any
-
-from bitbots_animation_server.animation import Animation
 
 
 class SplineAnimator:
