@@ -64,7 +64,7 @@ or formatters directly from the host shell.
   A persistent shell can become stale after environment changes.
 - Use `pixi task list` to inspect available repository tasks.
 - The Pixi activation (`scripts/core.plugin.sh`) puts the Python packages of the
-  workspace on `PYTHONPATH`; `bb launch` does the same for launched nodes.
+  workspace (including the bindings of `bitbots_core`) on `PYTHONPATH`; launched nodes inherit it.
 
 Common commands:
 

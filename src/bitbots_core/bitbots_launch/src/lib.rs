@@ -120,25 +120,6 @@ pub fn find_package(name: &str) -> Result<PathBuf> {
         .ok_or_else(|| anyhow!("Package '{name}' not found in {}", workspace_root().join("src").display()))
 }
 
-/// Directories of all Python packages of the workspace: package directories containing `<name>/__init__.py`, and the
-/// `python/` directories of packages with their Python sources there (maturin bindings like `bitbots_core`)
-pub fn python_roots() -> Vec<String> {
-    let mut roots = Vec::new();
-    for dir in package_dirs() {
-        if dir.file_name().is_some_and(|name| dir.join(name).join("__init__.py").exists()) {
-            roots.push(dir.display().to_string());
-        }
-        let python = dir.join("python");
-        let has_package = std::fs::read_dir(&python)
-            .map(|entries| entries.flatten().any(|e| e.path().join("__init__.py").exists()))
-            .unwrap_or(false);
-        if has_package {
-            roots.push(python.display().to_string());
-        }
-    }
-    roots
-}
-
 /// Resolves an executable: cargo binaries of the workspace (newest of release/debug), then `PATH`
 pub fn find_executable(name: &str) -> Result<PathBuf> {
     if name.contains('/') {
@@ -364,10 +345,9 @@ fn flatten_params(prefix: &str, v: &Yaml, out: &mut Vec<String>) {
 
 fn node_spec(map: &serde_yaml_ng::Mapping, scope: &Scope) -> Result<NodeSpec> {
     let name = get_str(map, "name", scope)?.ok_or_else(|| anyhow!("Node without name in {}", scope.file.display()))?;
-    let mut python_path = None;
     let (program, mut args) = if let Some(module) = get_str(map, "python", scope)? {
-        // Make the Python packages of the workspace importable without installing them
-        python_path = Some(python_roots().join(":"));
+        // The Python packages of the workspace are importable through the environment (PYTHONPATH of the pixi
+        // activation, scripts/core.plugin.sh)
         (
             find_executable("python").or_else(|_| find_executable("python3"))?,
             vec!["-u".to_string(), "-m".to_string(), module],
@@ -428,10 +408,6 @@ fn node_spec(map: &serde_yaml_ng::Mapping, scope: &Scope) -> Result<NodeSpec> {
         args.extend(["--cpus".into(), cpus.join(",")]);
     }
     let mut env = scope.env.clone();
-    if let Some(dir) = python_path {
-        let existing = env.get("PYTHONPATH").cloned().or_else(|| std::env::var("PYTHONPATH").ok()).unwrap_or_default();
-        env.insert("PYTHONPATH".into(), if existing.is_empty() { dir } else { format!("{dir}:{existing}") });
-    }
     if let Some(Yaml::Mapping(e)) = map.get("env") {
         for (k, v) in e {
             env.insert(yaml_to_string(k), substitute(&yaml_to_string(v), scope)?);

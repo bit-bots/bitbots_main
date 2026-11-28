@@ -65,8 +65,8 @@ Choose the mode matching the executor the package used, so the callback concurre
 Messages support ROS-style mutation (`msg.pose.position.x = 1.0`, `msg.points.append(p)`) and keyword
 construction (`Pose(position=Point(x=1.0))`). Prefer keyword construction for new code.
 
-Python packages use a `pyproject.toml`. In launch files, `python: <package>.<module>` puts the package on the
-`PYTHONPATH` automatically.
+Python packages use a `pyproject.toml`. The pixi activation puts them on the `PYTHONPATH` (no installation), so
+launch files start them with `python: <package>.<module>`.
 
 ## Tooling replacements
 
