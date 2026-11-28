@@ -1,9 +1,8 @@
-from typing import Optional
 
 import numpy as np
-from sensor_msgs.msg import JointState
+from bitbots_core.msgs.bitbots_msgs import JointCommand
+from bitbots_core.msgs.sensor_msgs import JointState
 
-from bitbots_msgs.msg import JointCommand
 from bitbots_rl_motion.handlers import Handler
 
 
@@ -11,27 +10,25 @@ class JointHandler(Handler):
     def __init__(self, node):
         self._node = node
 
-        self._ordered_relevant_joint_names = self._node.get_parameter("joints.ordered_relevant_joint_names").value
-        self._walkready_state = self._node.get_parameter("joints.walkready_state").value
-        self._action_scales = np.array(self._node.get_parameter("joints.action_scales").value, dtype=np.float32)
-        self._joint_signs = np.array(self._node.get_parameter("joints.joint_signs").value, dtype=np.float32)
-        self._kp = np.array(self._node.get_parameter("joints.kp").value, dtype=np.float32)
-        self._kd = np.array(self._node.get_parameter("joints.kd").value, dtype=np.float32)
+        self._ordered_relevant_joint_names = self._node.config.joints.ordered_relevant_joint_names
+        self._walkready_state = self._node.config.joints.walkready_state
+        self._action_scales = np.array(self._node.config.joints.action_scales, dtype=np.float32)
+        self._joint_signs = np.array(self._node.config.joints.joint_signs, dtype=np.float32)
+        self._kp = np.array(self._node.config.joints.kp, dtype=np.float32)
+        self._kd = np.array(self._node.config.joints.kd, dtype=np.float32)
         self._previous_action: np.ndarray = np.zeros(len(self._ordered_relevant_joint_names), dtype=np.float32)
-        self._joint_state: Optional[JointState] = None
+        self._joint_state: JointState | None = None
 
         # Joints that are observed but not published (left to other controllers).
         # Their indices are dropped from the published JointCommand only; the
         # observation still reads every joint in ordered_relevant_joint_names.
-        uncontrolled = set(self._node.get_parameter("joints.uncontrolled_joint_names").value)
+        uncontrolled = set(self._node.config.joints.uncontrolled_joint_names)
         self._publish_indices = [
             i for i, name in enumerate(self._ordered_relevant_joint_names) if name not in uncontrolled
         ]
         published_joint_names = [self._ordered_relevant_joint_names[i] for i in self._publish_indices]
 
-        self._joint_state_sub = self._node.create_subscription(
-            JointState, "joint_states", self._joint_state_callback, 10
-        )
+        self._joint_state_sub = self._node.subscribe("joint_states", JointState, self._joint_state_callback, 10)
         self._joint_command = JointCommand()
         self._joint_command.joint_names = published_joint_names
 
@@ -92,7 +89,7 @@ class JointHandler(Handler):
         assert self._joint_state is not None
         assert self._joint_state_indices is not None
 
-        self._joint_command.header.stamp = self._joint_state.header.stamp  # self._node.get_clock().now().to_msg()
+        self._joint_command.header.stamp = self._joint_state.header.stamp  # self._node.now().to_msg()
 
         if relative_to_current:
             # Relative-to-current action space (mjlab RelativeJointPositionAction):

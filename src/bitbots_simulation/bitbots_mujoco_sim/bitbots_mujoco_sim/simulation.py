@@ -1,12 +1,10 @@
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 import mujoco
 import numpy as np
-from dataclasses import dataclass
-
-from bitbots_core import Node, Time, param
 from bitbots_core.msgs.bitbots_msgs import JointCommand, MoveBall, SimulatorPush
 from bitbots_core.msgs.foxglove import CameraCalibration, RawImage
 from bitbots_core.msgs.rosgraph_msgs import Clock
@@ -18,6 +16,7 @@ from mujoco import viewer
 from transforms3d.euler import euler2quat, quat2euler
 from transforms3d.quaternions import qmult
 
+from bitbots_core import Node, Time, param
 from bitbots_mujoco_sim.robot import Robot
 
 BALL_JOINT_NAME = "ball-root"

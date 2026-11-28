@@ -1,6 +1,7 @@
 import numpy as np
+from bitbots_core.msgs.bitbots_msgs import JointCommand
 
-from bitbots_msgs.msg import JointCommand
+from bitbots_core import Node
 from bitbots_rl_motion.handlers.command_handler import CommandHandler
 from bitbots_rl_motion.handlers.gravity_handler import GravityHandler
 from bitbots_rl_motion.handlers.gyro_handler import GyroHandler
@@ -15,7 +16,7 @@ class MjLabWalkNode(RLNode):
         super().__init__(node_name="mjlab_walk_node")
 
         # publishers
-        self._joint_command_pub = self.create_publisher(JointCommand, "walking_motor_goals", 10)
+        self._joint_command_pub = Node.publisher(self, "walking_motor_goals", JointCommand, 10)
 
         # handlers
         self._gyro_handler = GyroHandler(self)
@@ -25,7 +26,7 @@ class MjLabWalkNode(RLNode):
         self._command_handler = CommandHandler(self)
 
         # loading model
-        model = self.get_parameter("model").value
+        model = self.config.model
         self.load_model(model)
 
     # observations
@@ -53,6 +54,10 @@ class MjLabWalkNode(RLNode):
         allowed_to_move = self._robot_state_handler.is_walkable() and np.any(self._command_handler.get_command() != 0.0)
         return allowed_to_move
 
+    def _phase_update_hook(self):
+        # The mjlab walk policy has no gait phase (was missing, so the node could not be instantiated)
+        pass
+
     def initialize_observation(self):
         # No observation history; just start the previous-action feedback term
         # from zero on each (re)activation.
@@ -60,3 +65,7 @@ class MjLabWalkNode(RLNode):
 
 
 main = create_main(MjLabWalkNode)
+
+
+if __name__ == "__main__":
+    main()

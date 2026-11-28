@@ -113,7 +113,10 @@ mod tests {
         let tf = TfBuffer::new(clock);
         let t = Time::from_secs_f64(1.0);
         let send = |parent: &str, child: &str, iso: Iso3| {
-            tf.ingest(&foxglove::FrameTransforms { transforms: vec![geometry::frame_transform(parent, child, &iso, t)] }, false);
+            tf.ingest(
+                &foxglove::FrameTransforms { transforms: vec![geometry::frame_transform(parent, child, &iso, t)] },
+                false,
+            );
         };
         send("base_link", "r_sole", geometry::iso_2d(0.0, -0.1, 0.0) * Iso3::translation(0.0, 0.0, -0.4));
         send("base_link", "l_sole", geometry::iso_2d(0.1, 0.1, 0.0) * Iso3::translation(0.0, 0.0, -0.38));

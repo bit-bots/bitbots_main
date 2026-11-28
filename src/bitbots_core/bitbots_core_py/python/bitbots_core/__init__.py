@@ -294,13 +294,24 @@ class ActionClient:
 
 
 class GoalHandle:
-    """Server side goal (see :meth:`Node.action_server`)."""
+    """Server side goal (see :meth:`Node.action_server`).
+
+    Two styles are supported: finish the goal with ``succeed(result)``/``abort(result)``/``canceled(result)``, or
+    (like rclpy) call ``abort()``/``canceled()``/``succeed()`` without a result and return the result from the execute
+    callback.
+    """
 
     def __init__(self, native: Any) -> None:
         self._native = native
+        self._status: str | None = None
 
     @property
     def goal(self) -> Any:
+        return self._native.goal
+
+    @property
+    def request(self) -> Any:
+        """Alias of :attr:`goal` (rclpy naming)."""
         return self._native.goal
 
     @property
@@ -309,19 +320,30 @@ class GoalHandle:
 
     @property
     def is_active(self) -> bool:
-        return self._native.is_active
+        return self._native.is_active and self._status is None
 
     def publish_feedback(self, feedback: Any) -> None:
         self._native.publish_feedback(feedback)
 
     def succeed(self, result: Any = None) -> None:
-        self._native.succeed(result)
+        self._finish("succeed", result)
 
     def abort(self, result: Any = None) -> None:
-        self._native.abort(result)
+        self._finish("abort", result)
 
     def canceled(self, result: Any = None) -> None:
-        self._native.canceled(result)
+        self._finish("canceled", result)
+
+    def _finish(self, status: str, result: Any) -> None:
+        if result is None:
+            self._status = status  # sent with the result returned by the execute callback
+        else:
+            getattr(self._native, status)(result)
+
+    def _complete(self, returned: Any) -> None:
+        """Sends the result returned by the execute callback (if the goal is not finished yet)."""
+        if returned is not None and self._native.is_active:
+            getattr(self._native, self._status or "succeed")(returned)
 
 
 class TfBuffer:
@@ -364,33 +386,44 @@ class TfBroadcaster:
 
 
 class _Logger:
-    """Logger of a node: messages go to stderr and to the ``/log`` topic."""
+    """Logger of a node: messages go to stderr and to the ``/log`` topic.
+
+    ``throttle_duration_sec`` limits how often a log call (per call site) is emitted, in node clock time.
+    """
 
     def __init__(self, native: Any) -> None:
         self._native = native
+        self._last: dict[tuple[str, int], int] = {}
 
-    def _log(self, level: int, msg: Any, *args: Any) -> None:
-        text = str(msg) % args if args else str(msg)
+    def _log(self, level: int, msg: Any, *args: Any, throttle_duration_sec: float | None = None, **_: Any) -> None:
         frame = inspect.currentframe()
         caller = frame.f_back.f_back if frame and frame.f_back else None
-        self._native.log(level, text, caller.f_code.co_filename if caller else "", caller.f_lineno if caller else 0)
+        file, line = (caller.f_code.co_filename, caller.f_lineno) if caller else ("", 0)
+        if throttle_duration_sec:
+            now = self._native.now_ns()
+            last = self._last.get((file, line))
+            if last is not None and 0 <= now - last < throttle_duration_sec * 1e9:
+                return
+            self._last[(file, line)] = now
+        text = str(msg) % args if args else str(msg)
+        self._native.log(level, text, file, line)
 
-    def debug(self, msg: Any, *args: Any, **_: Any) -> None:
-        self._log(logging.DEBUG, msg, *args)
+    def debug(self, msg: Any, *args: Any, **kwargs: Any) -> None:
+        self._log(logging.DEBUG, msg, *args, **kwargs)
 
-    def info(self, msg: Any, *args: Any, **_: Any) -> None:
-        self._log(logging.INFO, msg, *args)
+    def info(self, msg: Any, *args: Any, **kwargs: Any) -> None:
+        self._log(logging.INFO, msg, *args, **kwargs)
 
-    def warning(self, msg: Any, *args: Any, **_: Any) -> None:
-        self._log(logging.WARNING, msg, *args)
+    def warning(self, msg: Any, *args: Any, **kwargs: Any) -> None:
+        self._log(logging.WARNING, msg, *args, **kwargs)
 
     warn = warning
 
-    def error(self, msg: Any, *args: Any, **_: Any) -> None:
-        self._log(logging.ERROR, msg, *args)
+    def error(self, msg: Any, *args: Any, **kwargs: Any) -> None:
+        self._log(logging.ERROR, msg, *args, **kwargs)
 
-    def fatal(self, msg: Any, *args: Any, **_: Any) -> None:
-        self._log(logging.CRITICAL, msg, *args)
+    def fatal(self, msg: Any, *args: Any, **kwargs: Any) -> None:
+        self._log(logging.CRITICAL, msg, *args, **kwargs)
 
 
 class _LogHandler(logging.Handler):
@@ -589,10 +622,22 @@ class Node:
     def action_client(self, name: str, action_type: Any) -> ActionClient:
         return ActionClient(self, name, action_type)
 
-    def action_server(self, name: str, action_type: Any, execute: Callable[[GoalHandle], None]) -> None:
-        """Serves an action. ``execute(goal_handle)`` runs in its own thread per goal and must call
-        ``succeed``/``abort``/``canceled`` (otherwise the goal is aborted when it returns)."""
-        self._native.create_action_server(name, action_type.TYPE_NAME, lambda native: execute(GoalHandle(native)))
+    def action_server(
+        self,
+        name: str,
+        action_type: Any,
+        execute: Callable[[GoalHandle], Any],
+        goal_callback: Callable[[Any], bool] | None = None,
+    ) -> None:
+        """Serves an action. ``execute(goal_handle)`` runs in its own thread per goal. It finishes the goal with
+        ``succeed``/``abort``/``canceled`` or returns the result (see :class:`GoalHandle`); otherwise the goal is
+        aborted when it returns. ``goal_callback(goal) -> bool`` can reject goals before they are executed."""
+
+        def run(native: Any) -> None:
+            handle = GoalHandle(native)
+            handle._complete(execute(handle))
+
+        self._native.create_action_server(name, action_type.TYPE_NAME, run, goal_callback)
 
     # ------------------------------------------------------------------ parameters
 

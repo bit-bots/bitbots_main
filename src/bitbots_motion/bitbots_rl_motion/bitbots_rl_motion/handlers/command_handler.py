@@ -1,7 +1,6 @@
-from typing import Optional
 
 import numpy as np
-from geometry_msgs.msg import Twist
+from bitbots_core.msgs.geometry_msgs import Twist
 
 from bitbots_rl_motion.handlers import Handler
 
@@ -9,8 +8,8 @@ from bitbots_rl_motion.handlers import Handler
 class CommandHandler(Handler):
     def __init__(self, node):
         self._node = node
-        self._cmd_vel: Optional[Twist] = None
-        self._cmd_vel_sub = self._node.create_subscription(Twist, "cmd_vel", self._cmd_vel_callback, 10)
+        self._cmd_vel: Twist | None = None
+        self._cmd_vel_sub = self._node.subscribe("cmd_vel", Twist, self._cmd_vel_callback, 10)
 
     def get_command(self):
         assert self._cmd_vel is not None

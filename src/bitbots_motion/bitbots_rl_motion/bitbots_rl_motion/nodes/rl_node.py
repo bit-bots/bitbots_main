@@ -1,56 +1,75 @@
 import os
 from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
 import onnxruntime as rt
-import rclpy
-from ament_index_python import get_package_share_directory
-from rclpy.experimental.events_executor import EventsExecutor
-from rclpy.node import Node
+from bitbots_core.paths import find_package
 
+from bitbots_core import Node, param
 from bitbots_rl_motion.handlers import Handler
 from bitbots_rl_motion.handlers.phase import PhaseHandler
 from bitbots_rl_motion.handlers.previous_action import PreviousActionHandler
 
 
+@dataclass
+class PhaseParams:
+    control_dt: float = param(0.0, "Period of the control loop (s)", min=0.0, read_only=True)
+    gait_frequency: float = param(0.0, "Gait frequency (Hz)", min=0.0, read_only=True)
+    use_phase: bool = param(False, "Whether the policy observes a gait phase", read_only=True)
+    initial_phase: list[float] = param([0.0, np.pi], "Initial gait phase", read_only=True)
+
+
+@dataclass
+class JointParams:
+    ordered_relevant_joint_names: list[str] = param([""], "Joints in the order of the policy", read_only=True)
+    walkready_state: list[float] = param([0.0], "Default joint positions of the policy", read_only=True)
+    action_scales: list[float] = param([], "Action scale per joint (empty: 0.5 for every joint)", read_only=True)
+    kp: list[float] = param([], "Position gain per joint (empty: 55 for every joint)", read_only=True)
+    kd: list[float] = param([], "Damping gain per joint (empty: 0.6 for every joint)", read_only=True)
+    # Per-joint sign to convert between the robot's joint convention and the
+    # policy's joint convention. Applied to joint pos/vel on read and to the
+    # joint target on write. Default +1 (no flip) keeps existing nodes unchanged.
+    joint_signs: list[float] = param([], "Sign per joint (empty: +1 for every joint)", read_only=True)
+    # Joints that are observed but excluded from the published JointCommand
+    # (left to other controllers, e.g. the head behavior). Default [""]
+    # matches no joint, so nothing is excluded.
+    uncontrolled_joint_names: list[str] = param([""], "Observed joints that are not commanded", read_only=True)
+
+
+@dataclass
+class RLParams:
+    model: str = param("", "ONNX model file in the models directory", read_only=True)
+    providers: list[str] = param(["CPUExecutionProvider"], "ONNX runtime execution providers", read_only=True)
+    phase: PhaseParams = field(default_factory=PhaseParams)
+    joints: JointParams = field(default_factory=JointParams)
+
+
 class RLNode(Node, ABC):
     """Node to control the wolfgang humanoid."""
 
-    def __init__(self, node_name: str):
-        super().__init__(f"{node_name}")
+    def __init__(
+        self,
+        node_name: str,
+        params: type[RLParams] = RLParams,
+        mode: Literal["threaded", "single"] = "single",
+    ):
+        # The single threaded mode matches the events executor the nodes used before
+        super().__init__(f"{node_name}", mode=mode)
 
-        # Fallback values if parameters don't exist in config file
-        self.declare_parameter("model", "")
-        self.declare_parameter("phase.control_dt", 0.0)
-        self.declare_parameter("phase.gait_frequency", 0.0)
-        self.declare_parameter("phase.use_phase", False)
-        self.declare_parameter("phase.initial_phase", [0.0, np.pi])
-        self.declare_parameter("providers", ["CPUExecutionProvider"])
-        self.declare_parameter("joints.ordered_relevant_joint_names", [""])
-        self.declare_parameter("joints.walkready_state", [0.0])
-        self.declare_parameter(
-            "joints.action_scales", [0.5] * len(self.get_parameter("joints.ordered_relevant_joint_names").value)
-        )
-        self.declare_parameter(
-            "joints.kp", [55.0] * len(self.get_parameter("joints.ordered_relevant_joint_names").value)
-        )
-        self.declare_parameter(
-            "joints.kd", [0.6] * len(self.get_parameter("joints.ordered_relevant_joint_names").value)
-        )
-        # Per-joint sign to convert between the robot's joint convention and the
-        # policy's joint convention. Applied to joint pos/vel on read and to the
-        # joint target on write. Default +1 (no flip) keeps existing nodes unchanged.
-        self.declare_parameter(
-            "joints.joint_signs", [1.0] * len(self.get_parameter("joints.ordered_relevant_joint_names").value)
-        )
-        # Joints that are observed but excluded from the published JointCommand
-        # (left to other controllers, e.g. the head behavior). Default [""]
-        # matches no joint, so nothing is excluded.
-        self.declare_parameter("joints.uncontrolled_joint_names", [""])
+        self.config = self.params(params).value
+        # Fallback values if parameters don't exist in config file (one per joint)
+        joints = self.config.joints
+        n = len(joints.ordered_relevant_joint_names)
+        joints.action_scales = joints.action_scales or [0.5] * n
+        joints.kp = joints.kp or [55.0] * n
+        joints.kd = joints.kd or [0.6] * n
+        joints.joint_signs = joints.joint_signs or [1.0] * n
 
-        model = self.get_parameter("model").value
-        self.get_logger().info(f"Loaded model: {model}")
+        model = self.config.model
+        self.log.info(f"Loaded model: {model}")
 
         # Phase is optional - if phase shouldn't be used, than self._phase.get_phase() will return None
         self._phase = PhaseHandler(self)
@@ -66,7 +85,7 @@ class RLNode(Node, ABC):
 
         sensors_ready, missing_handler = self._all_sensors_ready()
         if not sensors_ready:
-            self.get_logger().warning(
+            self.log.warning(
                 f"Waiting for all sensors to be available. Following handler hasn't got the needed information: {missing_handler}",
                 throttle_duration_sec=10.0,
             )
@@ -104,7 +123,7 @@ class RLNode(Node, ABC):
         # previous_action and report where it is so the source can be found.
         if not np.all(np.isfinite(observation)):
             bad = np.where(~np.isfinite(observation))[0]
-            self.get_logger().error(
+            self.log.error(
                 f"Non-finite observation: {bad.size} value(s), first indices {bad[:8].tolist()}. Skipping inference.",
                 throttle_duration_sec=2.0,
             )
@@ -118,7 +137,7 @@ class RLNode(Node, ABC):
         # observation history and do not publish it. Reset the previous action
         # so the loop can recover instead of staying poisoned.
         if not np.all(np.isfinite(onnx_pred)):
-            self.get_logger().error(
+            self.log.error(
                 "Network produced a non-finite action; skipping publish and resetting previous action.",
                 throttle_duration_sec=2.0,
             )
@@ -153,12 +172,12 @@ class RLNode(Node, ABC):
         return True, "No missing handler"
 
     def load_model(self, model) -> None:
-        path_to_model = os.path.join(get_package_share_directory("bitbots_rl_motion"), "models", model)
+        path_to_model = os.path.join(find_package("bitbots_rl_motion"), "models", model)
 
         self._onnx_model_path = Path(path_to_model)
-        self.get_logger().warning(f"Loading ONNX model from {self._onnx_model_path}")
+        self.log.warning(f"Loading ONNX model from {self._onnx_model_path}")
         # Load the ONNX model
-        self._onnx_session = rt.InferenceSession(self._onnx_model_path, providers=self.get_parameter("providers").value)
+        self._onnx_session = rt.InferenceSession(self._onnx_model_path, providers=self.config.providers)
 
         self._onnx_input_name = [inp.name for inp in self._onnx_session.get_inputs()]
         self._onnx_output_name = [out.name for out in self._onnx_session.get_outputs()]
@@ -169,7 +188,7 @@ class RLNode(Node, ABC):
             if isinstance(value, Handler):
                 self._handlers.append(value)
 
-        self._timer = self.create_timer(self.get_parameter("phase.control_dt").value, self._timer_callback)
+        self._timer = self.timer(self.config.phase.control_dt, self._timer_callback)
 
     @abstractmethod
     def publisher(self, action: np.ndarray) -> None:
@@ -186,17 +205,7 @@ class RLNode(Node, ABC):
 
 def create_main(input_node):
     def main():
-        rclpy.init()
-
         node = input_node()
-
-        executor = EventsExecutor()
-        executor.add_node(node)
-
-        try:
-            executor.spin()
-        finally:
-            node.destroy_node()
-            rclpy.shutdown()
+        node.spin()
 
     return main

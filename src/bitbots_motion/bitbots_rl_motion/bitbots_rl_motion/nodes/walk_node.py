@@ -1,6 +1,7 @@
 import numpy as np
+from bitbots_core.msgs.bitbots_msgs import JointCommand
 
-from bitbots_msgs.msg import JointCommand
+from bitbots_core import Node
 from bitbots_rl_motion.handlers.command_handler import CommandHandler
 from bitbots_rl_motion.handlers.gravity_handler import GravityHandler
 from bitbots_rl_motion.handlers.gyro_handler import GyroHandler
@@ -15,7 +16,7 @@ class WalkNode(RLNode):
         super().__init__(node_name="walk_node")
 
         # publishers
-        self._joint_command_pub = self.create_publisher(JointCommand, "walking_motor_goals", 10)
+        self._joint_command_pub = Node.publisher(self, "walking_motor_goals", JointCommand, 10)
 
         # handlers
         self._gyro_handler = GyroHandler(self)
@@ -25,7 +26,7 @@ class WalkNode(RLNode):
         self._robot_state_handler = RobotStateHandler(self)
 
         # loading model
-        model = self.get_parameter("model").value
+        model = self.config.model
         self.load_model(model)
 
     # observations
@@ -74,3 +75,7 @@ class WalkNode(RLNode):
 
 
 main = create_main(WalkNode)
+
+
+if __name__ == "__main__":
+    main()

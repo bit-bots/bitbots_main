@@ -1,41 +1,57 @@
-import numpy as np
-import rclpy
-from rclpy.executors import MultiThreadedExecutor
+from dataclasses import dataclass, field
 
-from bitbots_msgs.msg import JointCommand
+import numpy as np
+from bitbots_core.msgs.bitbots_msgs import JointCommand
+
+from bitbots_core import Node, param
 from bitbots_rl_motion.handlers.gravity_handler import GravityHandler
 from bitbots_rl_motion.handlers.gyro_handler import GyroHandler
 from bitbots_rl_motion.handlers.joint_handler import JointHandler
 from bitbots_rl_motion.handlers.robot_state_handler import RobotStateHandler
 from bitbots_rl_motion.handlers.soccer_command_handler import SoccerCommandHandler
 from bitbots_rl_motion.history_buffer import HistoryBuffer
-from bitbots_rl_motion.nodes.rl_node import RLNode
+from bitbots_rl_motion.nodes.rl_node import RLNode, RLParams
+
+
+@dataclass
+class ObsParams:
+    ang_vel_scale: float = param(0.25, "Scale of the angular velocity observation", read_only=True)
+    joint_vel_scale: float = param(0.05, "Scale of the joint velocity observation", read_only=True)
+    history_length: int = param(8, "Length of the observation history", min=1, read_only=True)
+
+
+@dataclass
+class CommandParams:
+    kick_timeout: float = param(2.0, "Default duration of a kick (s) if the goal does not give one", min=0.0)
+    warm_start_duration: float = param(0.3, "Duration of the warm start command before a kick (s)", min=0.0)
+    post_kick_command_duration: float = param(0.5, "Duration of the command after a kick (s)", min=0.0)
+    post_stabilization_stop_duration: float = param(0.2, "Duration of the stop command after a kick (s)", min=0.0)
+    pub_period: int = param(5, "Control steps between ball history updates", min=1, read_only=True)
+    history_samples: int = param(10, "Length of the command and ball histories", min=1, read_only=True)
+    warm_start_command: list[float] = param([0.2, 0.0, 0.0], "Velocity command during the warm start")
+    post_kick_command: list[float] = param([0.4, 0.0, 0.0], "Velocity command after the kick")
+
+
+@dataclass
+class KickParams(RLParams):
+    obs: ObsParams = field(default_factory=ObsParams)
+    command: CommandParams = field(default_factory=CommandParams)
+    odom_frame: str = param("odom", "Frame in which the kick direction is anchored", read_only=True)
+    base_footprint_frame: str = param("base_footprint", "Robot frame on the ground", read_only=True)
 
 
 class KickBallNode(RLNode):
     def __init__(self):
         # Configuring self._phase, self._previous_action
-        super().__init__(node_name="kick_ball_node")
+        # The kick action runs while the control loop keeps running (formerly a multi threaded executor)
+        super().__init__(node_name="kick_ball_node", params=KickParams, mode="threaded")
 
-        self.declare_parameter("obs.ang_vel_scale", 0.25)
-        self.declare_parameter("obs.joint_vel_scale", 0.05)
-        self.declare_parameter("obs.history_length", 8)
-
-        self.declare_parameter("command.kick_timeout", 2.0)
-        self.declare_parameter("command.warm_start_duration", 0.3)
-        self.declare_parameter("command.post_kick_command_duration", 0.5)
-        self.declare_parameter("command.post_stabilization_stop_duration", 0.2)
-        self.declare_parameter("command.pub_period", 5)
-        self.declare_parameter("command.history_samples", 10)
-        self.declare_parameter("command.warm_start_command", [0.2, 0.0, 0.0])
-        self.declare_parameter("command.post_kick_command", [0.4, 0.0, 0.0])
-
-        self._ang_vel_scale = self.get_parameter("obs.ang_vel_scale").value
-        self._joint_vel_scale = self.get_parameter("obs.joint_vel_scale").value
-        history_length = self.get_parameter("obs.history_length").value
+        self._ang_vel_scale = self.config.obs.ang_vel_scale
+        self._joint_vel_scale = self.config.obs.joint_vel_scale
+        history_length = self.config.obs.history_length
 
         # joint mutex handled by HCM
-        self._joint_command_pub = self.create_publisher(JointCommand, "kick_motor_goals", 10)
+        self._joint_command_pub = Node.publisher(self, "kick_motor_goals", JointCommand, 10)
 
         self._gyro_handler = GyroHandler(self)
         self._gravity_handler = GravityHandler(self)
@@ -50,7 +66,7 @@ class KickBallNode(RLNode):
         self._action_hist = HistoryBuffer(history_length)
 
         # loading model
-        model = self.get_parameter("model").value
+        model = self.config.model
         self.load_model(model)
 
     def obs(self):
@@ -105,17 +121,9 @@ class KickBallNode(RLNode):
 
 
 def main():
-    rclpy.init()
-
     node = KickBallNode()
+    node.spin()
 
-    # MultiThreadedExecutor so the kick action's timed execute callback (its own
-    # reentrant callback group) runs concurrently with the 50 Hz control timer.
-    executor = MultiThreadedExecutor()
-    executor.add_node(node)
 
-    try:
-        executor.spin()
-    finally:
-        node.destroy_node()
-        rclpy.shutdown()
+if __name__ == "__main__":
+    main()

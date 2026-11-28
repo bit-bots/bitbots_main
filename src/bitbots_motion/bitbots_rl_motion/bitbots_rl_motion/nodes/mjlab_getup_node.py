@@ -1,6 +1,7 @@
 import numpy as np
+from bitbots_core.msgs.bitbots_msgs import JointCommand
 
-from bitbots_msgs.msg import JointCommand
+from bitbots_core import Node
 from bitbots_rl_motion.handlers.gravity_handler import GravityHandler
 from bitbots_rl_motion.handlers.gyro_handler import GyroHandler
 from bitbots_rl_motion.handlers.joint_handler import JointHandler
@@ -19,7 +20,7 @@ class MjLabGetupNode(RLNode):
         super().__init__(node_name="mjlab_getup_node")
 
         # Dedicated topic so getup goals never collide with walking_motor_goals.
-        self._joint_command_pub = self.create_publisher(JointCommand, "getup_motor_goals", 10)
+        self._joint_command_pub = Node.publisher(self, "getup_motor_goals", JointCommand, 10)
 
         # Handlers (no command/ball handler: the getup policy has no command input).
         self._gyro_handler = GyroHandler(self)
@@ -28,7 +29,7 @@ class MjLabGetupNode(RLNode):
         self._robot_state_handler = RobotStateHandler(self)
 
         # Loading model.
-        model = self.get_parameter("model").value
+        model = self.config.model
         self.load_model(model)
 
     def obs(self) -> np.ndarray:
@@ -81,3 +82,7 @@ class MjLabGetupNode(RLNode):
 
 
 main = create_main(MjLabGetupNode)
+
+
+if __name__ == "__main__":
+    main()

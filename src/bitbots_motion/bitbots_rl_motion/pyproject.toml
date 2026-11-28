@@ -1,0 +1,16 @@
+[project]
+name = "bitbots_rl_motion"
+version = "1.0.0"
+description = "Reinforcement learning based motions (walking, kicking, getting up)"
+requires-python = ">=3.12"
+dependencies = ["bitbots_core", "numpy", "onnxruntime"]
+
+[project.scripts]
+walk_node = "bitbots_rl_motion.nodes.walk_node:main"
+mjlab_walk_node = "bitbots_rl_motion.nodes.mjlab_walk_node:main"
+mjlab_getup_node = "bitbots_rl_motion.nodes.mjlab_getup_node:main"
+kick_ball_node = "bitbots_rl_motion.nodes.kick_ball_node:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"

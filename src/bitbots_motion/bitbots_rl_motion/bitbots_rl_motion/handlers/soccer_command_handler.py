@@ -1,17 +1,11 @@
 import math
-from typing import Optional
 
 import numpy as np
-import tf2_geometry_msgs  # noqa: F401 - registers PoseStamped transform support
-import tf2_ros
-from bitbots_tf_buffer import Buffer
-from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped
-from rclpy.action import ActionServer, CancelResponse, GoalResponse
-from rclpy.callback_groups import ReentrantCallbackGroup
-from rclpy.duration import Duration
-from rclpy.time import Time
+from bitbots_core.msgs.bitbots_msgs import Kick
+from bitbots_core.msgs.geometry_msgs import PoseStamped, PoseWithCovarianceStamped
 
-from bitbots_msgs.action import Kick
+from bitbots_core import Duration, Time
+from bitbots_core import LookupError as TfLookupError
 from bitbots_rl_motion.handlers import Handler
 
 
@@ -61,26 +55,24 @@ class SoccerCommandHandler(Handler):
     def __init__(self, node):
         self._node = node
 
-        self._default_kick_timeout = float(node.get_parameter("command.kick_timeout").value)
-        self._warm_start_duration = float(node.get_parameter("command.warm_start_duration").value)
-        self._warm_start_cmd = np.array(node.get_parameter("command.warm_start_command").value, dtype=np.float32)
-        self._post_kick_command_duration = float(node.get_parameter("command.post_kick_command_duration").value)
-        self._post_kick_command = np.array(node.get_parameter("command.post_kick_command").value, dtype=np.float32)
-        self._post_stabilization_stop_duration = float(
-            node.get_parameter("command.post_stabilization_stop_duration").value
-        )
+        self._default_kick_timeout = float(node.config.command.kick_timeout)
+        self._warm_start_duration = float(node.config.command.warm_start_duration)
+        self._warm_start_cmd = np.array(node.config.command.warm_start_command, dtype=np.float32)
+        self._post_kick_command_duration = float(node.config.command.post_kick_command_duration)
+        self._post_kick_command = np.array(node.config.command.post_kick_command, dtype=np.float32)
+        self._post_stabilization_stop_duration = float(node.config.command.post_stabilization_stop_duration)
 
-        self._pub_period = max(1, int(node.get_parameter("command.pub_period").value))
-        self._history_samples = max(1, int(node.get_parameter("command.history_samples").value))
+        self._pub_period = max(1, int(node.config.command.pub_period))
+        self._history_samples = max(1, int(node.config.command.history_samples))
 
         # Frames for anchoring the kick direction (REP-120). odom is the locally
         # consistent, drift-free-over-short-horizons world frame we anchor in.
-        self._odom_frame = str(node.declare_parameter("odom_frame", "odom").value)
-        self._base_footprint_frame = str(node.declare_parameter("base_footprint_frame", "base_footprint").value)
+        self._odom_frame = str(node.config.odom_frame)
+        self._base_footprint_frame = str(node.config.base_footprint_frame)
         # tf buffer to read the robot's yaw in odom (odom -> base_footprint).
-        self._tf_buffer = Buffer(node=self._node)
+        self._tf_buffer = self._node.tf
 
-        self._ball_pose: Optional[PoseWithCovarianceStamped] = None
+        self._ball_pose: PoseWithCovarianceStamped | None = None
 
         # kick state: set by the action (its own thread), read by the control loop
         self._wait_for_controllable = False
@@ -95,30 +87,23 @@ class SoccerCommandHandler(Handler):
         # as the fallback if the kick could not be anchored to odom.
         self._kick_dir_body = 0.0
         # The anchored heading in the odom frame (None if anchoring failed).
-        self._kick_dir_odom: Optional[float] = None
+        self._kick_dir_odom: float | None = None
         # Last successfully computed body-frame heading, held when a per-step tf
         # lookup transiently fails so the command does not jump.
         self._last_kick_dir_b = 0.0
 
-        self._node.create_subscription(
-            PoseWithCovarianceStamped, "ball_position_relative_filtered", self._ball_callback, 1
-        )
+        self._node.subscribe("ball_position_relative_filtered", PoseWithCovarianceStamped, self._ball_callback, 1)
 
         # The kick action runs in its own (reentrant) callback group so its
         # timed execute callback can run concurrently with the control loop.
-        self._kick_action_server = ActionServer(
-            self._node,
-            Kick,
-            "rl_kick",
-            execute_callback=self._execute_kick,
-            goal_callback=self._goal_callback,
-            cancel_callback=self._cancel_callback,
-            callback_group=ReentrantCallbackGroup(),
+        # Goals run on their own thread, so the timed execute callback runs concurrently with the control loop.
+        self._kick_action_server = self._node.action_server(
+            "rl_kick", Kick, self._execute_kick, goal_callback=self._goal_callback
         )
 
         # history state (newest at index -1), lazily initialized on first update
-        self._clean_hist: Optional[np.ndarray] = None  # (H, 7), pushed every step
-        self._soccer_hist: Optional[np.ndarray] = None  # (H, 7), pushed every pub_period
+        self._clean_hist: np.ndarray | None = None  # (H, 7), pushed every step
+        self._soccer_hist: np.ndarray | None = None  # (H, 7), pushed every pub_period
         self._pub_counter = 0
 
     # ------------------------------------------------------------------ #
@@ -128,18 +113,18 @@ class SoccerCommandHandler(Handler):
     def _ball_callback(self, msg: PoseWithCovarianceStamped) -> None:
         self._ball_pose = msg
 
-    def _get_ball_pos(self) -> Optional[np.ndarray]:
+    def _get_ball_pos(self) -> np.ndarray | None:
         if self._ball_pose is None:
             return None
         pose_stamped = PoseStamped()
         pose_stamped.header.frame_id = self._ball_pose.header.frame_id
-        pose_stamped.header.stamp = Time(seconds=0).to_msg()
+        pose_stamped.header.stamp = Time(0).to_msg()
         pose_stamped.pose = self._ball_pose.pose.pose
         try:
-            transformed = self._tf_buffer.transform(pose_stamped, "base_footprint", timeout=Duration(seconds=0.1))
+            transformed = self._tf_buffer.transform(pose_stamped, "base_footprint", timeout=0.1)
             return np.array([transformed.pose.position.x, transformed.pose.position.y], dtype=np.float32)
-        except (tf2_ros.LookupException, tf2_ros.ConnectivityException, tf2_ros.ExtrapolationException) as e:
-            self._node.get_logger().warn(f"Ball TF transform to base_footprint failed: {e}", throttle_duration_sec=1.0)
+        except TfLookupError as e:
+            self._node.log.warn(f"Ball TF transform to base_footprint failed: {e}", throttle_duration_sec=1.0)
             return None
 
     def has_data(self) -> bool:
@@ -150,16 +135,17 @@ class SoccerCommandHandler(Handler):
     # ------------------------------------------------------------------ #
     # kick action
     # ------------------------------------------------------------------ #
-    def _goal_callback(self, goal_request) -> GoalResponse:
+    def _goal_callback(self, goal_request) -> bool:
         if self._warm_start_active or self._kick_active or self._post_kick_command_active:
-            self._node.get_logger().warning("A kick is already active; rejecting new kick goal.")
-            return GoalResponse.REJECT
-        return GoalResponse.ACCEPT
+            self._node.log.warning("A kick is already active; rejecting new kick goal.")
+            return False
+        return True
 
-    def _cancel_callback(self, goal_handle) -> CancelResponse:
-        return CancelResponse.ACCEPT
+    def _cancel_callback(self, goal_handle) -> bool:
+        # Cancel requests are always accepted (the execute loop checks is_cancel_requested)
+        return True
 
-    def _robot_yaw_odom(self, timeout_s: float) -> Optional[float]:
+    def _robot_yaw_odom(self, timeout_s: float) -> float | None:
         """Current robot yaw in the odom frame, or None if tf is unavailable.
 
         Reads the ``odom -> base_footprint`` transform; its rotation about z is
@@ -169,11 +155,11 @@ class SoccerCommandHandler(Handler):
             tf = self._tf_buffer.lookup_transform(
                 self._odom_frame,
                 self._base_footprint_frame,
-                Time(),
-                Duration(seconds=timeout_s),
+                None,
+                timeout_s,
             )
         except Exception as e:  # tf2 raises various Lookup/Extrapolation errors
-            self._node.get_logger().warning(f"Could not look up robot yaw in odom: {e}", throttle_duration_sec=1.0)
+            self._node.log.warning(f"Could not look up robot yaw in odom: {e}", throttle_duration_sec=1.0)
             return None
         q = tf.transform.rotation
         return _yaw_from_quat_xyzw(q.x, q.y, q.z, q.w)
@@ -188,7 +174,7 @@ class SoccerCommandHandler(Handler):
         """
         if self._kick_dir_odom is None:
             self._kick_abort_requested = True
-            self._node.get_logger().warning("Kick direction was never anchored to odom; aborting kick.")
+            self._node.log.warning("Kick direction was never anchored to odom; aborting kick.")
             return self._last_kick_dir_b
         yaw_now = self._robot_yaw_odom(timeout_s=0.0)
         if yaw_now is None:
@@ -218,7 +204,7 @@ class SoccerCommandHandler(Handler):
         if anchor_yaw is not None:
             self._kick_dir_odom = _wrap_to_pi(anchor_yaw + self._kick_dir_body)
         else:
-            self._node.get_logger().warning("Could not anchor kick to odom; aborting")
+            self._node.log.warning("Could not anchor kick to odom; aborting")
             goal_handle.abort()
             result = Kick.Result()
             result.result = Kick.Result.ABORTED
@@ -237,81 +223,81 @@ class SoccerCommandHandler(Handler):
             if self._node._robot_state_handler.is_kickable():
                 self._wait_for_controllable = False
             else:
-                self._node.get_logger().warn("Waiting for robot to be controllable before starting kick...")
-                self._node.get_clock().sleep_for(Duration(seconds=0.02))
+                self._node.log.warn("Waiting for robot to be controllable before starting kick...")
+                self._node.clock.sleep(0.02)
 
         # Warm start: run the policy with a defined command so it can settle into a
         # in domain pose and the observation history fills
         if self._warm_start_duration > 0.0:
             self._warm_start_active = True
-            warm_end = self._node.get_clock().now() + Duration(seconds=self._warm_start_duration)
-            while self._node.get_clock().now() < warm_end:
+            warm_end = self._node.now() + Duration.from_seconds(self._warm_start_duration)
+            while self._node.now() < warm_end:
                 if goal_handle.is_cancel_requested:
                     self._warm_start_active = False
                     goal_handle.canceled()
                     result = Kick.Result()
                     result.result = Kick.Result.ABORTED
                     return result
-                self._node.get_clock().sleep_for(Duration(seconds=0.02))
+                self._node.clock.sleep(0.02)
             self._warm_start_active = False
 
         self._kick_active = True
-        self._node.get_logger().info(
+        self._node.log.info(
             f"Kick started: dir={math.degrees(self._kick_dir_body):.1f} deg (body), "
             f"strength={self._kick_speed:.2f}, timeout={timeout:.2f} s"
         )
 
-        end = self._node.get_clock().now() + Duration(seconds=timeout)
+        end = self._node.now() + Duration.from_seconds(timeout)
         feedback = Kick.Feedback()
         result = Kick.Result()
 
-        while self._node.get_clock().now() < end:
+        while self._node.now() < end:
             if goal_handle.is_cancel_requested:
                 self._kick_active = False
                 goal_handle.canceled()
-                self._node.get_logger().info("Kick canceled.")
+                self._node.log.info("Kick canceled.")
                 result.result = Kick.Result.ABORTED
                 return result
             if self._kick_abort_requested:
                 self._kick_active = False
                 goal_handle.abort()
-                self._node.get_logger().warning("Kick aborted: ball unavailable.")
+                self._node.log.warning("Kick aborted: ball unavailable.")
                 result.result = Kick.Result.ABORTED
                 return result
-            remaining = (end - self._node.get_clock().now()).nanoseconds / 1e9
+            remaining = (end - self._node.now()).nanoseconds / 1e9
             feedback.time_remaining = max(0.0, remaining)
             goal_handle.publish_feedback(feedback)
-            self._node.get_clock().sleep_for(Duration(seconds=0.05))
+            self._node.clock.sleep(0.05)
         self._kick_active = False
 
         # Post-kick command to stabilize the robot after the kick.
         if self._post_kick_command_duration > 0.0:
             self._post_kick_command_active = True
-            post_kick_stand_end = self._node.get_clock().now() + Duration(seconds=self._post_kick_command_duration)
-            while self._node.get_clock().now() < post_kick_stand_end:
-                remaining = (post_kick_stand_end - self._node.get_clock().now()).nanoseconds / 1e9
-                self._node.get_logger().warn(f"Post-kick stand active remaining {remaining:.2f} s")
+            post_kick_stand_end = self._node.now() + Duration.from_seconds(self._post_kick_command_duration)
+            while self._node.now() < post_kick_stand_end:
+                remaining = (post_kick_stand_end - self._node.now()).nanoseconds / 1e9
+                self._node.log.warn(f"Post-kick stand active remaining {remaining:.2f} s")
                 feedback.time_remaining = max(0.0, remaining)
                 goal_handle.publish_feedback(feedback)
-                self._node.get_clock().sleep_for(Duration(seconds=0.05))
+                self._node.clock.sleep(0.05)
         self._post_kick_command_active = False
 
         if self._post_stabilization_stop_duration > 0.0:
             self._post_stabilization_stop_active = True
-            post_stabilization_stop_end = self._node.get_clock().now() + Duration(
-                seconds=self._post_stabilization_stop_duration
+            post_stabilization_stop_end = self._node.now() + Duration.from_seconds(
+                self._post_stabilization_stop_duration
             )
-            while self._node.get_clock().now() < post_stabilization_stop_end:
-                remaining = (post_stabilization_stop_end - self._node.get_clock().now()).nanoseconds / 1e9
-                self._node.get_logger().warn(f"Post-stabilization stop active remaining {remaining:.2f} s")
+            while self._node.now() < post_stabilization_stop_end:
+                remaining = (post_stabilization_stop_end - self._node.now()).nanoseconds / 1e9
+                self._node.log.warn(f"Post-stabilization stop active remaining {remaining:.2f} s")
                 feedback.time_remaining = max(0.0, remaining)
                 goal_handle.publish_feedback(feedback)
-                self._node.get_clock().sleep_for(Duration(seconds=0.05))
+                self._node.clock.sleep(0.05)
         self._post_stabilization_stop_active = False
 
         goal_handle.succeed()
         result.result = Kick.Result.SUCCESS
-        self._node.get_logger().info("Kick finished.")
+        self._node.log.info("Kick finished.")
         return result
 
     # ------------------------------------------------------------------ #

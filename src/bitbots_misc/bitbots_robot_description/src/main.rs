@@ -116,8 +116,10 @@ fn main() -> Result<()> {
         } else {
             config.urdf_file.clone().into()
         };
-        let text = std::fs::read_to_string(&urdf_file).with_context(|| format!("Cannot read {}", urdf_file.display()))?;
-        let robot = urdf_rs::read_from_string(&text).with_context(|| format!("Invalid URDF {}", urdf_file.display()))?;
+        let text =
+            std::fs::read_to_string(&urdf_file).with_context(|| format!("Cannot read {}", urdf_file.display()))?;
+        let robot =
+            urdf_rs::read_from_string(&text).with_context(|| format!("Invalid URDF {}", urdf_file.display()))?;
         let model = load_model(&robot);
         tracing::info!("Loaded {}: {} fixed and {} moving joints", robot.name, model.fixed.len(), model.moving.len());
         let prefix = |frame: &str| format!("{}{frame}", config.frame_prefix);
@@ -142,7 +144,8 @@ fn main() -> Result<()> {
             for (name, position) in msg.name.iter().zip(&msg.position) {
                 positions.insert(name.clone(), *position);
             }
-            let stamp = msg.header.as_ref().and_then(|h| h.stamp.as_ref()).map_or_else(|| node.clock().now(), Time::from_msg);
+            let stamp =
+                msg.header.as_ref().and_then(|h| h.stamp.as_ref()).map_or_else(|| node.clock().now(), Time::from_msg);
             let stamp = if stamp.is_zero() { node.clock().now() } else { stamp };
             let transforms: Vec<foxglove::FrameTransform> = joint_transforms(&model, &positions)
                 .iter()
@@ -176,7 +179,8 @@ mod tests {
         let model = load_model(&urdf_rs::read_from_string(URDF).unwrap());
         assert_eq!(model.fixed.len(), 1);
         let positions = HashMap::from([("shoulder".to_string(), 0.5), ("slide".to_string(), 0.3)]);
-        let tfs: HashMap<String, Iso3> = joint_transforms(&model, &positions).into_iter().map(|(_, c, t)| (c, t)).collect();
+        let tfs: HashMap<String, Iso3> =
+            joint_transforms(&model, &positions).into_iter().map(|(_, c, t)| (c, t)).collect();
         let arm = tfs["arm"];
         assert!((arm.translation.z - 1.0).abs() < 1e-12);
         assert!((arm.rotation.euler_angles().2 - 0.5).abs() < 1e-12);

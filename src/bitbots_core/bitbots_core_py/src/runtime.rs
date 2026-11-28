@@ -672,7 +672,17 @@ impl NativeNode {
     }
 
     /// Serves an action. `execute(goal_handle)` runs in a new Python thread per goal.
-    fn create_action_server(&self, py: Python<'_>, name: &str, type_name: &str, execute: Py<PyAny>) -> PyResult<()> {
+    /// `goal_callback(goal) -> bool` (optional) decides whether a goal is accepted.
+    #[pyo3(signature = (name, type_name, execute, goal_callback = None))]
+    fn create_action_server(
+        &self,
+        py: Python<'_>,
+        name: &str,
+        type_name: &str,
+        execute: Py<PyAny>,
+        goal_callback: Option<Py<PyAny>>,
+    ) -> PyResult<()> {
+        let goal_callback = goal_callback.map(Arc::new);
         let name = self.node.resolve(name).map_err(to_py_err)?;
         let node = self.node.clone();
         let keys = node.context().keys().clone();
@@ -713,6 +723,7 @@ impl NativeNode {
                     let cancels = cancels.clone();
                     let goal_type = format!("{type_name}.Goal");
                     let execute = Python::attach(|py| execute.clone_ref(py));
+                    let goal_callback = goal_callback.clone();
                     let feedback_type = type_name.clone();
                     std::thread::spawn(move || {
                         Python::attach(|py| {
@@ -723,6 +734,20 @@ impl NativeNode {
                                     return;
                                 }
                             };
+                            if let Some(gcb) = &goal_callback {
+                                match gcb.call1(py, (goal.clone_ref(py),)).and_then(|r| r.is_truthy(py)) {
+                                    Ok(true) => {}
+                                    Ok(false) => {
+                                        let _ = reply_status(&query, 5, Vec::new());
+                                        return;
+                                    }
+                                    Err(e) => {
+                                        e.print(py);
+                                        let _ = reply_status(&query, 5, Vec::new());
+                                        return;
+                                    }
+                                }
+                            }
                             let _ = reply_status(&query, 0, Vec::new());
                             let handle = Py::new(
                                 py,

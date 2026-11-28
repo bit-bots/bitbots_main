@@ -1,4 +1,4 @@
-from std_msgs.msg import Bool
+from bitbots_core.msgs.std_msgs import Bool
 
 from bitbots_rl_motion.handlers import Handler
 
@@ -7,7 +7,7 @@ class KickHandler(Handler):
     def __init__(self, node):
         self._node = node
         self._kick_active = False
-        self._node.create_subscription(Bool, "rl_kick_active", self._callback, 1)
+        self._node.subscribe("rl_kick_active", Bool, self._callback, 1)
 
     def _callback(self, msg: Bool) -> None:
         self._kick_active = msg.data

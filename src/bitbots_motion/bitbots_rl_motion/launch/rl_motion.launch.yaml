@@ -1,0 +1,29 @@
+args:
+  sim: {default: "false", description: Use simulation time}
+  walk: {default: "true"}
+  kick: {default: "true"}
+  mjlab_walk: {default: "false"}
+  mjlab_getup: {default: "true"}
+env:
+  BB_USE_SIM_TIME: $(arg sim)
+actions:
+  - node:
+      name: walk_node
+      python: bitbots_rl_motion.nodes.walk_node
+      params: [$(find bitbots_rl_motion)/configs/playground_walk_model.yaml]
+      if: $(arg walk)
+  - node:
+      name: kick_ball_node
+      python: bitbots_rl_motion.nodes.kick_ball_node
+      params: [$(find bitbots_rl_motion)/configs/kick_ball_model.yaml]
+      if: $(arg kick)
+  - node:
+      name: mjlab_walk_node
+      python: bitbots_rl_motion.nodes.mjlab_walk_node
+      params: [$(find bitbots_rl_motion)/configs/mjlab_walk_model.yaml]
+      if: $(arg mjlab_walk)
+  - node:
+      name: mjlab_getup_node
+      python: bitbots_rl_motion.nodes.mjlab_getup_node
+      params: [$(find bitbots_rl_motion)/configs/mjlab_getup_model.yaml]
+      if: $(arg mjlab_getup)

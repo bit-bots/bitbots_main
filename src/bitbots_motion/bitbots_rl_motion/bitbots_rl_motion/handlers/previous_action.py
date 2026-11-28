@@ -8,7 +8,7 @@ class PreviousActionHandler(Handler):
         self._node = node
 
         self._previous_action: np.ndarray = np.zeros(
-            len(self._node.get_parameter("joints.ordered_relevant_joint_names").value), dtype=np.float32
+            len(self._node.config.joints.ordered_relevant_joint_names), dtype=np.float32
         )
 
     def has_data(self):
