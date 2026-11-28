@@ -12,6 +12,7 @@ members = [
     "src/bitbots_core/bitbots_web",
     # Ported packages
     "src/bitbots_navigation/bitbots_localization",
+    "src/bitbots_misc/bitbots_robot_description",
 ]
 # Built separately as a pixi-build python package (see its pixi.toml)
 exclude = ["src/bitbots_navigation/bitbots_rust_nav"]

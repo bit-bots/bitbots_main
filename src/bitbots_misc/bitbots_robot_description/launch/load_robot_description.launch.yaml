@@ -1,0 +1,12 @@
+# Publishes the tf of the robot links (from the URDF and /joint_states) and the URDF on robot_description.
+args:
+  sim: {default: "false", description: Use simulation time}
+env:
+  BB_USE_SIM_TIME: $(arg sim)
+actions:
+  - node:
+      name: robot_state_publisher
+      exec: robot_state_publisher
+      params:
+        - urdf_file: $(find piplus_description)/urdf/pi_plus_22dof.urdf.xacro
+      respawn: true

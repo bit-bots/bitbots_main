@@ -1,0 +1,19 @@
+[package]
+name = "bitbots_robot_description"
+description = "Robot state publisher: tf of the robot links from the URDF and the joint states"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "robot_state_publisher"
+path = "src/main.rs"
+
+[dependencies]
+bitbots_core.workspace = true
+bitbots_launch.workspace = true
+tokio.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+nalgebra.workspace = true
+urdf-rs = "0.10"
