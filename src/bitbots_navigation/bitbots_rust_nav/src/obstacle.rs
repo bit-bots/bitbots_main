@@ -47,24 +47,12 @@ pub const EPSILON: f64 = 0.01;
 
 impl Obstacle for RoundObstacle {
     fn as_vertices(&self, config: &ObstacleMapConfig) -> Vec<Coord> {
-        regular_ngon(
-            self.center.into(),
-            config.num_vertices,
-            self.radius + config.robot_radius + config.margin,
-        )
+        regular_ngon(self.center.into(), config.num_vertices, self.radius + config.robot_radius + config.margin)
     }
 
     fn as_polygon(&self, config: &ObstacleMapConfig, margin: bool) -> Polygon {
-        let inflation = if margin {
-            config.robot_radius + config.margin
-        } else {
-            config.robot_radius
-        };
-        let vertices = regular_ngon(
-            self.center.into(),
-            config.num_vertices,
-            self.radius + inflation - EPSILON,
-        );
+        let inflation = if margin { config.robot_radius + config.margin } else { config.robot_radius };
+        let vertices = regular_ngon(self.center.into(), config.num_vertices, self.radius + inflation - EPSILON);
         Polygon::new(LineString::new(vertices), vec![])
     }
 }
@@ -105,10 +93,8 @@ impl PolygonObstacle {
             if length > 0.0 {
                 // Rectangle covering the edge inflated perpendicular to it
                 let normal = Coord::from((-edge.y / length * offset, edge.x / length * offset));
-                let rectangle = Polygon::new(
-                    LineString::new(vec![a + normal, b + normal, b - normal, a - normal]),
-                    vec![],
-                );
+                let rectangle =
+                    Polygon::new(LineString::new(vec![a + normal, b + normal, b - normal, a - normal]), vec![]);
                 result = result.union(&rectangle);
             }
             // Regular ngon rounding the corner at each vertex
@@ -129,11 +115,7 @@ impl Obstacle for PolygonObstacle {
     }
 
     fn as_polygon(&self, config: &ObstacleMapConfig, margin: bool) -> Polygon {
-        let inflation = if margin {
-            config.robot_radius + config.margin
-        } else {
-            config.robot_radius
-        };
+        let inflation = if margin { config.robot_radius + config.margin } else { config.robot_radius };
         self.buffered(config.num_vertices, inflation - EPSILON)
     }
 }
@@ -168,17 +150,12 @@ mod tests {
     use geo::Contains;
 
     fn config() -> ObstacleMapConfig {
-        ObstacleMapConfig {
-            robot_radius: 0.3,
-            margin: 0.1,
-            num_vertices: 12,
-        }
+        ObstacleMapConfig { robot_radius: 0.3, margin: 0.1, num_vertices: 12 }
     }
 
     #[test]
     fn polygon_obstacle_is_inflated() {
-        let obstacle =
-            PolygonObstacle::new(vec![(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]);
+        let obstacle = PolygonObstacle::new(vec![(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]);
         // The polygon inflated by the robot radius contains points outside of the original polygon
         let critical = obstacle.as_polygon(&config(), false);
         assert!(critical.contains(&Coord::from((-0.25, 0.5))));

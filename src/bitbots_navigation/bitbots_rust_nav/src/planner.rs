@@ -34,28 +34,12 @@ impl PathPlanner {
         let obstacle_critical = map.as_multipolygon(false);
         let obstacle_with_margin = map.as_multipolygon(true);
         let mut open = KeyedPriorityQueue::<usize, Reverse<OrderedFloat<f64>>>::new();
-        open.push(
-            start,
-            Reverse(OrderedFloat(Euclidean::distance(
-                vertices[start],
-                vertices[goal],
-            ))),
-        );
+        open.push(start, Reverse(OrderedFloat(Euclidean::distance(vertices[start], vertices[goal]))));
         let from = HashMap::<usize, usize>::new();
         let successors = HashSet::<usize>::from_iter(0..vertices.len());
         let mut g_score = HashMap::<usize, OrderedFloat<f64>>::new();
         g_score.insert(start, OrderedFloat(0.0));
-        Self {
-            vertices,
-            obstacle_critical,
-            obstacle_with_margin,
-            start,
-            goal,
-            open,
-            g_score,
-            successors,
-            from,
-        }
+        Self { vertices, obstacle_critical, obstacle_with_margin, start, goal, open, g_score, successors, from }
     }
 
     /// Part of A* algorithm, calculates the heuristic for the given node.
@@ -79,17 +63,12 @@ impl PathPlanner {
             path.push(*previous);
         }
         path.reverse();
-        path.into_iter()
-            .map(|idx| self.vertices[idx].x_y())
-            .collect()
+        path.into_iter().map(|idx| self.vertices[idx].x_y()).collect()
     }
 
     // Calculates and rates the connections of the vertex
     fn expand_node(&mut self, vertex: usize) {
-        let g_vertex = *self
-            .g_score
-            .get(&vertex)
-            .unwrap_or(&OrderedFloat(f64::INFINITY));
+        let g_vertex = *self.g_score.get(&vertex).unwrap_or(&OrderedFloat(f64::INFINITY));
         for successor in self.successors.iter().cloned() {
             let connection = Line::new(self.vertices[vertex], self.vertices[successor]);
             // Check if the connection intersects with anything
@@ -132,10 +111,7 @@ impl PathPlanner {
             };
 
             // Part of A* algorithm
-            let g_successor = *self
-                .g_score
-                .get(&successor)
-                .unwrap_or(&OrderedFloat(f64::INFINITY));
+            let g_successor = *self.g_score.get(&successor).unwrap_or(&OrderedFloat(f64::INFINITY));
             let g_tentative = g_vertex + multiplier * self.distance(vertex, successor);
             if g_tentative < g_successor {
                 self.from.insert(successor, vertex);

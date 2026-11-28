@@ -30,11 +30,7 @@ impl ObstacleMapConfig {
     #[new]
     /// Create a new config with the given values
     pub fn new(robot_radius: f64, margin: f64, num_vertices: usize) -> Self {
-        Self {
-            robot_radius,
-            margin,
-            num_vertices,
-        }
+        Self { robot_radius, margin, num_vertices }
     }
 }
 
@@ -61,24 +57,15 @@ impl ObstacleMap {
 
 impl ObstacleMap {
     pub fn as_vertices(&self) -> Vec<Coord> {
-        self.obstacles
-            .iter()
-            .flat_map(|obstacle| obstacle.as_vertices(&self.config))
-            .collect()
+        self.obstacles.iter().flat_map(|obstacle| obstacle.as_vertices(&self.config)).collect()
     }
 
     fn as_polygons(&self, margin: bool) -> Vec<Polygon> {
-        self.obstacles
-            .iter()
-            .map(|obstacle| obstacle.as_polygon(&self.config, margin))
-            .collect()
+        self.obstacles.iter().map(|obstacle| obstacle.as_polygon(&self.config, margin)).collect()
     }
 
     pub fn as_multipolygon(&self, margin: bool) -> MultiPolygon {
         let polygons = self.as_polygons(margin);
-        polygons.iter().fold(
-            MultiPolygon::new(vec![Polygon::new(LineString::new(vec![]), vec![])]),
-            |a, b| a.union(b),
-        )
+        polygons.iter().fold(MultiPolygon::new(vec![Polygon::new(LineString::new(vec![]), vec![])]), |a, b| a.union(b))
     }
 }
