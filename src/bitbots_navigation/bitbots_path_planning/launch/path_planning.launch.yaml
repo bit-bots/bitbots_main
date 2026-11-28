@@ -1,0 +1,10 @@
+args:
+  sim: {default: "false", description: Use simulation time}
+  robot_name: {default: $(env ROBOT_NAME default), description: Robot specific configuration}
+env:
+  BB_USE_SIM_TIME: $(arg sim)
+actions:
+  - node:
+      name: bitbots_path_planning
+      python: bitbots_path_planning.path_planning
+      params: [$(find bitbots_path_planning)/config/path_planning_parameters_$(arg robot_name).yaml]

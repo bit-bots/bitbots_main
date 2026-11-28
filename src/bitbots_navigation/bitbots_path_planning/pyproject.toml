@@ -1,0 +1,13 @@
+[project]
+name = "bitbots_path_planning"
+version = "1.0.0"
+description = "Visibility graph path planning around obstacles with a follow the carrot controller"
+requires-python = ">=3.12"
+dependencies = ["bitbots_core", "bitbots_rust_nav", "numpy", "transforms3d", "beartype"]
+
+[project.scripts]
+path_planning = "bitbots_path_planning.path_planning:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
