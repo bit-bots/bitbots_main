@@ -439,6 +439,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "bitbots_diagnostic"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bitbots_core",
+ "bitbots_launch",
+ "serde_yaml_ng",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "bitbots_extrinsic_calibration"
 version = "0.1.0"
 dependencies = [
@@ -459,6 +471,22 @@ dependencies = [
  "serde_json",
  "serde_yaml_ng",
  "tokio",
+]
+
+[[package]]
+name = "bitbots_livelybot"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bitbots_core",
+ "bitbots_launch",
+ "libc",
+ "nalgebra",
+ "parking_lot",
+ "serde",
+ "serde_yaml_ng",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

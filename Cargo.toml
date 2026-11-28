@@ -14,6 +14,7 @@ members = [
     "src/bitbots_navigation/bitbots_localization",
     "src/bitbots_misc/bitbots_robot_description",
     "src/bitbots_misc/bitbots_extrinsic_calibration",
+    "src/bitbots_lowlevel/bitbots_livelybot",
     "src/bitbots_navigation/bitbots_base_footprint",
     "src/bitbots_navigation/bitbots_odometry",
 ]

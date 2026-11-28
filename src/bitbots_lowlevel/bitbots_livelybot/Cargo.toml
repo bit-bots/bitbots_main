@@ -1,0 +1,30 @@
+[package]
+name = "bitbots_livelybot"
+description = "Hardware interface of the livelybot (Pi Plus) robot: motors (CAN boards over USB), Yesense IMU, power board (CAN)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "robot_node"
+path = "src/bin/robot_node.rs"
+
+[[bin]]
+name = "yesense_imu_node"
+path = "src/bin/yesense_imu_node.rs"
+
+[[bin]]
+name = "power_node"
+path = "src/bin/power_node.rs"
+
+[dependencies]
+bitbots_core.workspace = true
+bitbots_launch.workspace = true
+tokio.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+nalgebra.workspace = true
+serde.workspace = true
+serde_yaml_ng.workspace = true
+parking_lot.workspace = true
+libc = "0.2"

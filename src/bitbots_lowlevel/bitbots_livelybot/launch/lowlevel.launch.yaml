@@ -1,0 +1,19 @@
+# Hardware interface of the robot: power board (BMS, power switch), motors and IMU
+args:
+  imu_port: {default: /dev/ttyUSB0, description: Serial port of the Yesense IMU}
+actions:
+  - node:
+      name: power_node
+      exec: power_node
+      respawn: true
+  - node:
+      name: robot_node
+      exec: robot_node
+      respawn: true
+      respawn_delay: 2.0
+  - node:
+      name: yesense_imu_node
+      exec: yesense_imu_node
+      params:
+        - {yesense_port: $(arg imu_port), yesense_baudrate: 460800}
+      respawn: true

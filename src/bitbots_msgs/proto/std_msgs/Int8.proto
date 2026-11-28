@@ -1,0 +1,14 @@
+// Converted from the ROS 2 interface definition (std_msgs/msg/Int8 at the tag ros2-migration-basis)
+
+syntax = "proto3";
+
+package std_msgs;
+
+
+// This was originally provided as an example message.
+// It is deprecated as of Foxy
+// It is recommended to create your own semantically meaningful message.
+// However if you would like to continue using this please use the equivalent in example_msgs.
+message Int8 {
+  sint32 data = 1;
+}
