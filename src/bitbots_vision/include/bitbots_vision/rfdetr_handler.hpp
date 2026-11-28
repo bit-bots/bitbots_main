@@ -9,6 +9,7 @@
 #include <bitbots_vision/rfdetr_processing.hpp>
 #include <memory>
 #include <opencv2/core.hpp>
+#include <rclcpp/clock.hpp>
 #include <rclcpp/logger.hpp>
 #include <string>
 #include <unordered_map>
@@ -85,6 +86,8 @@ class RfdetrHandler : public RfdetrHandlerInterface {
   // ----- Runtime state -----
   RfdetrConfig cfg_;
   rclcpp::Logger logger_;
+  /// Steady clock for throttling per-frame error logs, independent of sim time.
+  rclcpp::Clock throttle_clock_{RCL_STEADY_TIME};
 
   std::vector<float> input_data_;
   int orig_h_{0};
