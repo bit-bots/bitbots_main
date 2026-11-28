@@ -4,8 +4,12 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+from paramiko import AgentKey, Message
 
 _MISC_PATH = Path(__file__).resolve().parents[1] / "misc.py"
 _SPEC = importlib.util.spec_from_file_location("deploy_misc", _MISC_PATH)
@@ -248,6 +252,7 @@ def _fake_connection_factory(failing_hosts: set[str], failing_host_delay: float 
             self.closed = False
             self.original_host = host
             self.commands = []
+            self.client = SimpleNamespace(_agent=None)
 
         def open(self):
             if self.host in failing_hosts:
@@ -318,3 +323,55 @@ def test_check_ssh_configuration_reports_other_errors(monkeypatch):
         misc.check_ssh_configuration("bitbots", "robot")
 
     assert errors == ["OpenSSH could not read the SSH configuration:\nCould not resolve hostname robot"]
+
+
+def _agent_key(key_type: str, comment: str) -> AgentKey:
+    public_key = Ed25519PrivateKey.generate().public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+    blob = Message()
+    blob.add_string(key_type)
+    blob.add_string(public_key)
+    if key_type.startswith("sk-"):
+        blob.add_string("ssh:")
+    return AgentKey(agent=None, blob=blob.asbytes(), comment=comment)
+
+
+def _agent_without_security_keys(monkeypatch, keys: tuple[AgentKey, ...]):
+    # Do not talk to the developer's real SSH agent.
+    monkeypatch.delenv("SSH_AUTH_SOCK", raising=False)
+    monkeypatch.setattr(misc, "_warned_security_keys", set())
+    agent = misc._AgentWithoutSecurityKeys()
+    agent._keys = keys
+    return agent
+
+
+def test_agent_hides_security_keys_and_warns_once(monkeypatch):
+    warnings = []
+    monkeypatch.setattr(misc, "print_warning", warnings.append)
+    security_key = _agent_key("sk-ssh-ed25519@openssh.com", "fido")
+    regular_key = _agent_key("ssh-ed25519", "robots")
+    agent = _agent_without_security_keys(monkeypatch, (security_key, regular_key))
+
+    assert agent.get_keys() == (regular_key,)
+    assert agent.get_keys() == (regular_key,)
+    assert len(warnings) == 1
+    assert "'fido' (sk-ssh-ed25519@openssh.com)" in warnings[0]
+
+
+def test_agent_keeps_regular_keys_without_warning(monkeypatch):
+    warnings = []
+    monkeypatch.setattr(misc, "print_warning", warnings.append)
+    regular_key = _agent_key("ssh-ed25519", "robots")
+    agent = _agent_without_security_keys(monkeypatch, (regular_key,))
+
+    assert agent.get_keys() == (regular_key,)
+    assert warnings == []
+
+
+def test_connections_use_agent_without_security_keys(monkeypatch):
+    monkeypatch.delenv("SSH_AUTH_SOCK", raising=False)
+    monkeypatch.setattr(misc, "Connection", _fake_connection_factory(failing_hosts=set()))
+    monkeypatch.setattr(misc.ThreadingGroup, "from_connections", lambda connections: list(connections))
+
+    connections = misc._get_connections_from_target_candidates([_candidate("mickey", ["172.20.1.12"])], user="nvidia")
+
+    assert isinstance(connections[0].client._agent, misc._AgentWithoutSecurityKeys)
