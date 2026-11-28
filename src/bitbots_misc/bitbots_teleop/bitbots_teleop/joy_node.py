@@ -2,6 +2,7 @@
 
 import copy
 import math
+from enum import Enum
 from typing import Optional
 
 import rclpy
@@ -14,6 +15,22 @@ from sensor_msgs.msg import Joy
 
 from bitbots_msgs.action import Kick
 from bitbots_msgs.msg import TTS, HeadMode, JointCommand
+
+
+class HeadControlMode(Enum):
+    """Selectable teleop head modes cycled via the mode modifier button and D-pad."""
+
+    DONT_MOVE = ("don't move", HeadMode.DONT_MOVE)
+    SEARCH_FIELD_FEATURES = ("search pattern", HeadMode.SEARCH_FIELD_FEATURES)
+    TRACK_BALL = ("track ball", HeadMode.TRACK_BALL)
+    DIRECT_CONTROL = ("direct control", HeadMode.DONT_MOVE)
+
+    def __init__(self, label: str, head_mode_msg: int):
+        self.label = label
+        self.head_mode_msg = head_mode_msg
+
+
+HEAD_CONTROL_MODES = tuple(HeadControlMode)
 
 
 def compute_kick_from_stick(
@@ -55,7 +72,6 @@ class JoyNode(Node):
         super().__init__("joy_node")
 
         self.declare_parameter("type", "noname")
-        self.declare_parameter("head", False)
 
         for controller_type in ["noname", "xbox"]:
             self.declare_parameter(f"{controller_type}.walking.gain_x", 0.0)
@@ -68,9 +84,11 @@ class JoyNode(Node):
             self.declare_parameter(f"{controller_type}.walking.gain_turn", 0.0)
             self.declare_parameter(f"{controller_type}.walking.btn_full_stop", 0)
             self.declare_parameter(f"{controller_type}.head.gain_pitch", 0.0)
-            self.declare_parameter(f"{controller_type}.head.stick_pitch", 0)
+            self.declare_parameter(f"{controller_type}.head.stick_pitch", 4)
             self.declare_parameter(f"{controller_type}.head.gain_yaw", 0.0)
-            self.declare_parameter(f"{controller_type}.head.stick_yaw", 0)
+            self.declare_parameter(f"{controller_type}.head.stick_yaw", 3)
+            self.declare_parameter(f"{controller_type}.head.btn_mode_modifier", 10)
+            self.declare_parameter(f"{controller_type}.head.axis_mode_select", 6)
             self.declare_parameter(f"{controller_type}.kick.btn_kick", 5)
             self.declare_parameter(f"{controller_type}.kick.stick_x", 4)
             self.declare_parameter(f"{controller_type}.kick.stick_y", 3)
@@ -127,7 +145,14 @@ class JoyNode(Node):
             "stick_yaw": self.get_parameter(f"{selected_controller_type}.head.stick_yaw")
             .get_parameter_value()
             .integer_value,
+            "btn_mode_modifier": self.get_parameter(f"{selected_controller_type}.head.btn_mode_modifier")
+            .get_parameter_value()
+            .integer_value,
+            "axis_mode_select": self.get_parameter(f"{selected_controller_type}.head.axis_mode_select")
+            .get_parameter_value()
+            .integer_value,
         }
+        self._validate_head_config(self.config["head"])
         self.config["kick"] = {
             "btn_kick": self.get_parameter(f"{selected_controller_type}.kick.btn_kick")
             .get_parameter_value()
@@ -193,7 +218,8 @@ class JoyNode(Node):
         self.head_msg.velocities = [5.0] * 2
         self.head_msg.accelerations = [40.0] * 2
 
-        self.head_modes = HeadMode()
+        self._head_mode_index = 0  # defaults to HeadControlMode.DONT_MOVE (no manual control)
+        self._last_head_mode_dpad_dir = 0
 
         # --- init RL kick action client ---
         self._kick_client = ActionClient(self, Kick, "rl_kick")
@@ -214,6 +240,55 @@ class JoyNode(Node):
         #        "Will now wait until server is accessible!")
         # self.anim_client.wait_for_server()
         # self.get_logger().warn("Animation server running, will go on.")
+
+    @property
+    def head_control_mode(self) -> HeadControlMode:
+        return HEAD_CONTROL_MODES[self._head_mode_index]
+
+    @staticmethod
+    def _validate_head_config(head_cfg: dict) -> None:
+        for key in ("stick_pitch", "stick_yaw", "btn_mode_modifier", "axis_mode_select"):
+            if head_cfg[key] < 0:
+                raise ValueError(f"Head parameter '{key}' must be non-negative, got {head_cfg[key]}")
+
+    def _update_head_control_mode(self, msg: Joy) -> None:
+        head_cfg = self.config["head"]
+        modifier_idx = head_cfg["btn_mode_modifier"]
+        dpad_axis_idx = head_cfg["axis_mode_select"]
+
+        if modifier_idx >= len(msg.buttons):
+            self.get_logger().error(
+                f"Joy message has {len(msg.buttons)} buttons; cannot read configured head mode modifier button "
+                f"(btn_mode_modifier={modifier_idx}).",
+                throttle_duration_sec=5.0,
+            )
+            return
+        if dpad_axis_idx >= len(msg.axes):
+            self.get_logger().error(
+                f"Joy message has {len(msg.axes)} axes; cannot read configured head mode D-pad axis "
+                f"(axis_mode_select={dpad_axis_idx}).",
+                throttle_duration_sec=5.0,
+            )
+            return
+
+        modifier_pressed = bool(msg.buttons[modifier_idx])
+        if not modifier_pressed:
+            self._last_head_mode_dpad_dir = 0
+            return
+
+        dpad_value = float(msg.axes[dpad_axis_idx])
+        if dpad_value > 0.5:
+            dpad_dir = -1  # D-pad left -> previous mode
+        elif dpad_value < -0.5:
+            dpad_dir = 1  # D-pad right -> next mode
+        else:
+            dpad_dir = 0
+
+        if dpad_dir != 0 and dpad_dir != self._last_head_mode_dpad_dir:
+            self._head_mode_index = (self._head_mode_index + dpad_dir) % len(HEAD_CONTROL_MODES)
+            self.get_logger().info(f"Head control mode switched to: {self.head_control_mode.label}")
+
+        self._last_head_mode_dpad_dir = dpad_dir
 
     @staticmethod
     def _validate_kick_config(kick_cfg: dict) -> None:
@@ -358,7 +433,7 @@ class JoyNode(Node):
         turn = msg.axes[self.config["walking"]["stick_left"]]
         if self.config["walking"]["duo_turn"]:
             turn -= msg.axes[self.config["walking"]["stick_right"]]
-            turn /= 2 # renormalize
+            turn /= 2  # renormalize
         turn *= self.config["walking"]["gain_turn"]
 
         if turn != 0:
@@ -386,19 +461,26 @@ class JoyNode(Node):
             self.walk_publisher.publish(self.walk_msg)
         self.last_walk_msg = copy.deepcopy(self.walk_msg)
 
-        # head movement with right joystick
-        if self.get_parameter("head").get_parameter_value().bool_value:
-            self.set_head_mode(HeadMode.DONT_MOVE)
-            yaw_goal = float(
-                self.denormalize_joy(self.config["head"]["gain_yaw"], self.config["head"]["stick_yaw"], msg, -1)
-            )
-            pitch_goal = float(
-                self.denormalize_joy(self.config["head"]["gain_pitch"], self.config["head"]["stick_pitch"], msg, -1)
-            )
+        # Head mode selection (right stick click + D-pad left/right) and direct head control
+        self._update_head_control_mode(msg)
+        self.set_head_mode(self.head_control_mode.head_mode_msg)
 
-            self.head_msg.joint_names = ["head_yaw_joint", "head_pitch_joint"]
-            self.head_msg.positions = [yaw_goal, pitch_goal]
-            self.head_pub.publish(self.head_msg)
+        if self.head_control_mode == HeadControlMode.DIRECT_CONTROL:
+            stick_yaw_idx = self.config["head"]["stick_yaw"]
+            stick_pitch_idx = self.config["head"]["stick_pitch"]
+            if stick_yaw_idx >= len(msg.axes) or stick_pitch_idx >= len(msg.axes):
+                self.get_logger().error(
+                    f"Joy message has {len(msg.axes)} axes; cannot read configured head axes "
+                    f"(stick_yaw={stick_yaw_idx}, stick_pitch={stick_pitch_idx}).",
+                    throttle_duration_sec=5.0,
+                )
+            else:
+                yaw_goal = float(self.denormalize_joy(self.config["head"]["gain_yaw"], stick_yaw_idx, msg, -1))
+                pitch_goal = float(self.denormalize_joy(self.config["head"]["gain_pitch"], stick_pitch_idx, msg, -1))
+
+                self.head_msg.joint_names = ["head_yaw_joint", "head_pitch_joint"]
+                self.head_msg.positions = [yaw_goal, pitch_goal]
+                self.head_pub.publish(self.head_msg)
 
         kick_btn_idx = self.config["kick"]["btn_kick"]
         if kick_btn_idx >= len(msg.buttons):
@@ -410,7 +492,10 @@ class JoyNode(Node):
         else:
             kick_btn_pressed = bool(msg.buttons[kick_btn_idx])
             if not full_stop_pressed and kick_btn_pressed and not self._last_kick_btn_pressed:
-                self.trigger_rl_kick(msg)
+                if self.head_control_mode == HeadControlMode.DIRECT_CONTROL:
+                    self.get_logger().info("RL kick is disabled while head is in direct control mode.")
+                else:
+                    self.trigger_rl_kick(msg)
             self._last_kick_btn_pressed = kick_btn_pressed
 
         if msg.buttons[self.config["misc"]["btn_cheering"]]:

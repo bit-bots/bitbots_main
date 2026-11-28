@@ -5,11 +5,12 @@ from unittest.mock import MagicMock
 import pytest
 import rclpy
 import yaml
-from bitbots_teleop.joy_node import JoyNode, compute_kick_from_stick
+from bitbots_teleop.joy_node import HeadControlMode, JoyNode, compute_kick_from_stick
 from rclpy.parameter import Parameter
 from sensor_msgs.msg import Joy
 
 from bitbots_msgs.action import Kick
+from bitbots_msgs.msg import HeadMode
 
 
 class _FakeFuture:
@@ -36,7 +37,7 @@ class _FakeFuture:
 def _make_joy(axes=None, buttons=None) -> Joy:
     msg = Joy()
     msg.axes = list(axes) if axes is not None else [0.0] * 8
-    msg.buttons = list(buttons) if buttons is not None else [0] * 8
+    msg.buttons = list(buttons) if buttons is not None else [0] * 11
     return msg
 
 
@@ -123,7 +124,7 @@ def test_joy_node_rl_kick_rising_edge_and_lifecycle(rclpy_context):
         axes = [0.0] * 8
         axes[4] = 0.55  # stick_x (+forward)
         axes[3] = 0.0  # stick_y (+left)
-        buttons = [0] * 8
+        buttons = [0] * 11
         buttons[5] = 1  # btn_kick
 
         node.joy_cb(_make_joy(axes=axes, buttons=buttons))
@@ -141,7 +142,7 @@ def test_joy_node_rl_kick_rising_edge_and_lifecycle(rclpy_context):
         assert mock_client.send_goal_async.call_count == 1
 
         # Releasing and pressing again while kick is still in flight must be ignored
-        node.joy_cb(_make_joy(axes=axes, buttons=[0] * 8))
+        node.joy_cb(_make_joy(axes=axes, buttons=[0] * 11))
         node.joy_cb(_make_joy(axes=axes, buttons=buttons))
         assert mock_client.send_goal_async.call_count == 1
 
@@ -154,7 +155,7 @@ def test_joy_node_rl_kick_rising_edge_and_lifecycle(rclpy_context):
 
         # Releasing and pressing again now triggers a new kick
         mock_client.send_goal_async.return_value = _FakeFuture()
-        node.joy_cb(_make_joy(axes=axes, buttons=[0] * 8))
+        node.joy_cb(_make_joy(axes=axes, buttons=[0] * 11))
         axes[4] = 0.0
         axes[3] = 1.0  # full left
         node.joy_cb(_make_joy(axes=axes, buttons=buttons))
@@ -170,7 +171,7 @@ def test_joy_node_rl_kick_rising_edge_and_lifecycle(rclpy_context):
 def test_joy_node_ignores_centered_stick_and_unavailable_server(rclpy_context):
     node, mock_client = _create_node_with_mock_client()
     try:
-        buttons = [0] * 8
+        buttons = [0] * 11
         buttons[5] = 1
 
         # Centered stick -> ignored
@@ -179,7 +180,7 @@ def test_joy_node_ignores_centered_stick_and_unavailable_server(rclpy_context):
         assert node._kick_in_flight is False
 
         # Release button, deflect stick, but server unavailable -> dropped cleanly
-        node.joy_cb(_make_joy(axes=[0.0] * 8, buttons=[0] * 8))
+        node.joy_cb(_make_joy(axes=[0.0] * 8, buttons=[0] * 11))
         mock_client.server_is_ready.return_value = False
         axes = [0.0] * 8
         axes[4] = 1.0
@@ -188,7 +189,7 @@ def test_joy_node_ignores_centered_stick_and_unavailable_server(rclpy_context):
         assert node._kick_in_flight is False
 
         # Once server becomes ready, next button press succeeds
-        node.joy_cb(_make_joy(axes=axes, buttons=[0] * 8))
+        node.joy_cb(_make_joy(axes=axes, buttons=[0] * 11))
         mock_client.server_is_ready.return_value = True
         mock_client.send_goal_async.return_value = _FakeFuture()
         node.joy_cb(_make_joy(axes=axes, buttons=buttons))
@@ -209,17 +210,101 @@ def test_joy_node_full_stop_cancels_active_kick(rclpy_context):
 
         axes = [0.0] * 8
         axes[4] = 1.0
-        buttons = [0] * 8
+        buttons = [0] * 11
         buttons[5] = 1
         node.joy_cb(_make_joy(axes=axes, buttons=buttons))
         send_future.set_result(goal_handle)
 
         # Press full stop (default btn_full_stop is 0 on unconfigured defaults; set explicitly)
         node.config["walking"]["btn_full_stop"] = 1
-        stop_buttons = [0] * 8
+        stop_buttons = [0] * 11
         stop_buttons[1] = 1
         node.joy_cb(_make_joy(axes=axes, buttons=stop_buttons))
         goal_handle.cancel_goal_async.assert_called_once()
+    finally:
+        node.destroy_node()
+
+
+def test_joy_node_head_mode_cycling_and_direct_control(rclpy_context):
+    node, mock_client = _create_node_with_mock_client()
+    try:
+        assert not node.has_parameter("head")
+        assert node.head_control_mode == HeadControlMode.DONT_MOVE
+
+        node.config["head"]["gain_yaw"] = 1.0
+        node.config["head"]["gain_pitch"] = -0.75
+        head_mode_pub = MagicMock()
+        head_pub = MagicMock()
+        node.head_mode_pub = head_mode_pub
+        node.head_pub = head_pub
+
+        # Default mode publishes DONT_MOVE and does NOT publish direct head_motor_goals
+        axes = [0.0] * 8
+        axes[3] = 0.5  # right stick yaw
+        axes[4] = 0.4  # right stick pitch
+        node.joy_cb(_make_joy(axes=axes, buttons=[0] * 11))
+        assert head_mode_pub.publish.call_args[0][0].head_mode == HeadMode.DONT_MOVE
+        assert head_pub.publish.call_count == 0
+
+        # Pressing D-pad right WITHOUT holding right stick click (btn 10) must not change mode
+        axes_dpad_right = list(axes)
+        axes_dpad_right[6] = -1.0
+        node.joy_cb(_make_joy(axes=axes_dpad_right, buttons=[0] * 11))
+        assert node.head_control_mode == HeadControlMode.DONT_MOVE
+
+        # Hold right stick click (btn 10) + D-pad right -> SEARCH_FIELD_FEATURES
+        mod_buttons = [0] * 11
+        mod_buttons[10] = 1
+        node.joy_cb(_make_joy(axes=axes_dpad_right, buttons=mod_buttons))
+        assert node.head_control_mode == HeadControlMode.SEARCH_FIELD_FEATURES
+        assert head_mode_pub.publish.call_args[0][0].head_mode == HeadMode.SEARCH_FIELD_FEATURES
+
+        # Holding D-pad right across repeated messages must not advance again
+        node.joy_cb(_make_joy(axes=axes_dpad_right, buttons=mod_buttons))
+        assert node.head_control_mode == HeadControlMode.SEARCH_FIELD_FEATURES
+
+        # Release D-pad, press right again -> TRACK_BALL
+        node.joy_cb(_make_joy(axes=axes, buttons=mod_buttons))
+        node.joy_cb(_make_joy(axes=axes_dpad_right, buttons=mod_buttons))
+        assert node.head_control_mode == HeadControlMode.TRACK_BALL
+        assert head_mode_pub.publish.call_args[0][0].head_mode == HeadMode.TRACK_BALL
+
+        # Release D-pad, press right again -> DIRECT_CONTROL
+        node.joy_cb(_make_joy(axes=axes, buttons=mod_buttons))
+        node.joy_cb(_make_joy(axes=axes_dpad_right, buttons=mod_buttons))
+        assert node.head_control_mode == HeadControlMode.DIRECT_CONTROL
+        assert head_mode_pub.publish.call_args[0][0].head_mode == HeadMode.DONT_MOVE
+        assert head_pub.publish.call_count == 1
+        published_head_cmd = head_pub.publish.call_args[0][0]
+        assert published_head_cmd.joint_names == ["head_yaw_joint", "head_pitch_joint"]
+        assert published_head_cmd.positions == pytest.approx([0.5, -0.3])
+
+        # In DIRECT_CONTROL, kick button must NOT trigger RL kick
+        kick_buttons = [0] * 11
+        kick_buttons[5] = 1
+        node.joy_cb(_make_joy(axes=axes, buttons=kick_buttons))
+        assert mock_client.send_goal_async.call_count == 0
+        assert head_pub.publish.call_count == 2
+
+        # Hold right stick click + D-pad right wraps back to DONT_MOVE
+        node.joy_cb(_make_joy(axes=axes_dpad_right, buttons=mod_buttons))
+        assert node.head_control_mode == HeadControlMode.DONT_MOVE
+        assert head_pub.publish.call_count == 2  # no longer publishing head_motor_goals
+
+        # Hold right stick click + D-pad left wraps backward to DIRECT_CONTROL
+        axes_dpad_left = list(axes)
+        axes_dpad_left[6] = 1.0
+        node.joy_cb(_make_joy(axes=axes, buttons=mod_buttons))
+        node.joy_cb(_make_joy(axes=axes_dpad_left, buttons=mod_buttons))
+        assert node.head_control_mode == HeadControlMode.DIRECT_CONTROL
+
+        # Switching back to TRACK_BALL via D-pad left re-enables RL kick
+        node.joy_cb(_make_joy(axes=axes, buttons=mod_buttons))
+        node.joy_cb(_make_joy(axes=axes_dpad_left, buttons=mod_buttons))
+        assert node.head_control_mode == HeadControlMode.TRACK_BALL
+        mock_client.send_goal_async.return_value = _FakeFuture()
+        node.joy_cb(_make_joy(axes=axes, buttons=kick_buttons))
+        assert mock_client.send_goal_async.call_count == 1
     finally:
         node.destroy_node()
 
@@ -244,7 +329,17 @@ def test_controller_yaml_loads_for_all_profiles(rclpy_context):
         # Initialize with parameter_overrides from controller.yaml
         rclpy.node.Node.__init__(node, f"joy_node_test_{controller_type}", parameter_overrides=overrides)
         try:
-            # Verify all kick parameters exist in YAML and pass validation
+            # Verify all head and kick parameters exist in YAML and pass validation
+            head_yaml = ros_params[controller_type]["head"]
+            JoyNode._validate_head_config(head_yaml)
+            assert set(head_yaml.keys()) == {
+                "gain_pitch",
+                "stick_pitch",
+                "gain_yaw",
+                "stick_yaw",
+                "btn_mode_modifier",
+                "axis_mode_select",
+            }
             kick_yaml = ros_params[controller_type]["kick"]
             JoyNode._validate_kick_config(kick_yaml)
             assert set(kick_yaml.keys()) == {

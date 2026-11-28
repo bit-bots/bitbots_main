@@ -16,6 +16,8 @@
         stick_pitch: 4
         gain_yaw: 1.0
         stick_yaw: 3
+        btn_mode_modifier: 10
+        axis_mode_select: 6
       kick:
         btn_kick: 5
         stick_x: 4
@@ -43,6 +45,8 @@
         stick_pitch: 4
         gain_yaw: 2.0
         stick_yaw: 3
+        btn_mode_modifier: 10
+        axis_mode_select: 6
       kick:
         btn_kick: 5
         stick_x: 4
