@@ -1,0 +1,13 @@
+# Hardware check on the robot: the hardware interface (motors, IMU, power board), the robot description (tf) and the
+# diagnostic aggregator, without the motion stack. Nothing commands the motors; inspect the robot with `pixi run web`
+# on a bound machine (see bitbots_livelybot/README.md).
+#   pixi run -e robot bb launch bitbots_bringup hardware_check.launch.yaml
+actions:
+  - include:
+      file: $(find bitbots_parameter_blackboard)/launch/parameter_blackboard.launch.yaml
+  - include:
+      file: $(find bitbots_robot_description)/launch/load_robot_description.launch.yaml
+  - include:
+      file: $(find bitbots_diagnostic)/launch/aggregator.launch.yaml
+  - include:
+      file: $(find bitbots_livelybot)/launch/lowlevel.launch.yaml

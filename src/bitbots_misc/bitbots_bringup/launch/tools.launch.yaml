@@ -1,0 +1,16 @@
+# Tools for the developer machine: web introspection (bb-web, http://localhost:8090) with the 3D visualization
+# (also embedded in bb-web). Bind to a robot first (`source scripts/bind_robot.sh <robot>`) to inspect it.
+#   pixi run web
+args:
+  viz: {default: "true", description: Start the 3D visualization (false if one runs already, e.g. in the simulation)}
+  sim: {default: "false", description: Use simulation time}
+env:
+  BB_USE_SIM_TIME: $(arg sim)
+actions:
+  - node:
+      name: bb_web
+      exec: bb-web
+  - node:
+      name: bitbots_viz
+      python: bitbots_viz
+      if: $(arg viz)

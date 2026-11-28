@@ -72,8 +72,17 @@ bb launch bitbots_bringup motion_standalone.launch.yaml hardware:=false
 The motion stack moves the motors: the HCM plays the walk ready animation at startup. Hang the robot up or hold it
 for the first tests.
 
-1. Only the interfaces, no commands: `bb launch bitbots_livelybot lowlevel.launch.yaml`. Check the startup log (board
-   and motor versions, `fun_v`), `bb topic hz /joint_states` (100 Hz), the positions (`bb topic echo /joint_states`)
-   while moving the joints by hand, `bb topic hz /imu/data` and `/diagnostics` (web UI: `pixi run web`).
+1. Only the interfaces, no commands. On the robot:
+
+   ```shell
+   pixi run -e robot router
+   pixi run -e robot bb launch bitbots_bringup hardware_check.launch.yaml
+   ```
+
+   This starts the hardware interface, the robot description (tf) and the diagnostic aggregator, but no motion
+   stack, so nothing commands the motors. Check the startup log (board and motor versions, `fun_v`). On your machine
+   (`source scripts/bind_robot.sh <robot>`): `bb topic hz /joint_states` (100 Hz), `bb topic hz /imu/data`, and
+   `pixi run web` (http://localhost:8090): move the joints by hand and compare with the robot model in the Viz tab,
+   check `/Robot/Servos` in the diagnostics.
 2. Single joint: `bb topic pub /joint_command bitbots_msgs.JointCommand '{joint_names: [head_yaw_joint], positions: [0.2]}' --count 1`.
 3. The motion stack: `pixi run -e robot motion`.

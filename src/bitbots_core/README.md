@@ -19,12 +19,11 @@ repository root for the porting guide and the migration status.
 ## Building and running
 
 ```sh
-pixi run build-core        # generates stubs, builds all crates, installs the Python bindings
-pixi run test-core         # Rust and Python tests of the core stack
+pixi run build             # generates stubs, builds all crates, installs the Python bindings
+pixi run test              # Rust and Python tests
 pixi run router            # zenoh router, needed for discovery between processes (like rmw_zenohd)
 bb launch bitbots_localization localization.launch.yaml sim:=true
-pixi run web               # http://localhost:8090
-pixi run viz               # http://localhost:8080
+pixi run web               # http://localhost:8090, with the 3D visualization (also alone: pixi run viz)
 ```
 
 Environment: `BB_DOMAIN_ID` (falls back to `ROS_DOMAIN_ID`), `BB_USE_SIM_TIME`, `BB_ZENOH_CONNECT` (router

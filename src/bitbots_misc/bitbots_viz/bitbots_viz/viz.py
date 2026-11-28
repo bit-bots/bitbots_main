@@ -4,8 +4,10 @@ Web based 3D visualization of the Bit-Bots stack (viser), replacing RViz2.
 Open http://<host>:8080 in a browser. Displayable topics are discovered automatically and can be toggled
 in the "Displays" folder:
 
-- tf frames (``/tf``, ``/tf_static``) relative to a selectable fixed frame
-- robot model from a URDF (``--urdf``, needs ``yourdfpy``) driven by ``/joint_states``
+- tf frames (``/tf``, ``/tf_static``) relative to a selectable fixed frame (``auto``: the first available of
+  ``map``, ``odom`` and ``base_link``)
+- robot model from the latched ``/robot_description`` (or a URDF file, ``--urdf``; needs ``yourdfpy``), driven by
+  ``/joint_states``
 - ``foxglove.SceneUpdate`` (arrows, cubes, spheres, cylinders, lines, texts)
 - ``foxglove.PointCloud`` (with optional red/green/blue/alpha fields)
 - ``foxglove.Grid`` (maps), ``foxglove.RawImage`` / ``foxglove.CompressedImage`` (camera images)
@@ -34,9 +36,12 @@ import viser
 
 from bitbots_core import LookupError, Node, Qos
 from bitbots_core.msgs import foxglove, geometry_msgs, nav_msgs, sensor_msgs, soccer_vision_3d_msgs, std_msgs
+from bitbots_core.paths import find_package
 
 # Latched topic with the address of the viser server (bb-web embeds the visualization from there)
 ADDRESS_TOPIC = "/viz/address"
+# Fixed frames that "auto" chooses from, in this order
+AUTO_FIXED_FRAMES = ("map", "odom", "base_link")
 
 # Colors of the Bit-Bots website (bit-bots.de)
 CYAN_DARK = (0, 167, 172)
@@ -162,6 +167,9 @@ class Viz:
         node.subscribe("/tf_static", foxglove.FrameTransforms, self.on_tf, Qos(depth=100, latched=True))
         if urdf:
             self.load_urdf(urdf)
+        else:
+            # The robot state publisher publishes the URDF latched
+            node.subscribe("/robot_description", std_msgs.String, self.on_robot_description, Qos.latched_qos())
         node.timer(0.05, self.update_frames)
         node.timer(2.0, self.discover)
         self.discover()
@@ -173,9 +181,16 @@ class Viz:
             self.frames.add(t.parent_frame_id)
             self.frames.add(t.child_frame_id)
 
+    def current_fixed_frame(self) -> str:
+        """The fixed frame of the view (``auto``: the first available of :data:`AUTO_FIXED_FRAMES`)"""
+        fixed = self.fixed_frame.value.strip()
+        if fixed not in ("", "auto"):
+            return fixed
+        return next((f for f in AUTO_FIXED_FRAMES if f in self.frames), AUTO_FIXED_FRAMES[-1])
+
     def frame_pose(self, frame: str) -> tuple[tuple[float, float, float, float], np.ndarray] | None:
         """Pose of ``frame`` in the fixed frame (latest)."""
-        fixed = self.fixed_frame.value
+        fixed = self.current_fixed_frame()
         if frame in ("", fixed):
             return (1.0, 0.0, 0.0, 0.0), np.zeros(3)
         try:
@@ -212,20 +227,43 @@ class Viz:
 
     # ------------------------------------------------------------------ robot model
 
-    def load_urdf(self, path: str) -> None:
+    def on_robot_description(self, msg: std_msgs.String) -> None:
+        if self.urdf_vis is None and msg.data:
+            self.load_urdf(urdf_text=msg.data)
+
+    def load_urdf(self, path: str | None = None, urdf_text: str | None = None) -> None:
+        """Loads the robot model from a file or from the URDF text (``package://`` paths of the meshes are resolved
+        with the packages of the workspace)."""
         try:
-            import yourdfpy  # noqa: F401
+            import yourdfpy
             from viser.extras import ViserUrdf
         except ImportError:
             self.node.log.warning("yourdfpy is not installed, the robot model is not shown")
             return
 
+        if urdf_text is not None:
+
+            def resolve(fname: str) -> str:
+                if fname.startswith("package://"):
+                    package, _, rest = fname.removeprefix("package://").partition("/")
+                    return str(find_package(package) / rest)
+                return fname
+
+            try:
+                source: Any = yourdfpy.URDF.load(io.StringIO(urdf_text), filename_handler=resolve)
+            except Exception as e:  # noqa: BLE001
+                self.node.log.error(f"Cannot load the robot description: {e}")
+                return
+        else:
+            source = Path(path or "")
         self.urdf_root = "base_link"
         self.robot_root = self.server.scene.add_frame("/robot", show_axes=False)
-        self.urdf_vis = ViserUrdf(self.server, Path(path), root_node_name="/robot")
-        self.joint_names = list(self.urdf_vis.get_actuated_joint_names())
+        urdf_vis = ViserUrdf(self.server, source, root_node_name="/robot")
+        self.joint_names = list(urdf_vis.get_actuated_joint_names())
         self.joint_cfg = np.zeros(len(self.joint_names))
         self.joints_changed = True
+        # Set last: the frame update uses the model as soon as it is set
+        self.urdf_vis = urdf_vis
         self.node.subscribe("/joint_states", sensor_msgs.JointState, self.on_joint_states, Qos.sensor())
 
     def on_joint_states(self, msg: sensor_msgs.JointState) -> None:
@@ -614,7 +652,7 @@ class Viz:
         start, self.click_start = self.click_start, None
         yaw = math.atan2(point[1] - start[1], point[0] - start[0])
         stamp = self.node.now().to_msg()
-        frame = self.fixed_frame.value
+        frame = self.current_fixed_frame()
         if self.tool.value == "initial pose":
             msg = geometry_msgs.PoseWithCovarianceStamped()
             msg.header.frame_id, msg.header.stamp = frame, stamp
@@ -635,8 +673,10 @@ class Viz:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--port", type=int, default=8080)
-    parser.add_argument("--fixed-frame", default="map")
-    parser.add_argument("--urdf", help="URDF file of the robot model (requires yourdfpy)")
+    parser.add_argument(
+        "--fixed-frame", default="auto", help="Fixed frame (auto: the first available of map, odom and base_link)"
+    )
+    parser.add_argument("--urdf", help="URDF file of the robot model (default: the latched /robot_description)")
     args, rest = parser.parse_known_args()
     node = Node("bitbots_viz", rest)
     Viz(node, args.port, args.fixed_frame, args.urdf)
