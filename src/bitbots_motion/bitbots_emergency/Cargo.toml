@@ -1,0 +1,21 @@
+[package]
+name = "bitbots_emergency"
+description = "Fail safe emergency button: motor power is switched off when the heartbeat of the button stops"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "emergency_listener"
+path = "src/bin/listener.rs"
+
+[[bin]]
+name = "emergency_publisher"
+path = "src/bin/publisher.rs"
+
+[dependencies]
+bitbots_core.workspace = true
+tokio.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+libc = "0.2"

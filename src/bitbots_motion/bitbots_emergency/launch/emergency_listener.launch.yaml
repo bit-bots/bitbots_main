@@ -1,0 +1,8 @@
+# Emergency listener on the robot (switches the motor power off when the heartbeat of the button stops)
+args:
+  emergency_button: {default: "true", description: Start the listener}
+actions:
+  - node:
+      name: emergency_node_listener
+      exec: emergency_listener
+      if: $(arg emergency_button)
