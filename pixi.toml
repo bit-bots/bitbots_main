@@ -58,6 +58,7 @@ readline = ">=8.2.999"  # This is needed because we want to install an empty rea
 # Rust + Python core stack (see src/bitbots_core/README.md)
 rust = ">=1.90,<2"  # Cargo toolchain for the workspace crates
 maturin = ">=1.9,<2"  # Builds the pyo3 Python bindings of the core runtime
+uv = ">=0.13,<0.14"  # Installer used by `maturin develop --uv` in the build task (not on every host)
 viser = ">=1.1,<2"  # Web-based 3D visualization (replaces RViz2)
 yourdfpy = ">=0.0.60,<0.1"  # URDF loading for the robot model in the viser visualization
 
