@@ -1,0 +1,65 @@
+// Introspection data published by every node of the core runtime on `/introspection/stats`.
+// Together with the graph (liveliness tokens) this describes the full data flow between nodes.
+
+syntax = "proto3";
+
+package bitbots_core;
+
+import "google/protobuf/timestamp.proto";
+
+// Statistics of a latency-like quantity over the last statistics window
+message LatencyStats {
+  double mean_ms = 1;
+  double min_ms = 2;
+  double max_ms = 3;
+  uint64 samples = 4;
+}
+
+message PublisherStats {
+  string topic = 1;
+  string type_name = 2;
+  // Id of the publisher, as contained in the sample metadata and graph tokens
+  fixed64 publisher_id = 3;
+  // Totals since start
+  uint64 messages = 4;
+  uint64 bytes = 5;
+  // Over the last window
+  double rate_hz = 6;
+  double bandwidth_bps = 7;
+}
+
+// Statistics of the samples a subscriber received from one publisher (an edge of the data flow graph)
+message SourceStats {
+  fixed64 publisher_id = 1;
+  uint64 messages = 2;
+  uint64 bytes = 3;
+  double rate_hz = 4;
+  double bandwidth_bps = 5;
+  // Wall time between sending and receiving
+  LatencyStats transport = 6;
+  // Clock time between the header stamp and receiving (latency since header creation)
+  LatencyStats age = 7;
+  // Samples missing according to the sequence numbers
+  uint64 lost = 8;
+}
+
+message SubscriberStats {
+  string topic = 1;
+  string type_name = 2;
+  repeated SourceStats sources = 3;
+  // Samples dropped because the queue was full (the node did not process them fast enough)
+  uint64 dropped = 4;
+  uint32 queue_depth = 5;
+  // Time samples waited in the queue until the node took them
+  LatencyStats queueing = 6;
+}
+
+message NodeStats {
+  google.protobuf.Timestamp timestamp = 1;
+  string node = 2;
+  uint32 pid = 3;
+  string language = 4;
+  double window_s = 5;
+  repeated PublisherStats publishers = 6;
+  repeated SubscriberStats subscribers = 7;
+}

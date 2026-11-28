@@ -61,6 +61,8 @@ pub fn descriptor_pool() -> &'static DescriptorPool {
 #[cfg(feature = "python")]
 pub mod py;
 
+pub use prost;
+
 /// Well known protobuf types (e.g. `Timestamp`), at the path matching their protobuf package
 pub mod google {
     pub mod protobuf {

@@ -1,0 +1,13 @@
+# Raw OS time must not be used in node code, as it breaks simulation time and recordings.
+# Use the node clock (`bitbots_core::Clock`) instead. Only the clock implementation itself may use these.
+disallowed-methods = [
+    { path = "std::time::Instant::now", reason = "Use node.clock() (supports simulation time). For profiling use bitbots_core::time::Stopwatch." },
+    { path = "std::time::SystemTime::now", reason = "Use node.clock().now() (supports simulation time)" },
+    { path = "std::thread::sleep", reason = "Use node.clock().sleep(..).await (supports simulation time)" },
+    { path = "tokio::time::sleep", reason = "Use node.clock().sleep(..).await (supports simulation time)" },
+    { path = "tokio::time::sleep_until", reason = "Use node.clock().sleep_until(..).await (supports simulation time)" },
+    { path = "tokio::time::interval", reason = "Use node.clock().interval(..) (supports simulation time)" },
+    { path = "tokio::time::interval_at", reason = "Use node.clock().interval(..) (supports simulation time)" },
+    { path = "tokio::time::timeout", reason = "Use node.clock().timeout(..) (supports simulation time)" },
+    { path = "transforms::time::Timestamp::now", reason = "Use node.clock().now()" },
+]

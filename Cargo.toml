@@ -1,6 +1,12 @@
 [workspace]
 resolver = "3"
-members = ["src/bitbots_msgs", "src/bitbots_core/bitbots_core_py"]
+members = [
+    # Core framework (replaces the ROS 2 client libraries and tooling)
+    "src/bitbots_msgs",
+    "src/bitbots_core/bitbots_core",
+    "src/bitbots_core/bitbots_params_derive",
+    "src/bitbots_core/bitbots_core_py",
+]
 # Built separately as a pixi-build python package (see its pixi.toml)
 exclude = ["src/bitbots_navigation/bitbots_rust_nav"]
 
@@ -8,18 +14,16 @@ exclude = ["src/bitbots_navigation/bitbots_rust_nav"]
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-rust-version = "1.90"
 
 [workspace.dependencies]
 # Workspace crates
 bitbots_msgs = { path = "src/bitbots_msgs" }
 bitbots_core = { path = "src/bitbots_core/bitbots_core" }
 bitbots_params_derive = { path = "src/bitbots_core/bitbots_params_derive" }
-bitbots_tf = { path = "src/bitbots_core/bitbots_tf" }
 bitbots_launch = { path = "src/bitbots_core/bitbots_launch" }
 
 # Middleware and runtime
-zenoh = { version = "1.10", default-features = false, features = ["transport_tcp", "transport_udp", "transport_unixsock-stream", "shared-memory"] }
+zenoh = { version = "1.10", default-features = false, features = ["transport_tcp", "transport_udp", "transport_unixsock-stream", "shared-memory", "unstable"] }
 zenoh-ext = { version = "1.10", features = ["unstable"] }
 tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "sync", "time", "signal", "process", "io-util", "fs"] }
 futures = "0.3"

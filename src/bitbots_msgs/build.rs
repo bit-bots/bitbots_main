@@ -252,8 +252,7 @@ fn main() {
                     c.get_field_by_name("bool_value").unwrap().as_bool().unwrap().to_string()
                 } else {
                     let v = c.get_field_by_name("int_value").and_then(|v| v.as_i64()).unwrap_or(0);
-                    let ty_check = if ty == "f32" || ty == "f64" { format!("{v}.0") } else { v.to_string() };
-                    ty_check
+                    if ty == "f32" || ty == "f64" { format!("{v}.0") } else { v.to_string() }
                 };
                 let ty = if ty == "&'static str" && !c.has_field_by_name("string_value") { "i64" } else { ty };
                 let _ = writeln!(code, "    pub const {name}: {ty} = {value};");
@@ -413,7 +412,7 @@ mod python {
                 (_, true) => format!("repr_list(&self.{r}, PyScalar::repr)"),
                 (_, false) => format!("PyScalar::repr(&self.{r})"),
             };
-            let _ = write!(repr, "        s.push_str(\"{sep}{}=\"); s.push_str(&{value});\n", py_name(f.name()));
+            let _ = writeln!(repr, "        s.push_str(\"{sep}{}=\"); s.push_str(&{value});", py_name(f.name()));
         }
         let _ = writeln!(
             out,
