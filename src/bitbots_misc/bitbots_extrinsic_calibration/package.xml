@@ -16,10 +16,16 @@
 
     <depend>backward_ros</depend>
     <depend>bitbots_docs</depend>
+    <depend>eigen</depend>
+    <depend>geometry_msgs</depend>
     <depend>rot_conv</depend>
+    <depend>sensor_msgs</depend>
     <depend>std_msgs</depend>
     <depend>tf2_ros</depend>
     <depend>tf2</depend>
+    <depend>tf2_eigen</depend>
+
+    <test_depend>ament_cmake_gtest</test_depend>
 
     <export>
         <bitbots_documentation>

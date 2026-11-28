@@ -1,6 +1,7 @@
 <?xml version="1.0"?>
 <launch>
     <arg name="sim" default="false"/>
+    <arg name="use_head_imu" default="false" description="true: take the camera tilt from the head IMU instead of the static camera calibration offsets"/>
 
     <node name="robot_state_publisher" pkg="robot_state_publisher" exec="robot_state_publisher">
         <param name="publish_frequency" value="100.0"/>
@@ -10,5 +11,6 @@
 
     <include file="$(find-pkg-share bitbots_extrinsic_calibration)/launch/calibration.launch">
       <arg name="sim" value="$(var sim)"/>
+      <arg name="use_head_imu" value="$(var use_head_imu)"/>
     </include>
 </launch>

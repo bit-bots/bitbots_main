@@ -16,6 +16,7 @@
     <arg name="record" default="false" description="Whether the ros bag recording should be started" />
     <arg name="tts" default="false" description="Whether to speak" />
     <arg name="whistle_detector" default="true" description="Whether to detect whistles"/>
+    <arg name="use_head_imu" default="false" description="Whether to take the camera tilt from the head IMU instead of the static camera calibration offsets"/>
     <arg unless="$(var sim)" name="fieldname" default="labor" description="Loads field settings" />
     <arg if="$(var sim)" name="fieldname" default="hsl_kid" description="Loads field settings" />
 
@@ -37,6 +38,7 @@
     <!-- load the robot description -->
     <include file="$(find-pkg-share bitbots_robot_description)/launch/load_robot_description.launch">
         <arg name="sim" value="$(var sim)"/>
+        <arg name="use_head_imu" value="$(var use_head_imu)"/>
     </include>
 
     <!-- load the motion -->

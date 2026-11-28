@@ -424,6 +424,13 @@
     <axis xyz="0 0 0" />
     <dynamics damping="0.02" friction="0.0"/>
   </joint>
+  <!-- IMU of the camera, matching the head_imu site of the MuJoCo model -->
+  <link name="zed_imu_link" />
+  <joint name="zed_imu_joint" type="fixed">
+    <origin xyz="0 0 0" rpy="0 0 0" />
+    <parent link="camera_link" />
+    <child link="zed_imu_link" />
+  </joint>
   <link name="camera_optical_frame_right_uncalibrated" />
   <joint name="camera_joint_right_uncalibrated" type="fixed">
     <origin xyz="0.03 -0.039 0.0" rpy="-1.57 -0.0 -1.57" />
