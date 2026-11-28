@@ -14,6 +14,7 @@ members = [
     "src/bitbots_navigation/bitbots_localization",
     "src/bitbots_misc/bitbots_robot_description",
     "src/bitbots_navigation/bitbots_base_footprint",
+    "src/bitbots_navigation/bitbots_odometry",
 ]
 # Built separately as a pixi-build python package (see its pixi.toml)
 exclude = ["src/bitbots_navigation/bitbots_rust_nav"]

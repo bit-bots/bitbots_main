@@ -1,0 +1,17 @@
+[package]
+name = "bitbots_odometry"
+description = "Leg odometry fused with the IMU orientation"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "motion_odometry"
+path = "src/main.rs"
+
+[dependencies]
+bitbots_core.workspace = true
+tokio.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+nalgebra.workspace = true

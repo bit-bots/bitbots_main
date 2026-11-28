@@ -172,3 +172,9 @@ mod fused_tests {
         }
     }
 }
+
+/// Removes the Euler ZYX yaw from a rotation (like `rot_conv::QuatNoEYaw`)
+pub fn no_euler_yaw(q: &UnitQuaternion<f64>) -> UnitQuaternion<f64> {
+    let yaw = q.euler_angles().2;
+    UnitQuaternion::from_euler_angles(0.0, 0.0, -yaw) * q
+}
