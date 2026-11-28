@@ -1,0 +1,25 @@
+<?xml version="1.0"?>
+<launch>
+    <arg name="sim" default="false" description="Whether the robot is running in simulation or on real hardware" />
+    <arg name="monitoring" default="false" description="Whether the system monitor and udp bridge should be started" />
+    <arg name="record" default="false" description="Whether the ros bag recording should be started" />
+
+    <!-- load teamplayer stack with only the components needed for joystick teleop (motion, vision, ipm, and world_model for RL kick and ball tracking) -->
+    <include file="$(find-pkg-share bitbots_bringup)/launch/teamplayer.launch">
+        <arg name="audio" value="false" />
+        <arg name="behavior" value="false" />
+        <arg name="game_controller" value="false" />
+        <arg name="ipm" value="true" />
+        <arg name="localization" value="false" />
+        <arg name="motion" value="true" />
+        <arg name="monitoring" value="$(var monitoring)" />
+        <arg name="path_planning" value="false" />
+        <arg name="record" value="$(var record)" />
+        <arg name="sim" value="$(var sim)" />
+        <arg name="teamcom" value="false" />
+        <arg name="tts" value="false" />
+        <arg name="vision" value="true" />
+        <arg name="whistle_detector" value="false" />
+        <arg name="world_model" value="true" />
+    </include>
+</launch>

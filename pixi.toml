@@ -196,6 +196,7 @@ git = ">=2.52.0,<3"  # Otherwise the system git might be used causing ABI issues
 curl = ">=8.17.0,<9"
 make = ">=4.4.1,<5"  # To avoid issues in the CI
 adwaita-icon-theme = "<40"  # To avoid issues with missing icons, as non-symbolic icons have been removed in newer versions
+ros-jazzy-joy-linux = ">=3.3.0,<4"
 
 [feature.format.dependencies]
 clang-format = ">=21.1.0,<22"
