@@ -3,6 +3,7 @@
 #include <bitbots_vision/candidate.hpp>
 #include <cstdint>
 #include <opencv2/core.hpp>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -81,6 +82,28 @@ std::unordered_map<std::string, std::vector<Candidate>> postprocess_detections_r
 /// @return                  CV_8UC1 binary mask (0 / 255) at original image resolution
 cv::Mat postprocess_line_mask_rfdetr(const float* line_mask_logits, int mask_h, int mask_w, float threshold, int orig_h,
                                      int orig_w);
+
+// ---------------------------------------------------------------------------
+// Model I/O shape contract
+// ---------------------------------------------------------------------------
+//
+// The postprocessing above indexes the raw output buffers using sizes taken
+// from these shapes, so every backend must check them before handing buffers
+// over. Each check returns a description of the violation, or std::nullopt if
+// the shape is valid. Negative dimensions denote dynamic dimensions that are
+// only known at inference time; they are accepted here and must be checked
+// again against the concrete shapes of the actual output tensors.
+
+/// Input must be [1, 3, H, W].
+std::optional<std::string> check_input_shape(const std::vector<int64_t>& input);
+
+/// Detection outputs must be dets [1, N, 4] and labels [1, N, C] with the
+/// same number of queries N.
+std::optional<std::string> check_detection_output_shapes(const std::vector<int64_t>& dets,
+                                                         const std::vector<int64_t>& labels);
+
+/// The line-segmentation output must be [1, 1, H, W].
+std::optional<std::string> check_line_mask_output_shape(const std::vector<int64_t>& line_mask);
 
 // ---------------------------------------------------------------------------
 // Candidate suppression
