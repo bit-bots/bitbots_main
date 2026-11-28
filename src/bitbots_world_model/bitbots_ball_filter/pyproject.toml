@@ -1,0 +1,14 @@
+[project]
+name = "bitbots_ball_filter"
+version = "1.0.0"
+description = "Filters the ball detections of the vision (position and covariance in the odometry frame)"
+requires-python = ">=3.12"
+dependencies = ["bitbots_core", "numpy"]
+
+[project.scripts]
+ball_filter = "bitbots_ball_filter.ball_filter:main"
+sim_ball = "bitbots_ball_filter.ball_sim:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"

@@ -182,3 +182,15 @@ def test_repeated_field_list_api():
     assert js.position + [3.0] == [1.0, 2.0, 3.0] and [0.0] + js.position == [0.0, 1.0, 2.0]
     with pytest.raises(ValueError):
         js.name.index("c")
+
+
+def test_numpify_msgify_roundtrip():
+    import numpy as np
+    from bitbots_core.geometry import msgify, numpify
+    from bitbots_core.msgs.geometry_msgs import Point, Quaternion
+
+    p = msgify(Point, np.array([1.0, 2.0, 3.0]))
+    assert (p.x, p.y, p.z) == (1.0, 2.0, 3.0)
+    q = msgify(Quaternion, [0.0, 0.0, 0.6, 0.8])
+    assert (q.z, q.w) == (0.6, 0.8)
+    assert list(numpify(q)) == [0.0, 0.0, 0.6, 0.8]

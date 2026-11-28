@@ -21,6 +21,14 @@ def numpify(msg: Any) -> np.ndarray:
     return np.array([msg.x, msg.y, msg.z], dtype=float)
 
 
+def msgify(msg_type: type, array: Any) -> Any:
+    """``[x, y, z]`` -> ``Point``/``Vector3``/``Point32``, ``[x, y, z, w]`` -> ``Quaternion`` (like ros2_numpy)."""
+    values = [float(v) for v in array]
+    if len(values) == 4:
+        return msg_type(x=values[0], y=values[1], z=values[2], w=values[3])
+    return msg_type(x=values[0], y=values[1], z=values[2])
+
+
 def _wxyz(q: Any) -> np.ndarray:
     return np.array([q.w, q.x, q.y, q.z], dtype=float)
 
