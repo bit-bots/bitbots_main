@@ -3,7 +3,8 @@
 _bb_workspace="${PIXI_PROJECT_ROOT:-$(pwd)}"
 
 # Python packages of the workspace are used from the source tree (like `bb launch` does), so changes apply without
-# reinstalling. A package is a directory with a manifest that contains a Python package of the same name.
+# reinstalling. A package is a directory with a manifest that contains a Python package of the same name, or Python
+# packages in its python/ directory (the bindings of bitbots_core, independent of the environment they were built in).
 _bb_python_roots() {
   find "$_bb_workspace/src" \
     \( -name target -o -name build -o -name install -o -name log -o -name node_modules -o -name __pycache__ -o -name '.?*' \) -prune \
@@ -11,6 +12,10 @@ _bb_python_roots() {
     while read -r manifest; do
       dir="$(dirname "$manifest")"
       [ -f "$dir/$(basename "$dir")/__init__.py" ] && printf '%s:' "$dir"
+      # Packages with the Python sources in python/ (maturin bindings, the compiled module is built into it)
+      for init in "$dir"/python/*/__init__.py; do
+        [ -f "$init" ] && printf '%s:' "$dir/python" && break
+      done
     done
 }
 export PYTHONPATH="$(_bb_python_roots)${PYTHONPATH:-}"

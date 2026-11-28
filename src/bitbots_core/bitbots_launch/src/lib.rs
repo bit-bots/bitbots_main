@@ -120,13 +120,23 @@ pub fn find_package(name: &str) -> Result<PathBuf> {
         .ok_or_else(|| anyhow!("Package '{name}' not found in {}", workspace_root().join("src").display()))
 }
 
-/// Directories of all Python packages of the workspace (package directories containing `<name>/__init__.py`)
+/// Directories of all Python packages of the workspace: package directories containing `<name>/__init__.py`, and the
+/// `python/` directories of packages with their Python sources there (maturin bindings like `bitbots_core`)
 pub fn python_roots() -> Vec<String> {
-    package_dirs()
-        .iter()
-        .filter(|dir| dir.file_name().is_some_and(|name| dir.join(name).join("__init__.py").exists()))
-        .map(|dir| dir.display().to_string())
-        .collect()
+    let mut roots = Vec::new();
+    for dir in package_dirs() {
+        if dir.file_name().is_some_and(|name| dir.join(name).join("__init__.py").exists()) {
+            roots.push(dir.display().to_string());
+        }
+        let python = dir.join("python");
+        let has_package = std::fs::read_dir(&python)
+            .map(|entries| entries.flatten().any(|e| e.path().join("__init__.py").exists()))
+            .unwrap_or(false);
+        if has_package {
+            roots.push(python.display().to_string());
+        }
+    }
+    roots
 }
 
 /// Resolves an executable: cargo binaries of the workspace (newest of release/debug), then `PATH`
