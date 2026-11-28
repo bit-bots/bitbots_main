@@ -25,7 +25,7 @@ use bitbots_msgs::{geometry_msgs, py as msgpy};
 use crossbeam_channel::{Receiver, Sender};
 use parking_lot::Mutex;
 use pyo3::{
-    exceptions::{PyKeyboardInterrupt, PyRuntimeError, PyTimeoutError, PyValueError},
+    exceptions::{PyRuntimeError, PyTimeoutError, PyValueError},
     prelude::*,
     types::{PyBytes, PyDict, PyList},
 };
@@ -193,11 +193,16 @@ impl Executor {
 
     /// Queues an event for a handler (`Some(id)`) or a general call (`None`)
     fn send(&self, id: Option<u64>, event: Event) {
-        let routed = match (self.mode, id) {
-            (Mode::Threaded, Some(id)) => self.handler_tx.lock().get(&id).map(|tx| tx.send(event)),
-            _ => Some(self.tx.send(event)),
-        };
-        let _ = routed;
+        match (self.mode, id) {
+            (Mode::Threaded, Some(id)) => {
+                if let Some(tx) = self.handler_tx.lock().get(&id) {
+                    let _ = tx.send(event);
+                }
+            }
+            _ => {
+                let _ = self.tx.send(event);
+            }
+        }
         if self.mode == Mode::Async {
             self.wake();
         }
@@ -537,7 +542,7 @@ impl NativeNode {
                     }
                     Err(QueryError::Failed(m)) => PyRuntimeError::new_err(m).into_value(py).into_any(),
                 };
-                let _ = exec.send(None, Event::Call(done, arg));
+                exec.send(None, Event::Call(done, arg));
             });
         });
         Ok(())
@@ -636,7 +641,7 @@ impl NativeNode {
                             if let Some(cb) = &feedback_callback {
                                 Python::attach(|py| {
                                     if let Ok(fb) = msgpy::decode_any(py, &feedback_type, &payload) {
-                                        let _ = exec.send(None, Event::Call(cb.clone_ref(py), fb));
+                                        exec.send(None, Event::Call(cb.clone_ref(py), fb));
                                     }
                                 });
                             }
@@ -792,6 +797,8 @@ impl NativeNode {
                 Err(PyRuntimeError::new_err("Async nodes are driven by the asyncio loop, use `await node.run()`"))
             }
             Mode::Threaded => loop {
+                // Waiting only, the callbacks run on their own threads (wall time is fine here)
+                #[allow(clippy::disallowed_methods)]
                 py.detach(|| std::thread::sleep(Duration::from_millis(50)));
                 py.check_signals()?;
                 if let Some(err) = self.exec.error.lock().take() {
@@ -875,7 +882,7 @@ impl NativeNode {
                 defaults,
                 Box::new(move |v| {
                     if init.load(Ordering::Acquire) {
-                        let _ = exec.send(None, Event::Params(p.clone(), v.clone()));
+                        exec.send(None, Event::Params(p.clone(), v.clone()));
                     }
                     Ok(())
                 }),
@@ -933,7 +940,7 @@ impl NativeNode {
                 .callback(move |sample| {
                     let text = String::from_utf8_lossy(&sample.payload().to_bytes()).to_string();
                     Python::attach(|py| {
-                        let _ = exec.send(
+                        exec.send(
                             None,
                             Event::Call(callback.clone_ref(py), text.into_pyobject(py).unwrap().into_any().unbind()),
                         );
