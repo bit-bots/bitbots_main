@@ -34,6 +34,7 @@ pub mod meta;
 pub mod names;
 pub mod node;
 pub mod params;
+pub mod pointcloud;
 pub mod pubsub;
 pub mod rt;
 pub mod service;
