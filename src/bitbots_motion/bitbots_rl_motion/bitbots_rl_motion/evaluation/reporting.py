@@ -9,14 +9,17 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+from matplotlib import cm, colormaps
+from matplotlib import colors as mpl_colors
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
+from bitbots_rl_motion.evaluation.envelope import WalkEnvelope
 from bitbots_rl_motion.evaluation.state import atomic_write_json, atomic_write_via_temp
-from bitbots_rl_motion.evaluation.sweep import BenchmarkResult
+from bitbots_rl_motion.evaluation.sweep import BenchmarkResult, RayResult
 
 
 def _fmt_vec(vec: tuple[float, float, float] | None) -> str:
@@ -31,9 +34,101 @@ def _fmt_bound(mag: float, units: str, hit_bound: bool) -> str:
     return f"{prefix}{mag:.2f}{unit_suffix}"
 
 
+def _print_theta_slice_summary(result: BenchmarkResult, out: Console) -> None:
+    """Render compact rotation + per-theta-slice valid envelope tables for multi-slice sweeps."""
+    rot_rays = [
+        r
+        for r in result.rays
+        if not r.ray.is_planar_slice
+        and abs(r.ray.origin[0]) < 1e-9
+        and abs(r.ray.origin[1]) < 1e-9
+        and abs(r.ray.origin[2]) < 1e-9
+        and abs(r.ray.direction[0]) < 1e-9
+        and abs(r.ray.direction[1]) < 1e-9
+    ]
+    if rot_rays:
+        rot_table = Table(title="Pure Yaw Rotation Range", show_header=True, header_style="bold cyan")
+        rot_table.add_column("Ray", style="bold", no_wrap=True)
+        rot_table.add_column("Max Valid", justify="right")
+        rot_table.add_column("Max Stable", justify="right")
+        rot_table.add_column("Peak Achieved", justify="right")
+        rot_table.add_column("First Fall", justify="left")
+        for ray_res in rot_rays:
+            ray = ray_res.ray
+            max_valid_str = f"{ray_res.max_valid_magnitude:.2f} {ray.units}"
+            max_cmd_str = _fmt_bound(ray_res.max_stable_magnitude, ray.units, ray_res.hit_max_bound)
+            peak_str = (
+                f"{ray_res.peak_achieved_speed:+.2f} {ray.units} @ cmd={ray_res.cmd_magnitude_at_peak_achieved:.2f}"
+                if ray_res.peak_achieved_speed is not None and ray_res.cmd_magnitude_at_peak_achieved is not None
+                else "—"
+            )
+            if ray_res.first_fall_magnitude is not None:
+                ttf = f"t={ray_res.first_fall_time:.2f}s" if ray_res.first_fall_time is not None else "t=?"
+                fall_str = f"[red]{ray_res.first_fall_magnitude:.2f}[/red] ({ray_res.first_fall_reason}, {ttf})"
+            else:
+                fall_str = f"[green]none[/green] (up to {ray.max_bound:.2f})"
+            rot_table.add_row(ray.name, max_valid_str, max_cmd_str, peak_str, fall_str)
+        out.print(rot_table)
+
+    slices_by_theta: dict[float, list[RayResult]] = {}
+    for r in result.rays:
+        if r.ray.is_planar_slice:
+            slices_by_theta.setdefault(round(r.ray.slice_theta, 6), []).append(r)
+
+    slice_table = Table(
+        title="Valid Translational Envelope per Yaw Slice (m/s)",
+        show_header=True,
+        header_style="bold cyan",
+    )
+    slice_table.add_column("theta (rad/s)", justify="right", style="bold")
+    slice_table.add_column("Origin Valid", justify="center")
+    slice_table.add_column("+vx", justify="right")
+    slice_table.add_column("-vx", justify="right")
+    slice_table.add_column("+vy", justify="right")
+    slice_table.add_column("-vy", justify="right")
+    slice_table.add_column("Min R", justify="right")
+    slice_table.add_column("Max R", justify="right")
+    slice_table.add_column("Rays", justify="right")
+
+    vc = result.sweep_config.validity_criteria
+    for theta_val in sorted(slices_by_theta):
+        rays_in_slice = slices_by_theta[theta_val]
+        origin_ok = True
+        for ray_res in rays_in_slice:
+            zero_samples = [s for s in ray_res.samples if abs(s.magnitude) < 1e-9]
+            if not zero_samples or not vc.is_valid(
+                zero_samples[0].cmd_vel, zero_samples[0].actual_vel, zero_samples[0].survival_rate
+            ):
+                origin_ok = False
+                break
+
+        def _dir_val(target_deg: float, _rays: list[RayResult] = rays_in_slice) -> str:
+            for rr in _rays:
+                ang = rr.ray.planar_angle_deg
+                if ang is not None and min(abs(ang - target_deg), 360.0 - abs(ang - target_deg)) < 1e-3:
+                    return f"{rr.max_valid_magnitude:.2f}"
+            return "—"
+
+        radii = [rr.max_valid_magnitude for rr in rays_in_slice]
+        slice_table.add_row(
+            f"{theta_val:+.2f}",
+            "[green]yes[/green]" if origin_ok else "[red]no[/red]",
+            _dir_val(0.0),
+            _dir_val(180.0),
+            _dir_val(90.0),
+            _dir_val(270.0),
+            f"{min(radii):.2f}",
+            f"{max(radii):.2f}",
+            str(len(rays_in_slice)),
+        )
+
+    out.print(slice_table)
+
+
 def print_summary(result: BenchmarkResult, console: Console | None = None) -> None:
     """Render a readable summary of the walk range benchmark to the terminal."""
     out = console or Console()
+    vc = result.sweep_config.validity_criteria
 
     meta_lines = [
         f"[bold]Policy:[/bold] {result.policy_config.policy_type} ({result.policy_config.model_path.name})",
@@ -48,6 +143,10 @@ def print_summary(result: BenchmarkResult, console: Console | None = None) -> No
         f"[bold]Fall criteria:[/bold] tilt>{result.fall_criteria.max_tilt_deg:.1f} deg, "
         f"z<{result.fall_criteria.min_base_height:.2f} m, "
         f"body_contact={result.fall_criteria.detect_non_foot_contact}",
+        f"[bold]Validity criteria:[/bold] "
+        f"lin<={vc.linear_atol:.2f}+{vc.linear_rtol:.0%}|v| m/s, "
+        f"ang<={vc.angular_atol:.2f}+{vc.angular_rtol:.0%}|w| rad/s, "
+        f"surv>={vc.min_survival_rate:.0%}",
     ]
     if result.policy_config.amp_params is not None:
         amp = result.policy_config.amp_params
@@ -58,9 +157,15 @@ def print_summary(result: BenchmarkResult, console: Console | None = None) -> No
         )
     out.print(Panel("\n".join(meta_lines), title="RL Walk Range Measurement", expand=False))
 
+    distinct_thetas = {round(r.ray.slice_theta, 6) for r in result.rays if r.ray.is_planar_slice}
+    if len(result.rays) > 30 and len(distinct_thetas) >= 2:
+        _print_theta_slice_summary(result, out)
+        return
+
     table = Table(show_header=True, header_style="bold cyan")
     table.add_column("Ray", style="bold", no_wrap=True)
     table.add_column("Dir (vx,vy,vz)", justify="right")
+    table.add_column("Max Valid", justify="right")
     table.add_column("Max Stable", justify="right")
     table.add_column("Actual @ Max", justify="right")
     table.add_column("Peak Achieved", justify="right")
@@ -68,11 +173,12 @@ def print_summary(result: BenchmarkResult, console: Console | None = None) -> No
 
     for ray_res in result.rays:
         ray = ray_res.ray
+        unit_suffix = "" if ray.units == "mixed" else f" {ray.units}"
+        max_valid_str = f"{ray_res.max_valid_magnitude:.2f}{unit_suffix}"
         max_cmd_str = _fmt_bound(ray_res.max_stable_magnitude, ray.units, ray_res.hit_max_bound)
         actual_max_str = _fmt_vec(ray_res.actual_vel_at_max_stable)
 
         if ray_res.peak_achieved_speed is not None and ray_res.cmd_magnitude_at_peak_achieved is not None:
-            unit_suffix = "" if ray.units == "mixed" else f" {ray.units}"
             peak_str = (
                 f"{ray_res.peak_achieved_speed:+.2f}{unit_suffix} @ cmd={ray_res.cmd_magnitude_at_peak_achieved:.2f}"
             )
@@ -88,6 +194,7 @@ def print_summary(result: BenchmarkResult, console: Console | None = None) -> No
         table.add_row(
             ray.name,
             _fmt_vec(ray.direction),
+            max_valid_str,
             max_cmd_str,
             actual_max_str,
             peak_str,
@@ -131,6 +238,7 @@ def result_to_dict(result: BenchmarkResult) -> dict[str, Any]:
         "rays": [
             {
                 "name": r.ray.name,
+                "origin": list(r.ray.origin),
                 "direction": list(r.ray.direction),
                 "units": r.ray.units,
                 "max_bound": r.ray.max_bound,
@@ -138,6 +246,8 @@ def result_to_dict(result: BenchmarkResult) -> dict[str, Any]:
                 "tolerance": r.ray.tolerance,
                 "max_stable_magnitude": r.max_stable_magnitude,
                 "max_stable_cmd_vel": list(r.max_stable_cmd_vel),
+                "max_valid_magnitude": r.max_valid_magnitude,
+                "max_valid_cmd_vel": list(r.max_valid_cmd_vel),
                 "hit_max_bound": r.hit_max_bound,
                 "actual_vel_at_max_stable": None
                 if r.actual_vel_at_max_stable is None
@@ -184,6 +294,15 @@ def save_json(result: BenchmarkResult, output_path: Path) -> Path:
     return atomic_write_json(output_path, result_to_dict(result))
 
 
+def save_walk_envelope(result: BenchmarkResult, output_path: Path) -> Path | None:
+    """Build and atomically write a `WalkEnvelope` JSON if planar rays are present."""
+    try:
+        envelope = WalkEnvelope.from_results_dict(result_to_dict(result))
+    except ValueError:
+        return None
+    return envelope.save(output_path)
+
+
 def save_csvs(result: BenchmarkResult, output_dir: Path) -> tuple[Path, Path]:
     """Atomically write ray-level summary.csv and per-sample samples.csv."""
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -196,10 +315,17 @@ def save_csvs(result: BenchmarkResult, output_dir: Path) -> tuple[Path, Path]:
             writer.writerow(
                 [
                     "ray",
+                    "origin_x",
+                    "origin_y",
+                    "origin_z",
                     "dir_x",
                     "dir_y",
                     "dir_z",
                     "units",
+                    "max_valid_magnitude",
+                    "max_valid_cmd_vx",
+                    "max_valid_cmd_vy",
+                    "max_valid_cmd_vtheta",
                     "max_stable_magnitude",
                     "hit_max_bound",
                     "max_stable_cmd_vx",
@@ -224,10 +350,17 @@ def save_csvs(result: BenchmarkResult, output_dir: Path) -> tuple[Path, Path]:
                 writer.writerow(
                     [
                         r.ray.name,
+                        r.ray.origin[0],
+                        r.ray.origin[1],
+                        r.ray.origin[2],
                         r.ray.direction[0],
                         r.ray.direction[1],
                         r.ray.direction[2],
                         r.ray.units,
+                        r.max_valid_magnitude,
+                        r.max_valid_cmd_vel[0],
+                        r.max_valid_cmd_vel[1],
+                        r.max_valid_cmd_vel[2],
                         r.max_stable_magnitude,
                         r.hit_max_bound,
                         r.max_stable_cmd_vel[0],
@@ -423,7 +556,7 @@ def _plot_planar_envelope(result: BenchmarkResult, output_path: Path) -> Path | 
     FigureCanvasAgg(fig)
     ax_cmd, ax_act = fig.subplots(1, 2)
 
-    # Left subplot: Commanded (vx, vy) stability boundary & peak-achieved command envelope.
+    # Left subplot: Commanded (vx, vy) stability boundary, valid envelope, & peak-achieved command envelope.
     stable_x = [r.max_stable_cmd_vel[0] for r in planar_rays]
     stable_y = [r.max_stable_cmd_vel[1] for r in planar_rays]
     ax_cmd.fill(stable_x, stable_y, color="#1f77b4", alpha=0.14)
@@ -435,6 +568,20 @@ def _plot_planar_envelope(result: BenchmarkResult, output_path: Path) -> Path | 
         linewidth=1.8,
         label="Max stable cmd_vel",
     )
+
+    valid_x = [r.max_valid_cmd_vel[0] for r in planar_rays]
+    valid_y = [r.max_valid_cmd_vel[1] for r in planar_rays]
+    if any(r.max_valid_magnitude > 0.0 for r in planar_rays):
+        ax_cmd.fill(valid_x, valid_y, color="#ff7f0e", alpha=0.18)
+        ax_cmd.plot(
+            valid_x + [valid_x[0]],
+            valid_y + [valid_y[0]],
+            "-o",
+            color="#ff7f0e",
+            markersize=3.5,
+            linewidth=2.0,
+            label="Max valid cmd_vel (tracks)",
+        )
 
     bounded_x = [r.max_stable_cmd_vel[0] for r in planar_rays if not r.hit_max_bound]
     bounded_y = [r.max_stable_cmd_vel[1] for r in planar_rays if not r.hit_max_bound]
@@ -539,9 +686,96 @@ def _plot_planar_envelope(result: BenchmarkResult, output_path: Path) -> Path | 
     return output_path
 
 
+def _plot_theta_envelope_slices(result: BenchmarkResult, output_path: Path) -> Path | None:
+    slices_by_theta: dict[float, list[RayResult]] = {}
+    for r in result.rays:
+        if r.ray.is_planar_slice:
+            slices_by_theta.setdefault(round(r.ray.slice_theta, 6), []).append(r)
+
+    if len(slices_by_theta) < 2:
+        return None
+
+    sorted_thetas = sorted(slices_by_theta)
+    fig = Figure(figsize=(12.2, 5.4), dpi=150)
+    FigureCanvasAgg(fig)
+    ax_xy, ax_vs = fig.subplots(1, 2)
+
+    theta_abs_max = max(abs(t) for t in sorted_thetas) or 1.0
+    norm = mpl_colors.Normalize(vmin=-theta_abs_max, vmax=theta_abs_max)
+    cmap = colormaps["coolwarm"]
+
+    cardinal_angles = [
+        ("+vx (forward)", 0.0, "#1f77b4", "-o"),
+        ("-vx (backward)", 180.0, "#d62728", "-s"),
+        ("+vy (left)", 90.0, "#2ca02c", "--^"),
+        ("-vy (right)", 270.0, "#9467bd", "--v"),
+    ]
+    series_by_dir: dict[str, tuple[list[float], list[float]]] = {label: ([], []) for label, _, _, _ in cardinal_angles}
+    mean_thetas: list[float] = []
+    mean_radii: list[float] = []
+
+    for theta_val in sorted_thetas:
+        rays_in_slice = sorted(slices_by_theta[theta_val], key=lambda rr: float(rr.ray.planar_angle_deg or 0.0))
+        color = cmap(norm(theta_val))
+        if len(rays_in_slice) >= 3 and any(rr.max_valid_magnitude > 0.0 for rr in rays_in_slice):
+            xs = [rr.max_valid_cmd_vel[0] for rr in rays_in_slice]
+            ys = [rr.max_valid_cmd_vel[1] for rr in rays_in_slice]
+            lw = 2.4 if abs(theta_val) < 1e-6 else 1.5
+            ax_xy.plot(xs + [xs[0]], ys + [ys[0]], color=color, linewidth=lw, alpha=0.9)
+
+        mean_thetas.append(theta_val)
+        mean_radii.append(float(np.mean([rr.max_valid_magnitude for rr in rays_in_slice])))
+
+        for label, target_deg, _, _ in cardinal_angles:
+            for rr in rays_in_slice:
+                ang = rr.ray.planar_angle_deg
+                if ang is not None and min(abs(ang - target_deg), 360.0 - abs(ang - target_deg)) < 1e-3:
+                    series_by_dir[label][0].append(theta_val)
+                    series_by_dir[label][1].append(rr.max_valid_magnitude)
+                    break
+
+    sm = cm.ScalarMappable(cmap=cmap, norm=norm)
+    sm.set_array([])
+    cbar = fig.colorbar(sm, ax=ax_xy, pad=0.02)
+    cbar.set_label("Commanded yaw rate theta (rad/s)")
+
+    ax_xy.axhline(0.0, color="#cccccc", linewidth=0.8)
+    ax_xy.axvline(0.0, color="#cccccc", linewidth=0.8)
+    ax_xy.set_aspect("equal", adjustable="box")
+    ax_xy.grid(True, linestyle="--", alpha=0.35)
+    ax_xy.set_title("Valid (vx, vy) Contours by Yaw Rate theta")
+    ax_xy.set_xlabel("Commanded vx (m/s)")
+    ax_xy.set_ylabel("Commanded vy (m/s)")
+
+    for label, _, line_color, style in cardinal_angles:
+        ts, vs = series_by_dir[label]
+        if ts:
+            ax_vs.plot(ts, vs, style, color=line_color, markersize=4, linewidth=1.6, label=label)
+    ax_vs.plot(mean_thetas, mean_radii, ":", color="#333333", linewidth=1.5, label="Mean radius across angles")
+
+    ax_vs.axvline(0.0, color="#cccccc", linewidth=0.8)
+    ax_vs.grid(True, linestyle="--", alpha=0.35)
+    ax_vs.set_title("Valid Translational Speed vs Yaw Rate")
+    ax_vs.set_xlabel("Commanded yaw rate theta (rad/s)")
+    ax_vs.set_ylabel("Max valid linear speed (m/s)")
+    ax_vs.legend(fontsize=8, loc="best")
+
+    fig.suptitle(
+        f"Valid 3D Walk Envelope Slices — {result.policy_config.model_path.name} (stance: {result.stance.name})",
+        fontsize=12,
+    )
+    fig.tight_layout()
+    atomic_write_via_temp(output_path, lambda tmp: fig.savefig(tmp, dpi=150, format="png"))
+    return output_path
+
+
 def _plot_non_cardinal_rays(result: BenchmarkResult, output_path: Path) -> Path | None:
     cardinal = {"+vx", "-vx", "+vy", "-vy", "+vtheta", "-vtheta"}
-    extra_rays = [r for r in result.rays if r.ray.name not in cardinal]
+    extra_rays = [
+        r
+        for r in result.rays
+        if r.ray.name not in cardinal and not (r.ray.is_planar_slice and abs(r.ray.slice_theta) > 1e-9)
+    ]
     if not extra_rays:
         return None
 
@@ -594,6 +828,10 @@ def save_plots(result: BenchmarkResult, output_dir: Path) -> list[Path]:
     planar_plot = _plot_planar_envelope(result, output_dir / "planar_envelope.png")
     if planar_plot is not None:
         generated.append(planar_plot)
+
+    slices_plot = _plot_theta_envelope_slices(result, output_dir / "theta_envelope_slices.png")
+    if slices_plot is not None:
+        generated.append(slices_plot)
 
     ray_plot = _plot_non_cardinal_rays(result, output_dir / "ray_curves.png")
     if ray_plot is not None:

@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import math
 import multiprocessing as mp
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from concurrent.futures import ProcessPoolExecutor, as_completed
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, Protocol, runtime_checkable
 
 import numpy as np
 
+from bitbots_rl_motion.evaluation.envelope import ValidityCriteria
 from bitbots_rl_motion.evaluation.policy import WalkPolicyConfig
 from bitbots_rl_motion.evaluation.simulator import (
     FallCriteria,
@@ -23,8 +24,9 @@ from bitbots_rl_motion.evaluation.simulator import (
     resolve_robot_xml_path,
 )
 
-PresetName = Literal["axes", "planar", "planar_only", "turning_walk", "all"]
+PresetName = Literal["axes", "planar", "planar_only", "turning_walk", "all", "envelope"]
 RayUnits = Literal["m/s", "rad/s", "mixed"]
+DEFAULT_ENVELOPE_THETAS: tuple[float, ...] = (-3.0, -2.5, -2.0, -1.5, -1.0, -0.5, 0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0)
 
 
 @runtime_checkable
@@ -44,7 +46,7 @@ class WalkEvaluator(Protocol):
 
 @dataclass(frozen=True)
 class RaySpec:
-    """A ray in 3D cmd_vel = (vx, vy, vtheta) space along which magnitude is swept from 0."""
+    """A ray `origin + s * direction` in 3D cmd_vel = (vx, vy, vtheta) space along which `s >= 0` is swept."""
 
     name: str
     direction: tuple[float, float, float]
@@ -52,6 +54,7 @@ class RaySpec:
     coarse_step: float
     tolerance: float
     units: RayUnits = "m/s"
+    origin: tuple[float, float, float] = (0.0, 0.0, 0.0)
 
     def __post_init__(self) -> None:
         vec = np.asarray(self.direction, dtype=np.float64)
@@ -60,6 +63,12 @@ class RaySpec:
             raise ValueError(f"Ray '{self.name}' direction must be finite and non-zero, got {self.direction}.")
         unit = tuple(float(v / norm) for v in vec)
         object.__setattr__(self, "direction", unit)
+
+        orig = np.asarray(self.origin, dtype=np.float64)
+        if orig.shape != (3,) or not np.all(np.isfinite(orig)):
+            raise ValueError(f"Ray '{self.name}' origin must be a finite 3-tuple, got {self.origin}.")
+        object.__setattr__(self, "origin", (float(orig[0]), float(orig[1]), float(orig[2])))
+
         if self.max_bound <= 0.0:
             raise ValueError(f"Ray '{self.name}' max_bound must be > 0, got {self.max_bound}.")
         if self.coarse_step <= 0.0:
@@ -69,29 +78,45 @@ class RaySpec:
 
     @property
     def is_planar(self) -> bool:
-        return abs(self.direction[2]) < 1e-9
+        """True for horizontal translational rays in the theta=0 plane."""
+        return abs(self.direction[2]) < 1e-9 and abs(self.origin[2]) < 1e-9
+
+    @property
+    def is_planar_slice(self) -> bool:
+        """True for horizontal translational rays at any fixed theta slice `origin[2]`."""
+        return abs(self.direction[2]) < 1e-9 and abs(self.origin[0]) < 1e-9 and abs(self.origin[1]) < 1e-9
+
+    @property
+    def slice_theta(self) -> float:
+        return self.origin[2]
 
     @property
     def is_pure_angular(self) -> bool:
-        return abs(self.direction[0]) < 1e-9 and abs(self.direction[1]) < 1e-9
+        return (
+            abs(self.direction[0]) < 1e-9
+            and abs(self.direction[1]) < 1e-9
+            and abs(self.origin[0]) < 1e-9
+            and abs(self.origin[1]) < 1e-9
+            and abs(self.origin[2]) < 1e-9
+        )
 
     @property
     def planar_angle_deg(self) -> float | None:
-        if not self.is_planar:
+        if not self.is_planar_slice:
             return None
         return math.degrees(math.atan2(self.direction[1], self.direction[0])) % 360.0
 
     def cmd_vel_at(self, magnitude: float) -> tuple[float, float, float]:
         return (
-            float(magnitude * self.direction[0]),
-            float(magnitude * self.direction[1]),
-            float(magnitude * self.direction[2]),
+            float(self.origin[0] + magnitude * self.direction[0]),
+            float(self.origin[1] + magnitude * self.direction[1]),
+            float(self.origin[2] + magnitude * self.direction[2]),
         )
 
 
 @dataclass(frozen=True)
 class SweepConfig:
-    """Parameters governing rollout duration, repetition, and search behavior."""
+    """Parameters governing rollout duration, repetition, validity criteria, and search behavior."""
 
     eval_duration: float = 4.0
     warmup_duration: float = 1.5
@@ -99,6 +124,7 @@ class SweepConfig:
     base_seed: int = 0
     workers: int = 1
     clip_command: bool = False
+    validity_criteria: ValidityCriteria = field(default_factory=ValidityCriteria)
 
     def __post_init__(self) -> None:
         if self.eval_duration <= 0.0:
@@ -151,6 +177,8 @@ class RayResult:
     first_fall_magnitude: float | None
     first_fall_reason: str | None
     first_fall_time: float | None
+    max_valid_magnitude: float = 0.0
+    max_valid_cmd_vel: tuple[float, float, float] = (0.0, 0.0, 0.0)
 
 
 @dataclass(frozen=True)
@@ -179,6 +207,7 @@ def build_ray_preset(
     angular_step: float = 0.25,
     angular_tol: float = 0.05,
     planar_angles: int = 16,
+    theta_values: Sequence[float] | None = None,
 ) -> list[RaySpec]:
     """Construct standard sets of cmd_vel rays for systematic walk range measurement."""
     if planar_angles < 4:
@@ -198,23 +227,25 @@ def build_ray_preset(
             RaySpec("-vtheta", (0.0, 0.0, -1.0), angular_max, angular_step, angular_tol, "rad/s"),
         ]
 
-    def _planar_rays() -> list[RaySpec]:
+    def _planar_rays(fixed_theta: float = 0.0) -> list[RaySpec]:
         cardinal_names = {0.0: "+vx", 90.0: "+vy", 180.0: "-vx", 270.0: "-vy"}
+        prefix = "" if abs(fixed_theta) < 1e-9 else f"th={fixed_theta:+.2f}/"
         rays: list[RaySpec] = []
         for idx in range(planar_angles):
             angle_deg = (360.0 * idx) / planar_angles
             angle_rad = math.radians(angle_deg)
-            name = next((lbl for deg, lbl in cardinal_names.items() if abs(angle_deg - deg) < 1e-6), None)
-            if name is None:
-                name = f"xy_{angle_deg:g}deg"
+            base_name = next((lbl for deg, lbl in cardinal_names.items() if abs(angle_deg - deg) < 1e-6), None)
+            if base_name is None:
+                base_name = f"xy_{angle_deg:g}deg"
             rays.append(
                 RaySpec(
-                    name=name,
+                    name=f"{prefix}{base_name}",
                     direction=(math.cos(angle_rad), math.sin(angle_rad), 0.0),
                     max_bound=linear_max,
                     coarse_step=linear_step,
                     tolerance=linear_tol,
                     units="m/s",
+                    origin=(0.0, 0.0, float(fixed_theta)),
                 )
             )
         return rays
@@ -234,13 +265,23 @@ def build_ray_preset(
     if preset == "axes":
         return _cardinal_linear() + _cardinal_angular()
     if preset == "planar":
-        return _planar_rays() + _cardinal_angular()
+        return _planar_rays(0.0) + _cardinal_angular()
     if preset == "planar_only":
-        return _planar_rays()
+        return _planar_rays(0.0)
     if preset == "turning_walk":
         return _turning_walk_rays()
     if preset == "all":
-        return _planar_rays() + _cardinal_angular() + _turning_walk_rays()
+        return _planar_rays(0.0) + _cardinal_angular() + _turning_walk_rays()
+    if preset == "envelope":
+        thetas = list(DEFAULT_ENVELOPE_THETAS if theta_values is None else (float(t) for t in theta_values))
+        if not thetas:
+            raise ValueError("theta_values must be non-empty for preset 'envelope'.")
+        # Deduplicate preserving sorted order; pure rotation rays come first so [theta_min, theta_max] are exact.
+        unique_thetas = sorted({round(t, 6) for t in thetas})
+        rays = _cardinal_angular()
+        for theta_val in unique_thetas:
+            rays.extend(_planar_rays(theta_val))
+        return rays
     raise ValueError(f"Unknown ray preset '{preset}'.")
 
 
@@ -362,6 +403,27 @@ def _zero_summary_for_ray(zero_rollouts: list[RolloutResult], ray: RaySpec) -> T
     return _aggregate_trials(0.0, ray, zero_rollouts)
 
 
+def _summary_is_valid(summary: TrialSummary, criteria: ValidityCriteria) -> bool:
+    return criteria.is_valid(summary.cmd_vel, summary.actual_vel, summary.survival_rate)
+
+
+def _compute_continuous_valid_magnitude(samples: tuple[TrialSummary, ...], criteria: ValidityCriteria) -> float:
+    if not samples:
+        return 0.0
+    max_valid = 0.0
+    for idx, sample in enumerate(samples):
+        ok = _summary_is_valid(sample, criteria)
+        if idx == 0 and abs(sample.magnitude) < 1e-9:
+            if not ok:
+                return 0.0
+            max_valid = 0.0
+        else:
+            if not ok:
+                break
+            max_valid = sample.magnitude
+    return max_valid
+
+
 def sweep_ray(
     sim: WalkEvaluator,
     snapshot: SimulationSnapshot,
@@ -369,8 +431,9 @@ def sweep_ray(
     sweep_cfg: SweepConfig,
     zero_rollouts: list[RolloutResult] | None = None,
 ) -> RayResult:
-    """Scan outward along a single ray until first fall, then binary-search the stability boundary."""
+    """Scan outward along a single ray until first fall, then binary-search stability & validity boundaries."""
     samples_by_mag: dict[float, TrialSummary] = {}
+    validity = sweep_cfg.validity_criteria
 
     if zero_rollouts is not None:
         zero_summary = _zero_summary_for_ray(zero_rollouts, ray)
@@ -383,7 +446,7 @@ def sweep_ray(
             ray=ray,
             samples=(zero_summary,),
             max_stable_magnitude=0.0,
-            max_stable_cmd_vel=(0.0, 0.0, 0.0),
+            max_stable_cmd_vel=ray.cmd_vel_at(0.0),
             hit_max_bound=False,
             actual_vel_at_max_stable=None,
             projected_speed_at_max_stable=None,
@@ -394,6 +457,8 @@ def sweep_ray(
             first_fall_magnitude=0.0,
             first_fall_reason=zero_summary.fall_reasons[0] if zero_summary.fall_reasons else "unknown",
             first_fall_time=zero_summary.min_time_to_fall,
+            max_valid_magnitude=0.0,
+            max_valid_cmd_vel=ray.cmd_vel_at(0.0),
         )
 
     # Phase 1: Coarse outward scan to bracket the first failure (and populate the velocity curve).
@@ -438,8 +503,36 @@ def sweep_ray(
     else:
         max_stable_mag = last_safe
 
+    # Phase 3: If tracking validity degrades before falling, binary-search the continuous validity boundary too.
+    if _summary_is_valid(zero_summary, validity):
+        sorted_mags = sorted(samples_by_mag)
+        valid_low = 0.0
+        invalid_high: float | None = None
+        for mag in sorted_mags:
+            if mag <= 0.0:
+                continue
+            if _summary_is_valid(samples_by_mag[mag], validity):
+                valid_low = mag
+            else:
+                invalid_high = mag
+                break
+        if invalid_high is not None:
+            v_lo = valid_low
+            v_hi = invalid_high
+            while (v_hi - v_lo) > ray.tolerance + 1e-12:
+                mid = round(0.5 * (v_lo + v_hi), 10)
+                if mid in samples_by_mag:
+                    break
+                mid_summary = _evaluate_magnitude(sim, snapshot, ray, mid, sweep_cfg)
+                samples_by_mag[mid] = mid_summary
+                if _summary_is_valid(mid_summary, validity):
+                    v_lo = mid
+                else:
+                    v_hi = mid
+
     ordered_samples = tuple(samples_by_mag[k] for k in sorted(samples_by_mag))
     max_stable_sample = samples_by_mag[max_stable_mag]
+    max_valid_mag = _compute_continuous_valid_magnitude(ordered_samples, validity)
 
     # Identify peak achieved velocity along the ray within the continuous stable range [0, max_stable_mag].
     stable_with_vel = [
@@ -470,13 +563,19 @@ def sweep_ray(
             else (first_fall_summary.fall_reasons[0] if first_fall_summary.fall_reasons else "unknown")
         ),
         first_fall_time=None if first_fall_summary is None else first_fall_summary.min_time_to_fall,
+        max_valid_magnitude=max_valid_mag,
+        max_valid_cmd_vel=ray.cmd_vel_at(max_valid_mag),
     )
+
+
+def _origin_cache_key(origin: tuple[float, float, float]) -> tuple[float, float, float]:
+    return (round(origin[0], 6), round(origin[1], 6), round(origin[2], 6))
 
 
 # Worker process state for multiprocessing over independent rays.
 _WORKER_SIM: HeadlessWalkSim | None = None
 _WORKER_SNAPSHOT: SimulationSnapshot | None = None
-_WORKER_ZERO_ROLLOUTS: list[RolloutResult] | None = None
+_WORKER_ORIGIN_ROLLOUTS: dict[tuple[float, float, float], list[RolloutResult]] | None = None
 _WORKER_SWEEP_CFG: SweepConfig | None = None
 
 
@@ -486,10 +585,10 @@ def _init_worker(
     fall_criteria: FallCriteria,
     noise_config: NoiseConfig,
     snapshot: SimulationSnapshot,
-    zero_rollouts: list[RolloutResult],
+    origin_rollouts: dict[tuple[float, float, float], list[RolloutResult]],
     sweep_cfg: SweepConfig,
 ) -> None:
-    global _WORKER_SIM, _WORKER_SNAPSHOT, _WORKER_ZERO_ROLLOUTS, _WORKER_SWEEP_CFG
+    global _WORKER_SIM, _WORKER_SNAPSHOT, _WORKER_ORIGIN_ROLLOUTS, _WORKER_SWEEP_CFG
     _WORKER_SIM = HeadlessWalkSim(
         policy_config=policy_config,
         robot_xml_path=robot_xml_path,
@@ -499,20 +598,21 @@ def _init_worker(
         clip_command=sweep_cfg.clip_command,
     )
     _WORKER_SNAPSHOT = snapshot
-    _WORKER_ZERO_ROLLOUTS = zero_rollouts
+    _WORKER_ORIGIN_ROLLOUTS = origin_rollouts
     _WORKER_SWEEP_CFG = sweep_cfg
 
 
 def _run_ray_in_worker(ray: RaySpec) -> RayResult:
     assert _WORKER_SIM is not None
     assert _WORKER_SNAPSHOT is not None
+    assert _WORKER_ORIGIN_ROLLOUTS is not None
     assert _WORKER_SWEEP_CFG is not None
     return sweep_ray(
         sim=_WORKER_SIM,
         snapshot=_WORKER_SNAPSHOT,
         ray=ray,
         sweep_cfg=_WORKER_SWEEP_CFG,
-        zero_rollouts=_WORKER_ZERO_ROLLOUTS,
+        zero_rollouts=_WORKER_ORIGIN_ROLLOUTS.get(_origin_cache_key(ray.origin)),
     )
 
 
@@ -549,7 +649,8 @@ def run_walk_range_benchmark(
     store = None
     prior_elapsed = 0.0
     if output_dir is not None:
-        from bitbots_rl_motion.evaluation.reporting import save_csvs, save_json
+        from bitbots_rl_motion.evaluation.envelope import ENVELOPE_FILENAME
+        from bitbots_rl_motion.evaluation.reporting import save_csvs, save_json, save_walk_envelope
         from bitbots_rl_motion.evaluation.state import WalkStatusStore, walk_base_parameters
 
         base_params = walk_base_parameters(
@@ -601,6 +702,7 @@ def run_walk_range_benchmark(
         final_result = _build_benchmark(store.ordered_completed_results, settled_z, settled_tilt, prior_elapsed)
         save_json(final_result, store.output_dir / "results.json")
         save_csvs(final_result, store.output_dir)
+        save_walk_envelope(final_result, store.output_dir / ENVELOPE_FILENAME)
         return final_result
 
     sim = HeadlessWalkSim(
@@ -615,17 +717,22 @@ def run_walk_range_benchmark(
     if store is not None:
         store.record_stance_summary(snapshot.settled_base_z, snapshot.settled_tilt_deg)
 
-    # Evaluate zero cmd_vel once and share across all rays.
-    zero_rollouts = [
-        sim.evaluate(
-            snapshot=snapshot,
-            cmd_vel=(0.0, 0.0, 0.0),
-            eval_duration=sweep_cfg.eval_duration,
-            warmup_duration=sweep_cfg.warmup_duration,
-            seed=sweep_cfg.base_seed + trial_idx,
-        )
-        for trial_idx in range(sweep_cfg.trials_per_point)
-    ]
+    # Evaluate each unique ray origin once and share across all rays anchored at that origin
+    # (e.g. all 16 directional rays in a fixed-theta envelope slice share one (0, 0, theta) rollout).
+    origin_rollouts: dict[tuple[float, float, float], list[RolloutResult]] = {}
+    for ray in pending_rays:
+        okey = _origin_cache_key(ray.origin)
+        if okey not in origin_rollouts:
+            origin_rollouts[okey] = [
+                sim.evaluate(
+                    snapshot=snapshot,
+                    cmd_vel=ray.origin,
+                    eval_duration=sweep_cfg.eval_duration,
+                    warmup_duration=sweep_cfg.warmup_duration,
+                    seed=sweep_cfg.base_seed + trial_idx,
+                )
+                for trial_idx in range(sweep_cfg.trials_per_point)
+            ]
 
     results: list[RayResult] = []
     completed_count = total_rays - len(pending_rays)
@@ -644,7 +751,13 @@ def run_walk_range_benchmark(
 
     if sweep_cfg.workers <= 1 or len(pending_rays) == 1:
         for ray in pending_rays:
-            res = sweep_ray(sim, snapshot, ray, sweep_cfg, zero_rollouts=zero_rollouts)
+            res = sweep_ray(
+                sim,
+                snapshot,
+                ray,
+                sweep_cfg,
+                zero_rollouts=origin_rollouts[_origin_cache_key(ray.origin)],
+            )
             _on_ray_done(res)
     else:
         max_workers = min(sweep_cfg.workers, len(pending_rays))
@@ -659,7 +772,7 @@ def run_walk_range_benchmark(
                 fall_cfg,
                 noise_cfg,
                 snapshot,
-                zero_rollouts,
+                origin_rollouts,
                 sweep_cfg,
             ),
         ) as pool:
@@ -678,6 +791,7 @@ def run_walk_range_benchmark(
         )
         save_json(final_result, store.output_dir / "results.json")
         save_csvs(final_result, store.output_dir)
+        save_walk_envelope(final_result, store.output_dir / ENVELOPE_FILENAME)
         return final_result
 
     return _build_benchmark(results, snapshot.settled_base_z, snapshot.settled_tilt_deg, elapsed_total)

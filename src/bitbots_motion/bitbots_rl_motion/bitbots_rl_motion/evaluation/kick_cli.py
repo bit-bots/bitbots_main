@@ -49,6 +49,7 @@ from bitbots_rl_motion.evaluation.state import (
     kick_scenario_from_dict,
     load_status_file,
     noise_config_from_dict,
+    send_desktop_notification,
     stance_from_dict,
 )
 
@@ -297,6 +298,11 @@ def build_kick_arg_parser() -> argparse.ArgumentParser:
         "--no-plots",
         action="store_true",
         help="Skip generating matplotlib PNG plots when writing to an output directory.",
+    )
+    out_group.add_argument(
+        "--notify",
+        action="store_true",
+        help="Send a desktop notification via 'notify-send' when the full evaluation finishes.",
     )
     out_group.add_argument(
         "-q",
@@ -561,6 +567,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             plot_paths = save_kick_plots(result, target_dir)
             for p in plot_paths:
                 console.print(f"  - {p}")
+
+    if args.notify:
+        location = f" Saved to {target_dir}." if target_dir is not None else ""
+        sent = send_desktop_notification(
+            title=f"Kick evaluation finished ({kick_config.model_path.name})",
+            body=f"{len(result.scenarios)} scenarios completed in {result.elapsed_wall_sec:.1f}s.{location}",
+        )
+        if not sent:
+            err_console.print("[yellow]Warning:[/yellow] Could not send desktop notification via 'notify-send'.")
 
     return 0
 

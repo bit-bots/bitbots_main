@@ -243,9 +243,12 @@ def test_sweep_ray_binary_search_and_peak_collapse_detection() -> None:
     assert res.first_fall_magnitude is not None
     assert res.first_fall_magnitude - res.max_stable_magnitude <= ray.tolerance + 1e-9
     assert res.first_fall_reason == "tilt"
-    # Peak achieved velocity should be at 0.8 (from coarse scan before 0.95 collapse), not at max_stable 1.24.
-    assert res.cmd_magnitude_at_peak_achieved == pytest.approx(0.8)
-    assert res.peak_achieved_speed == pytest.approx(0.72)
+    # Peak achieved velocity and max valid magnitude should both refine right up to the 0.95 collapse boundary,
+    # well below max_stable (~1.24).
+    assert res.cmd_magnitude_at_peak_achieved is not None
+    assert 0.93 <= res.cmd_magnitude_at_peak_achieved <= 0.95 + 1e-9
+    assert res.peak_achieved_speed == pytest.approx(res.cmd_magnitude_at_peak_achieved * 0.9)
+    assert 0.93 <= res.max_valid_magnitude <= 0.95 + 1e-9
 
 
 def test_headless_sim_settle_determinism_and_velocity() -> None:

@@ -6,6 +6,8 @@ import hashlib
 import json
 import math
 import os
+import shutil
+import subprocess
 import tempfile
 from collections.abc import Callable
 from datetime import datetime, timezone
@@ -95,6 +97,27 @@ def atomic_write_json(target_path: Path, payload: Any) -> Path:
     """Atomically write formatted JSON to `target_path`."""
     serialized = json.dumps(payload, indent=2) + "\n"
     return atomic_write_text(target_path, serialized)
+
+
+def send_desktop_notification(
+    title: str,
+    body: str,
+    urgency: Literal["low", "normal", "critical"] = "normal",
+) -> bool:
+    """Send a desktop notification via `notify-send`. Returns True on success, False if unavailable."""
+    exe = shutil.which("notify-send")
+    if exe is None:
+        return False
+    try:
+        proc = subprocess.run(
+            [exe, "-u", urgency, title, body],
+            check=False,
+            capture_output=True,
+            timeout=5.0,
+        )
+        return proc.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 
 def load_status_file(output_dir: Path) -> dict[str, Any]:
@@ -250,19 +273,24 @@ def walk_base_parameters(
         "trials_per_point": int(sweep_config.trials_per_point),
         "base_seed": int(sweep_config.base_seed),
         "clip_command": bool(sweep_config.clip_command),
+        "validity_criteria": sweep_config.validity_criteria.to_dict(),
     }
 
 
 def ray_direction_key(ray: RaySpec) -> str:
-    """Canonical direction key for detecting conflicting search specs on the same ray direction."""
+    """Canonical (origin, direction) key for detecting conflicting search specs on the same ray geometry."""
+    ox, oy, oz = ray.origin
     dx, dy, dz = ray.direction
-    return f"{round(dx, 6):.6f},{round(dy, 6):.6f},{round(dz, 6):.6f}"
+    return (
+        f"o={round(ox, 6):.6f},{round(oy, 6):.6f},{round(oz, 6):.6f}|"
+        f"d={round(dx, 6):.6f},{round(dy, 6):.6f},{round(dz, 6):.6f}"
+    )
 
 
 def ray_canonical_key(ray: RaySpec) -> str:
-    """Canonical key uniquely identifying a RaySpec including its search bounds and resolution."""
+    """Canonical key uniquely identifying a RaySpec including its origin, direction, bounds, and resolution."""
     return (
-        f"dir={ray_direction_key(ray)}|max={round(ray.max_bound, 6):.6f}"
+        f"{ray_direction_key(ray)}|max={round(ray.max_bound, 6):.6f}"
         f"|step={round(ray.coarse_step, 6):.6f}|tol={round(ray.tolerance, 6):.6f}|u={ray.units}"
     )
 
@@ -270,6 +298,7 @@ def ray_canonical_key(ray: RaySpec) -> str:
 def ray_spec_to_dict(ray: RaySpec) -> dict[str, Any]:
     return {
         "name": ray.name,
+        "origin": [float(v) for v in ray.origin],
         "direction": [float(v) for v in ray.direction],
         "max_bound": float(ray.max_bound),
         "coarse_step": float(ray.coarse_step),
@@ -280,6 +309,7 @@ def ray_spec_to_dict(ray: RaySpec) -> dict[str, Any]:
 
 def ray_spec_from_dict(data: dict[str, Any]) -> RaySpec:
     d = data["direction"]
+    o = data.get("origin", [0.0, 0.0, 0.0])
     return RaySpec(
         name=str(data["name"]),
         direction=(float(d[0]), float(d[1]), float(d[2])),
@@ -287,6 +317,7 @@ def ray_spec_from_dict(data: dict[str, Any]) -> RaySpec:
         coarse_step=float(data["coarse_step"]),
         tolerance=float(data["tolerance"]),
         units=cast(RayUnits, str(data["units"])),
+        origin=(float(o[0]), float(o[1]), float(o[2])),
     )
 
 
@@ -363,13 +394,23 @@ def ray_result_to_dict(r: RayResult) -> dict[str, Any]:
         "first_fall_magnitude": None if r.first_fall_magnitude is None else float(r.first_fall_magnitude),
         "first_fall_reason": r.first_fall_reason,
         "first_fall_time": None if r.first_fall_time is None else float(r.first_fall_time),
+        "max_valid_magnitude": float(r.max_valid_magnitude),
+        "max_valid_cmd_vel": [float(v) for v in r.max_valid_cmd_vel],
     }
 
 
 def ray_result_from_dict(data: dict[str, Any]) -> RayResult:
     max_cmd = data["max_stable_cmd_vel"]
+    ray_spec = ray_spec_from_dict(data["ray"])
+    max_valid_mag = float(data.get("max_valid_magnitude", 0.0))
+    raw_valid_cmd = data.get("max_valid_cmd_vel")
+    max_valid_cmd = (
+        ray_spec.cmd_vel_at(max_valid_mag)
+        if raw_valid_cmd is None
+        else (float(raw_valid_cmd[0]), float(raw_valid_cmd[1]), float(raw_valid_cmd[2]))
+    )
     return RayResult(
-        ray=ray_spec_from_dict(data["ray"]),
+        ray=ray_spec,
         samples=tuple(trial_summary_from_dict(s) for s in data["samples"]),
         max_stable_magnitude=float(data["max_stable_magnitude"]),
         max_stable_cmd_vel=(float(max_cmd[0]), float(max_cmd[1]), float(max_cmd[2])),
@@ -389,6 +430,8 @@ def ray_result_from_dict(data: dict[str, Any]) -> RayResult:
         first_fall_magnitude=None if data.get("first_fall_magnitude") is None else float(data["first_fall_magnitude"]),
         first_fall_reason=data.get("first_fall_reason"),
         first_fall_time=None if data.get("first_fall_time") is None else float(data["first_fall_time"]),
+        max_valid_magnitude=max_valid_mag,
+        max_valid_cmd_vel=max_valid_cmd,
     )
 
 

@@ -1,5 +1,12 @@
 """Offline MuJoCo evaluation tooling for RL walk policies."""
 
+from bitbots_rl_motion.evaluation.envelope import (
+    ENVELOPE_FILENAME,
+    ENVELOPE_SCHEMA_VERSION,
+    ThetaSlice,
+    ValidityCriteria,
+    WalkEnvelope,
+)
 from bitbots_rl_motion.evaluation.kick_policy import (
     AmpKickParams,
     KickBallParams,
@@ -50,6 +57,7 @@ from bitbots_rl_motion.evaluation.reporting import (
     save_csvs,
     save_json,
     save_plots,
+    save_walk_envelope,
 )
 from bitbots_rl_motion.evaluation.simulator import (
     FallCriteria,
@@ -67,6 +75,7 @@ from bitbots_rl_motion.evaluation.state import (
     KickStatusStore,
     WalkStatusStore,
     load_status_file,
+    send_desktop_notification,
 )
 from bitbots_rl_motion.evaluation.sweep import (
     BenchmarkResult,
@@ -88,6 +97,8 @@ __all__ = [
     "BenchmarkResult",
     "ConflictingStatusError",
     "CorruptStatusError",
+    "ENVELOPE_FILENAME",
+    "ENVELOPE_SCHEMA_VERSION",
     "FallCriteria",
     "HeadlessKickSim",
     "HeadlessWalkSim",
@@ -117,7 +128,10 @@ __all__ = [
     "StanceSettlingError",
     "StanceSpec",
     "SweepConfig",
+    "ThetaSlice",
     "TrialSummary",
+    "ValidityCriteria",
+    "WalkEnvelope",
     "WalkEvaluator",
     "WalkPolicyConfig",
     "WalkPolicyRunner",
@@ -144,6 +158,8 @@ __all__ = [
     "save_kick_json",
     "save_kick_plots",
     "save_plots",
+    "save_walk_envelope",
+    "send_desktop_notification",
     "summarize_kick_group",
     "sweep_ray",
 ]

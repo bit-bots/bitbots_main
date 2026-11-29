@@ -11,6 +11,8 @@ from typing import Any, cast
 
 from rich.console import Console
 
+from bitbots_rl_motion.evaluation.envelope import ENVELOPE_FILENAME, ValidityCriteria
+from bitbots_rl_motion.evaluation.kick_sweep import parse_float_spec
 from bitbots_rl_motion.evaluation.policy import (
     SUPPORTED_POLICY_TYPES,
     PolicyType,
@@ -33,6 +35,7 @@ from bitbots_rl_motion.evaluation.state import (
     load_status_file,
     noise_config_from_dict,
     ray_spec_from_dict,
+    send_desktop_notification,
     stance_from_dict,
 )
 from bitbots_rl_motion.evaluation.sweep import (
@@ -48,15 +51,16 @@ from bitbots_rl_motion.evaluation.sweep import (
 # Default gyro noise matching bitbots_mujoco_sim Simulation parameters.
 SIM_DEFAULT_GYRO_NOISE = 0.005
 _USE_OUTPUT_DIR = "__USE_OUTPUT_DIR__"
+_NEGATIVE_SPEC_OPTIONS = frozenset({"--ray", "--theta-values"})
 
 
 def _normalize_negative_ray_args(argv: Sequence[str]) -> list[str]:
-    """Rewrite `--ray -1,0,0` to `--ray=-1,0,0` so argparse does not mistake negative rays for flags."""
+    """Rewrite `--opt -val` to `--opt=-val` so argparse does not mistake negative rays/ranges for flags."""
     out: list[str] = []
     i = 0
     while i < len(argv):
         tok = argv[i]
-        if tok == "--ray" and i + 1 < len(argv):
+        if tok in _NEGATIVE_SPEC_OPTIONS and i + 1 < len(argv):
             nxt = argv[i + 1]
             if len(nxt) >= 2 and nxt[0] == "-" and (nxt[1].isdigit() or nxt[1] == "."):
                 out.append(f"{tok}={nxt}")
@@ -144,9 +148,21 @@ def build_arg_parser() -> argparse.ArgumentParser:
     sweep_group = parser.add_argument_group("cmd_vel sweep")
     sweep_group.add_argument(
         "--preset",
-        choices=("axes", "planar", "planar_only", "turning_walk", "all"),
+        choices=("axes", "planar", "planar_only", "turning_walk", "envelope", "all"),
         default=None,
-        help="Ray preset to sweep (default: 'planar' unless --ray or --resume is given without --preset).",
+        help=(
+            "Ray preset to sweep (default: 'planar', or 'envelope' when --theta-values is passed, "
+            "unless --ray or --resume is given without --preset)."
+        ),
+    )
+    sweep_group.add_argument(
+        "--theta-values",
+        type=str,
+        default=None,
+        help=(
+            "Yaw rate slices in rad/s for '--preset envelope' as 'v1,v2,...' or 'start:stop:step' "
+            "(default: -3.0:3.0:0.5)."
+        ),
     )
     sweep_group.add_argument(
         "--ray",
@@ -266,13 +282,45 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Orientation quaternion Gaussian noise stddev (default: 0.0).",
     )
 
+    validity_group = parser.add_argument_group("valid envelope tracking criteria")
+    validity_group.add_argument(
+        "--valid-linear-atol",
+        type=float,
+        default=None,
+        help="Absolute linear velocity tracking tolerance in m/s (default: 0.20).",
+    )
+    validity_group.add_argument(
+        "--valid-linear-rtol",
+        type=float,
+        default=None,
+        help="Relative linear velocity tracking tolerance as a fraction of commanded speed (default: 0.20).",
+    )
+    validity_group.add_argument(
+        "--valid-angular-atol",
+        type=float,
+        default=None,
+        help="Absolute yaw rate tracking tolerance in rad/s (default: 0.25).",
+    )
+    validity_group.add_argument(
+        "--valid-angular-rtol",
+        type=float,
+        default=None,
+        help="Relative yaw rate tracking tolerance as a fraction of commanded yaw rate (default: 0.20).",
+    )
+    validity_group.add_argument(
+        "--valid-min-survival",
+        type=float,
+        default=None,
+        help="Minimum trial survival rate in (0, 1] required for a point to be valid (default: 1.0).",
+    )
+
     out_group = parser.add_argument_group("output and resumability")
     out_group.add_argument(
         "-o",
         "--output-dir",
         type=Path,
         default=None,
-        help="Directory to write status.json, results.json, summary.csv, samples.csv, and plots.",
+        help="Directory to write status.json, results.json, walk_envelope.json, CSVs, and plots.",
     )
     out_group.add_argument(
         "-r",
@@ -290,6 +338,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--no-plots",
         action="store_true",
         help="Skip generating matplotlib PNG plots when writing to an output directory.",
+    )
+    out_group.add_argument(
+        "--notify",
+        action="store_true",
+        help="Send a desktop notification via 'notify-send' when the full evaluation finishes.",
     )
     out_group.add_argument(
         "-q",
@@ -355,6 +408,9 @@ def _resolve_walk_run_inputs(
         base_stance = stance_from_dict(bp["stance"])
         base_fall = fall_criteria_from_dict(bp["fall_criteria"])
         base_noise = noise_config_from_dict(bp["noise_config"])
+        base_validity = (
+            ValidityCriteria.from_dict(bp["validity_criteria"]) if "validity_criteria" in bp else ValidityCriteria()
+        )
         eval_duration = float(bp["eval_duration"]) if args.eval_duration is None else args.eval_duration
         warmup_duration = float(bp["warmup_duration"]) if args.warmup_duration is None else args.warmup_duration
         trials = int(bp["trials_per_point"]) if args.trials is None else args.trials
@@ -364,6 +420,7 @@ def _resolve_walk_run_inputs(
         base_stance = StanceSpec()
         base_fall = FallCriteria()
         base_noise = NoiseConfig()
+        base_validity = ValidityCriteria()
         eval_duration = 4.0 if args.eval_duration is None else args.eval_duration
         warmup_duration = 1.5 if args.warmup_duration is None else args.warmup_duration
         trials = 1 if args.trials is None else args.trials
@@ -408,6 +465,15 @@ def _resolve_walk_run_inputs(
         orientation_gaussian_stddev=orientation_noise,
         seed=noise_seed,
     )
+    validity_criteria = ValidityCriteria(
+        linear_atol=base_validity.linear_atol if args.valid_linear_atol is None else args.valid_linear_atol,
+        linear_rtol=base_validity.linear_rtol if args.valid_linear_rtol is None else args.valid_linear_rtol,
+        angular_atol=base_validity.angular_atol if args.valid_angular_atol is None else args.valid_angular_atol,
+        angular_rtol=base_validity.angular_rtol if args.valid_angular_rtol is None else args.valid_angular_rtol,
+        min_survival_rate=(
+            base_validity.min_survival_rate if args.valid_min_survival is None else args.valid_min_survival
+        ),
+    )
     sweep_config = SweepConfig(
         eval_duration=eval_duration,
         warmup_duration=warmup_duration,
@@ -415,26 +481,39 @@ def _resolve_walk_run_inputs(
         base_seed=seed,
         workers=args.workers,
         clip_command=clip_command,
+        validity_criteria=validity_criteria,
     )
+
+    theta_values = parse_float_spec(args.theta_values) if args.theta_values is not None else None
 
     rays: list[RaySpec] = []
     if existing_status is not None:
         rays.extend(ray_spec_from_dict(r) for r in existing_status["requested_scenarios"])
+        extra_preset: PresetName | None = None
         if args.preset is not None:
-            rays.extend(
-                build_ray_preset(
-                    cast(PresetName, args.preset),
-                    linear_max=args.linear_max,
-                    linear_step=args.linear_step,
-                    linear_tol=args.linear_tol,
-                    angular_max=args.angular_max,
-                    angular_step=args.angular_step,
-                    angular_tol=args.angular_tol,
-                    planar_angles=args.planar_angles,
-                )
+            extra_preset = cast(PresetName, args.preset)
+        elif theta_values is not None:
+            extra_preset = "envelope"
+        if extra_preset is not None:
+            added_rays = build_ray_preset(
+                extra_preset,
+                linear_max=args.linear_max,
+                linear_step=args.linear_step,
+                linear_tol=args.linear_tol,
+                angular_max=args.angular_max,
+                angular_step=args.angular_step,
+                angular_tol=args.angular_tol,
+                planar_angles=args.planar_angles,
+                theta_values=theta_values,
             )
-    elif args.preset is not None or not args.ray:
-        preset_name = cast(PresetName, args.preset or "planar")
+            # When extending an existing run with --theta-values alone, only append the requested
+            # planar theta slices so users do not have to repeat --angular-* flags for +-vtheta.
+            if args.preset is None and theta_values is not None:
+                added_rays = [r for r in added_rays if r.is_planar_slice]
+            rays.extend(added_rays)
+    elif args.preset is not None or theta_values is not None or not args.ray:
+        default_preset: PresetName = "envelope" if theta_values is not None else "planar"
+        preset_name = cast(PresetName, args.preset or default_preset)
         rays.extend(
             build_ray_preset(
                 preset_name,
@@ -445,6 +524,7 @@ def _resolve_walk_run_inputs(
                 angular_step=args.angular_step,
                 angular_tol=args.angular_tol,
                 planar_angles=args.planar_angles,
+                theta_values=theta_values,
             )
         )
 
@@ -486,7 +566,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         prefix = ">=" if ray_res.hit_max_bound else ""
         peak = f"{ray_res.peak_achieved_speed:+.2f}" if ray_res.peak_achieved_speed is not None else "n/a"
         console.print(
-            f"  [{done}/{total}] {ray_res.ray.name:12s} "
+            f"  [{done}/{total}] {ray_res.ray.name:18s} "
+            f"max_valid={ray_res.max_valid_magnitude:.2f} {ray_res.ray.units:5s} "
             f"max_stable={prefix}{ray_res.max_stable_magnitude:.2f} {ray_res.ray.units:5s} "
             f"peak_actual={peak}"
         )
@@ -526,13 +607,30 @@ def main(argv: Sequence[str] | None = None) -> int:
     if target_dir is not None:
         status_path = target_dir / STATUS_FILENAME
         json_path = target_dir / "results.json"
+        envelope_path = target_dir / ENVELOPE_FILENAME
         summary_csv = target_dir / "summary.csv"
         samples_csv = target_dir / "samples.csv"
-        console.print(f"\nSaved data to:\n  - {status_path}\n  - {json_path}\n  - {summary_csv}\n  - {samples_csv}")
+        saved_lines = [
+            f"  - {status_path}",
+            f"  - {json_path}",
+            *([] if not envelope_path.is_file() else [f"  - {envelope_path}"]),
+            f"  - {summary_csv}",
+            f"  - {samples_csv}",
+        ]
+        console.print("\nSaved data to:\n" + "\n".join(saved_lines))
         if not args.no_plots:
             plot_paths = save_plots(result, target_dir)
             for p in plot_paths:
                 console.print(f"  - {p}")
+
+    if args.notify:
+        location = f" Saved to {target_dir}." if target_dir is not None else ""
+        sent = send_desktop_notification(
+            title=f"Walk evaluation finished ({policy_config.model_path.name})",
+            body=f"{len(result.rays)} rays completed in {result.elapsed_wall_sec:.1f}s.{location}",
+        )
+        if not sent:
+            err_console.print("[yellow]Warning:[/yellow] Could not send desktop notification via 'notify-send'.")
 
     return 0
 

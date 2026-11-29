@@ -59,9 +59,35 @@ pixi run -e default ros2 run bitbots_rl_motion measure_walk_range \
 # Custom 3D cmd_vel rays with node-level command clipping enabled
 pixi run -e default ros2 run bitbots_rl_motion measure_walk_range \
   --clip-command --ray diag_turn:1,0.5,0.5 --output-dir /tmp/walk_range_custom
+
+# Full 3D valid envelope sweep across yaw-rate slices (with desktop notification when finished)
+pixi run -e default ros2 run bitbots_rl_motion measure_walk_range \
+  --preset envelope --sim-noise --trials 3 --notify --output-dir ~/results/amp_walk_envelope
 ```
 
-Run `pixi run -e default ros2 run bitbots_rl_motion measure_walk_range --help` for all stance, sweep, fall-detection, and output options.
+### Valid Walk Envelope and Teleop Clamping
+
+When `--preset envelope` (or any preset containing planar translational rays) is run with an output directory, `measure_walk_range` writes `walk_envelope.json` alongside `results.json` and plots `theta_envelope_slices.png`. A velocity command is considered valid when the robot stays upright across trials and its achieved linear and angular velocities stay within the configured tracking tolerances (see `ValidityCriteria` in `bitbots_rl_motion/evaluation/envelope.py` and the `--valid-*` CLI flags).
+
+Downstream consumers such as `bitbots_teleop` can load `walk_envelope.json` via `bitbots_rl_motion.evaluation.envelope.WalkEnvelope` (which has no ROS or MuJoCo dependencies) and clamp commanded velocities with rotation prioritized first and translational direction preserved second:
+
+```python
+from pathlib import Path
+from bitbots_rl_motion.evaluation.envelope import WalkEnvelope
+
+envelope = WalkEnvelope.load(Path("~/results/amp_walk_envelope/walk_envelope.json"))
+# Curried form: theta -> (x, y) -> (clamped_theta, clamped_x, clamped_y)
+theta_c, vx_c, vy_c = envelope.for_theta(cmd_theta)(cmd_vx, cmd_vy)
+# Or direct clamping / normalized joystick axis mapping in [-1, 1]
+theta_c, vx_c, vy_c = envelope.clamp(cmd_theta, cmd_vx, cmd_vy)
+theta_j, vx_j, vy_j = envelope.map_joystick(joy_theta, joy_x, joy_y)
+```
+
+You can also recompute a `WalkEnvelope` from a saved `results.json` with stricter or looser `ValidityCriteria` without re-running simulations via `WalkEnvelope.from_results_json(...)`.
+
+Pass `--notify` to either `measure_walk_range` or `measure_kick_range` to send a desktop notification via `notify-send` when a full evaluation run completes.
+
+Run `pixi run -e default ros2 run bitbots_rl_motion measure_walk_range --help` for all stance, sweep, validity, fall-detection, and output options.
 
 ## Measuring RL Kick Policies
 
