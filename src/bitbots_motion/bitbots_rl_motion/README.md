@@ -30,3 +30,32 @@ Finally, you define which nodes and policies you wanna use in the launch file.
 
 Tests are designed to check basic functionality of the existing models and import correctness of the config files. 
 MyPi test checks whether type errors exist.
+
+## Measuring RL Walk Range
+
+The `measure_walk_range` tool evaluates an RL walk policy in headless MuJoCo (using the robot model from `bitbots_mujoco_sim` and the ONNX policy + ROS parameter YAML from `bitbots_rl_motion`) to measure how far `cmd_vel` can be pushed without falling over and what actual velocity is achieved.
+
+Starting from a configurable stance (defaulting to the `walkready` animation from `piplus_animations`, followed by letting the walk policy settle), it resets to the settled snapshot for each trial, sweeps `cmd_vel` outward along each requested ray until the robot falls or reaches the search bound, binary-searches the stability boundary, and records the commanded vs. achieved heading-frame velocity curve.
+
+### Example usage
+
+```bash
+# Default planar envelope + yaw sweep (terminal summary only)
+pixi run -e default ros2 run bitbots_rl_motion measure_walk_range
+
+# Cardinal axes only, saving JSON, CSV, and matplotlib plots
+pixi run -e default ros2 run bitbots_rl_motion measure_walk_range \
+  --preset axes --output-dir /tmp/walk_range
+
+# Full sweep (planar + yaw + combined turning/walking) with default simulator IMU noise
+pixi run -e default ros2 run bitbots_rl_motion measure_walk_range \
+  --preset all --sim-noise --trials 3 --output-dir /tmp/walk_range_noisy
+
+# Custom 3D cmd_vel rays and custom policy config/model
+pixi run -e default ros2 run bitbots_rl_motion measure_walk_range \
+  --config path/to/walk_model.yaml \
+  --ray diag_turn:1,0.5,0.5 \
+  --output-dir /tmp/walk_range_custom
+```
+
+Run `pixi run -e default ros2 run bitbots_rl_motion measure_walk_range --help` for all stance, sweep, fall-detection, and output options.
