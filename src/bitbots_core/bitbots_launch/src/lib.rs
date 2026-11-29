@@ -120,17 +120,10 @@ pub fn find_package(name: &str) -> Result<PathBuf> {
         .ok_or_else(|| anyhow!("Package '{name}' not found in {}", workspace_root().join("src").display()))
 }
 
-/// Resolves an executable: cargo binaries of the workspace (newest of release/debug), then `PATH`
+/// Resolves an executable on `PATH` (the pixi activation puts the release binaries of the workspace there)
 pub fn find_executable(name: &str) -> Result<PathBuf> {
     if name.contains('/') {
         return Ok(PathBuf::from(name));
-    }
-    let target =
-        std::env::var("CARGO_TARGET_DIR").map(PathBuf::from).unwrap_or_else(|_| workspace_root().join("target"));
-    let candidates: Vec<PathBuf> =
-        ["release", "debug"].iter().map(|p| target.join(p).join(name)).filter(|p| p.is_file()).collect();
-    if let Some(newest) = candidates.into_iter().max_by_key(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok()) {
-        return Ok(newest);
     }
     if let Some(paths) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&paths) {
@@ -140,7 +133,7 @@ pub fn find_executable(name: &str) -> Result<PathBuf> {
             }
         }
     }
-    bail!("Executable '{name}' not found (build it with `pixi run build-core`)")
+    bail!("Executable '{name}' not found on PATH (build the workspace with `pixi run build`)")
 }
 
 // ------------------------------------------------------------------------------------------ substitutions
