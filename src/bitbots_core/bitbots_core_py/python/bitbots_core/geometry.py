@@ -15,10 +15,22 @@ from bitbots_core.msgs import geometry_msgs
 
 
 def numpify(msg: Any) -> np.ndarray:
-    """``Point``/``Vector3``/``Point32`` -> ``[x, y, z]``, ``Quaternion`` -> ``[x, y, z, w]`` (like ros2_numpy)."""
+    """Like ros2_numpy: ``Point``/``Vector3``/``Point32`` -> ``[x, y, z]``, ``Quaternion`` -> ``[x, y, z, w]``,
+    ``Transform``/``Pose`` -> homogeneous 4x4 matrix."""
+    if hasattr(msg, "translation") and hasattr(msg, "rotation"):
+        return _homogeneous(numpify(msg.translation), msg.rotation)
+    if hasattr(msg, "position") and hasattr(msg, "orientation"):
+        return _homogeneous(numpify(msg.position), msg.orientation)
     if hasattr(msg, "w"):
         return np.array([msg.x, msg.y, msg.z, msg.w], dtype=float)
     return np.array([msg.x, msg.y, msg.z], dtype=float)
+
+
+def _homogeneous(translation: np.ndarray, rotation: Any) -> np.ndarray:
+    matrix = np.eye(4)
+    matrix[:3, :3] = quaternions.quat2mat(_wxyz(rotation))
+    matrix[:3, 3] = translation
+    return matrix
 
 
 def msgify(msg_type: type, array: Any) -> Any:

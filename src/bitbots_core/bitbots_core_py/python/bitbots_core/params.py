@@ -190,7 +190,9 @@ class RemoteParams:
         return values[path]
 
     def get_many(self, paths: list[str]) -> dict[str, Any]:
-        return self._query("get", {"paths": paths}).get("values", {})
+        """Values (or subtrees as dicts) at dotted paths; ``None`` for paths that do not exist."""
+        values = self._query("get", {"paths": paths}).get("values", {})
+        return {path: values.get(path) for path in paths}
 
     def get_params(self, cls: type[T], prefix: str) -> T:
         """Subtree as dataclass."""

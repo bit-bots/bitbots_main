@@ -196,3 +196,19 @@ def test_numpify_msgify_roundtrip():
     q = msgify(Quaternion, [0.0, 0.0, 0.6, 0.8])
     assert (q.z, q.w) == (0.6, 0.8)
     assert list(numpify(q)) == [0.0, 0.0, 0.6, 0.8]
+
+
+def test_numpify_transform_and_pose():
+    import math
+
+    import numpy as np
+
+    from bitbots_core.geometry import numpify
+    from bitbots_core.msgs.geometry_msgs import Point, Pose, Quaternion, Transform, Vector3
+
+    yaw = 0.5
+    q = Quaternion(z=math.sin(yaw / 2), w=math.cos(yaw / 2))
+    t = numpify(Transform(translation=Vector3(x=1.0, y=2.0, z=3.0), rotation=q))
+    assert t.shape == (4, 4) and np.allclose(t[:3, 3], [1, 2, 3]) and np.allclose(t[3], [0, 0, 0, 1])
+    assert np.isclose(math.atan2(t[1, 0], t[0, 0]), yaw)
+    assert np.allclose(numpify(Pose(position=Point(x=1.0, y=2.0, z=3.0), orientation=q)), t)
