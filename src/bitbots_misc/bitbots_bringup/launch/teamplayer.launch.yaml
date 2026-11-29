@@ -11,6 +11,8 @@ args:
   path_planning: {default: "true", description: Start the path planning}
   teamcom: {default: "true", description: Start the team communication}
   world_model: {default: "true", description: Start the ball and robot filters}
+  vision: {default: "true", description: Start the vision}
+  ipm: {default: "true", description: Start the inverse perspective mapping (vision detections to 3D)}
   record: {default: "false", description: Record the topics for the analysis of games (see record.launch.yaml)}
   tts: {default: "false", description: Text to speech (not ported yet, ignored)}
 env:
@@ -40,6 +42,8 @@ actions:
         path_planning: $(arg path_planning)
         teamcom: $(arg teamcom)
         world_model: $(arg world_model)
+        vision: $(arg vision)
+        ipm: $(arg ipm)
   - include:
       file: $(find bitbots_bringup)/launch/record.launch.yaml
       args: {sim: $(arg sim)}

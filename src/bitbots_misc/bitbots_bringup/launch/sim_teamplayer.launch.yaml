@@ -8,6 +8,8 @@ args:
   path_planning: {default: "true", description: Start the path planning}
   teamcom: {default: "false", description: Start the team communication}
   world_model: {default: "true", description: Start the ball and robot filters}
+  vision: {default: "true", description: Start the vision}
+  ipm: {default: "true", description: Start the inverse perspective mapping (vision detections to 3D)}
   viz: {default: "false", description: Start the 3D visualization (also embedded in bb-web)}
 env:
   BB_USE_SIM_TIME: "true"
@@ -26,6 +28,8 @@ actions:
         path_planning: $(arg path_planning)
         teamcom: $(arg teamcom)
         world_model: $(arg world_model)
+        vision: $(arg vision)
+        ipm: $(arg ipm)
   - node:
       name: bitbots_viz
       python: bitbots_viz

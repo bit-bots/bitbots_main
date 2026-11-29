@@ -1,5 +1,6 @@
-# High level software: game controller, team communication, world model, localization, path planning, behavior.
-# Not ported yet (see docs/migration.md): vision, ipm, player state, whistle detector, audio, workspace status.
+# High level software: game controller, team communication, vision with inverse perspective mapping, world model,
+# localization, path planning, behavior.
+# Not ported yet (see docs/migration.md): camera driver, player state, whistle detector, audio, workspace status.
 args:
   sim: {default: "false", description: Use simulation time}
   behavior: {default: "true", description: Start the behavior}
@@ -9,6 +10,8 @@ args:
   path_planning: {default: "true", description: Start the path planning}
   teamcom: {default: "false", description: Start the team communication}
   world_model: {default: "true", description: Start the ball and robot filters}
+  vision: {default: "true", description: Start the vision}
+  ipm: {default: "true", description: Start the inverse perspective mapping (vision detections to 3D)}
 env:
   BB_USE_SIM_TIME: $(arg sim)
 actions:
@@ -20,6 +23,14 @@ actions:
       file: $(find bitbots_team_communication)/launch/team_comm.launch.yaml
       args: {sim: $(arg sim)}
       if: $(arg teamcom)
+  - include:
+      file: $(find bitbots_vision)/launch/vision.launch.yaml
+      args: {sim: $(arg sim)}
+      if: $(arg vision)
+  - include:
+      file: $(find bitbots_ipm)/launch/ipm.launch.yaml
+      args: {sim: $(arg sim)}
+      if: $(arg ipm)
   - include:
       file: $(find bitbots_ball_filter)/launch/ball_filter.launch.yaml
       args: {sim: $(arg sim)}
