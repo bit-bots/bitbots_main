@@ -1,0 +1,19 @@
+# Body behavior (DSD)
+args:
+  dsd_file: {default: main.dsd, description: Behavior file of the DSD}
+  tf_prefix: {default: "", description: Prefix of the tf frames (multi robot simulation)}
+  sim: {default: "false", description: Use simulation time}
+env:
+  BB_USE_SIM_TIME: $(arg sim)
+actions:
+  - node:
+      name: body_behavior
+      python: bitbots_body_behavior.body_behavior
+      params:
+        - $(find bitbots_body_behavior)/config/body_behavior.yaml
+        - $(find bitbots_body_behavior)/config/animations.yaml
+        - dsd_file: $(arg dsd_file)
+          odom_frame: $(arg tf_prefix)odom
+          map_frame: $(arg tf_prefix)map
+          base_footprint_frame: $(arg tf_prefix)base_footprint
+      respawn: true

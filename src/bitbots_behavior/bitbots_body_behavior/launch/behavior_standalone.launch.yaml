@@ -1,0 +1,13 @@
+# Body behavior with the parameter blackboard
+args:
+  sim: {default: "false", description: Use simulation time}
+  dsd_file: {default: main.dsd, description: Behavior file of the DSD}
+env:
+  BB_USE_SIM_TIME: $(arg sim)
+actions:
+  - include:
+      file: $(find bitbots_parameter_blackboard)/launch/parameter_blackboard.launch.yaml
+      args: {sim: $(arg sim)}
+  - include:
+      file: $(find bitbots_body_behavior)/launch/behavior.launch.yaml
+      args: {sim: $(arg sim), dsd_file: $(arg dsd_file)}
