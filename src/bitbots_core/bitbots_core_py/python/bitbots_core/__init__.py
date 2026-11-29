@@ -51,6 +51,7 @@ BLACKBOARD = "/parameter_blackboard"
 __all__ = [
     "BLACKBOARD",
     "ActionClient",
+    "GoalResult",
     "Clock",
     "Duration",
     "GoalHandle",
@@ -243,11 +244,20 @@ class GoalStatus:
     REJECTED = 5
 
 
+@dataclass
+class GoalResult:
+    """Final status (see :class:`GoalStatus`) and result of a goal (like the result of rclpy's ``get_result_async``)."""
+
+    status: int
+    result: Any
+
+
 class ClientGoal:
     """A goal sent by an :class:`ActionClient`."""
 
-    def __init__(self, native: Any) -> None:
+    def __init__(self, native: Any, node: Node | None = None) -> None:
         self._native = native
+        self._node = node
 
     @property
     def accepted(self) -> bool:
@@ -275,6 +285,23 @@ class ClientGoal:
     def cancel(self) -> bool:
         return self._native.cancel()
 
+    def get_result_async(self) -> Future[GoalResult]:
+        """Waits for the result in a background thread. The future (run by ``spin``) yields a :class:`GoalResult`."""
+        if self._node is None:
+            raise RuntimeError("get_result_async needs a goal sent by an ActionClient")
+        future: Future[GoalResult] = Future()
+        node = self._node
+
+        def wait() -> None:
+            try:
+                value: Any = GoalResult(*self._native.result(None))
+            except Exception as e:  # noqa: BLE001
+                value = e
+            node._native.call_soon(future._set, value)
+
+        threading.Thread(target=wait, daemon=True).start()
+        return future
+
     async def aresult(self, timeout: float | None = None) -> tuple[int, Any]:
         """Awaitable :meth:`result`."""
         return await _in_thread(self._native.result, timeout)
@@ -294,7 +321,7 @@ class ActionClient:
     ) -> ClientGoal:
         """Sends a goal and blocks until it is accepted or rejected. Feedback callbacks are run by ``spin``."""
         native = self._node._native.send_goal(self.name, self.action_type.TYPE_NAME, goal, feedback_callback, timeout)
-        return ClientGoal(native)
+        return ClientGoal(native, self._node)
 
     def send_goal_async(self, goal: Any, feedback_callback: Callable[[Any], None] | None = None) -> Future[ClientGoal]:
         """Sends a goal from a background thread. The future (run by ``spin``) yields the :class:`ClientGoal`."""
@@ -521,10 +548,18 @@ class Node:
     ``args`` defaults to ``sys.argv[1:]`` and understands the same options as Rust nodes
     (``--name``, ``--namespace``, ``--params-file``, ``-p name:=value``, ``--remap from:=to``,
     ``--use-sim-time true``, ``--log-level``).
+
+    ``allow_undeclared_params`` makes all parameters of the parameter files and overrides available through
+    :meth:`get_param` without a declaration (like ``automatically_declare_parameters_from_overrides`` of rclpy). Prefer
+    declared parameters (:meth:`params`); this is meant for ported nodes with free form configuration trees.
     """
 
     def __init__(
-        self, name: str, args: list[str] | None = None, mode: Literal["threaded", "single", "async"] = "threaded"
+        self,
+        name: str,
+        args: list[str] | None = None,
+        mode: Literal["threaded", "single", "async"] = "threaded",
+        allow_undeclared_params: bool = False,
     ) -> None:
         self.mode = mode
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -535,7 +570,9 @@ class Node:
                 raise RuntimeError(
                     "Create async nodes inside a running asyncio loop (e.g. in `async def main()`)"
                 ) from e
-        self._native = _native.NativeNode(name, list(sys.argv[1:] if args is None else args), mode)
+        self._native = _native.NativeNode(
+            name, list(sys.argv[1:] if args is None else args), mode, allow_undeclared_params
+        )
         self._error: BaseException | None = None
         self._stopped: asyncio.Event | None = asyncio.Event() if mode == "async" else None
         if self._loop is not None:
@@ -686,7 +723,8 @@ class Node:
         return ParamHandle(self, cls, prefix)
 
     def get_param(self, path: str, default: Any = None) -> Any:
-        """Untyped value of a (declared) parameter of this node."""
+        """Untyped value (or subtree as dict, the whole tree for ``""``) of a parameter of this node. Without
+        ``allow_undeclared_params`` only declared parameters are available."""
         import json
 
         value = self._native.get_param(path)

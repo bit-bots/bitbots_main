@@ -315,9 +315,10 @@ impl NativeNode {
     /// `-p name:=value`, `--remap from:=to`, `--use-sim-time`, `--log-level`).
     /// `mode`: `threaded` (thread per subscription/timer/service), `single` (all callbacks in `spin`) or
     /// `async` (callbacks on an asyncio loop, see `set_waker`).
+    /// `allow_undeclared_params`: parameters from files and overrides are available without declaration.
     #[new]
-    #[pyo3(signature = (name, args = Vec::new(), mode = "threaded"))]
-    fn new(py: Python<'_>, name: &str, args: Vec<String>, mode: &str) -> PyResult<Self> {
+    #[pyo3(signature = (name, args = Vec::new(), mode = "threaded", allow_undeclared_params = false))]
+    fn new(py: Python<'_>, name: &str, args: Vec<String>, mode: &str, allow_undeclared_params: bool) -> PyResult<Self> {
         let mode = match mode {
             "threaded" => Mode::Threaded,
             "single" => Mode::Single,
@@ -336,6 +337,7 @@ impl NativeNode {
         let ctx = context(cli.node.use_sim_time)?;
         let mut options = NodeOptions::from_args(name, &cli.node);
         options.language = "python";
+        options.allow_undeclared_params |= allow_undeclared_params;
         let _guard = runtime().enter();
         let node = block_on(py, Node::new(&ctx, options)).map_err(to_py_err)?;
         bitbots_core::log::init(&node, cli.node.log_level.as_deref());

@@ -88,6 +88,14 @@ def test_actions(nodes):
     spin_until(a, lambda: len(feedback) == 3)
     assert status == GoalStatus.SUCCEEDED and result.result == Kick.Result.SUCCESS
     assert feedback == [3.0, 2.0, 1.0]
+    # Non-blocking result (rclpy's get_result_async)
+    sent = client.send_goal_async(Kick.Goal(strength=1.0))
+    spin_until(a, sent.done)
+    result_future = sent.result().get_result_async()
+    done = []
+    result_future.add_done_callback(lambda f: done.append(f.result()))
+    spin_until(a, lambda: bool(done))
+    assert done[0].status == GoalStatus.SUCCEEDED and done[0].result.result == Kick.Result.SUCCESS
 
 
 @dataclass
@@ -142,3 +150,18 @@ def test_tf(nodes):
     with pytest.raises(LookupError):
         tf.lookup_transform("odom", "nowhere")
     assert isinstance(b.now(), Time)
+
+
+def test_undeclared_params_from_files(tmp_path):
+    from bitbots_core import Node
+
+    params = tmp_path / "params.yaml"
+    params.write_text("free:\n  ros__parameters:\n    a: 1\n    group:\n      b: [1, 2]\n")
+    node = Node("free", ["--params-file", str(params)], allow_undeclared_params=True)
+    assert node.get_param("a") == 1
+    assert node.get_param("group") == {"b": [1, 2]}
+    assert node.get_param("") == {"a": 1, "group": {"b": [1, 2]}}
+    strict = Node("free", ["--params-file", str(params)])
+    assert strict.get_param("a") is None
+    node.shutdown()
+    strict.shutdown()
