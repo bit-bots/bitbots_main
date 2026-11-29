@@ -212,3 +212,24 @@ def test_numpify_transform_and_pose():
     assert t.shape == (4, 4) and np.allclose(t[:3, 3], [1, 2, 3]) and np.allclose(t[3], [0, 0, 0, 1])
     assert np.isclose(math.atan2(t[1, 0], t[0, 0]), yaw)
     assert np.allclose(numpify(Pose(position=Point(x=1.0, y=2.0, z=3.0), orientation=q)), t)
+
+
+def test_pointcloud_roundtrip():
+    import numpy as np
+
+    from bitbots_core import Time
+    from bitbots_core.pointcloud import from_points, to_array
+
+    points = np.array([[1.0, 2.0, 3.0], [-4.5, 0.25, 0.0]])
+    cloud = from_points("base_footprint", Time.from_seconds(2.0), points)
+    assert (cloud.point_stride, [f.name for f in cloud.fields], cloud.frame_id) == (
+        12,
+        ["x", "y", "z"],
+        "base_footprint",
+    )
+    assert np.allclose(to_array(cloud), points)
+    rgb = np.zeros(2, dtype=[("x", "<f4"), ("y", "<f4"), ("z", "<f4"), ("rgb", "<u4")])
+    rgb["x"], rgb["rgb"] = [1.0, 2.0], [0xFF0000, 0x00FF00]
+    cloud = from_points("map", Time(), rgb)
+    assert cloud.point_stride == 16
+    assert np.allclose(to_array(cloud, ("x", "rgb")), [[1.0, 0xFF0000], [2.0, 0x00FF00]])
