@@ -502,3 +502,349 @@ class WalkEnvelope:
             raise FileNotFoundError(f"Walk results file not found: {resolved}")
         data = json.loads(resolved.read_text(encoding="utf-8"))
         return cls.from_results_dict(data, validity=validity)
+
+
+@dataclass(frozen=True)
+class TeleopEnvelopeParams:
+    """Four-parameter turn-coupled elliptical envelope for `bitbots_teleop` (`joy_node.py`).
+
+    Defines the valid command region:
+      `|theta| <= w_max`
+      `hypot(x / vx_max, y / vy_max) <= max(0, 1 - turn_coupling * |theta| / w_max)`
+    """
+
+    vx_max: float
+    vy_max: float
+    w_max: float
+    turn_coupling: float
+    rmse: float
+    max_overshoot: float
+    mean_radius_coverage: float
+    volume_coverage: float
+
+    def max_speed_at(self, theta: float, angle_rad: float) -> float:
+        """Return the elliptical translational speed limit at yaw rate `theta` and heading `angle_rad`."""
+        if self.w_max <= 0.0:
+            if abs(theta) > 1e-9:
+                return 0.0
+            scale = 1.0
+        else:
+            if abs(theta) > self.w_max + 1e-9:
+                return 0.0
+            scale = max(0.0, 1.0 - self.turn_coupling * abs(theta) / self.w_max)
+        if scale <= 0.0 or self.vx_max <= 0.0 or self.vy_max <= 0.0:
+            return 0.0
+        denom = math.hypot(math.cos(angle_rad) / self.vx_max, math.sin(angle_rad) / self.vy_max)
+        return scale / denom if denom > 1e-12 else 0.0
+
+    def clamp(self, theta: float, x: float, y: float) -> tuple[float, float, float]:
+        """Clamp `(theta, x, y)` using rotation-first turn-coupled ellipse clamping."""
+        if self.w_max <= 0.0:
+            theta_c = 0.0
+            scale = 1.0
+        else:
+            theta_c = max(-self.w_max, min(self.w_max, float(theta)))
+            scale = max(0.0, 1.0 - self.turn_coupling * abs(theta_c) / self.w_max)
+
+        x_c = 0.0 if self.vx_max <= 0.0 else float(x)
+        y_c = 0.0 if self.vy_max <= 0.0 else float(y)
+        norm_x = 0.0 if self.vx_max <= 0.0 else x_c / self.vx_max
+        norm_y = 0.0 if self.vy_max <= 0.0 else y_c / self.vy_max
+        elliptical_norm = math.hypot(norm_x, norm_y)
+        if elliptical_norm > scale:
+            if scale == 0.0:
+                return (float(theta_c), 0.0, 0.0)
+            factor = scale / elliptical_norm
+            x_c *= factor
+            y_c *= factor
+        return (float(theta_c), float(x_c), float(y_c))
+
+    def to_dict(self) -> dict[str, float]:
+        return {
+            "vx_max": float(self.vx_max),
+            "vy_max": float(self.vy_max),
+            "w_max": float(self.w_max),
+            "turn_coupling": float(self.turn_coupling),
+            "rmse": float(self.rmse),
+            "max_overshoot": float(self.max_overshoot),
+            "mean_radius_coverage": float(self.mean_radius_coverage),
+            "volume_coverage": float(self.volume_coverage),
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> TeleopEnvelopeParams:
+        return cls(
+            vx_max=float(data["vx_max"]),
+            vy_max=float(data["vy_max"]),
+            w_max=float(data["w_max"]),
+            turn_coupling=float(data["turn_coupling"]),
+            rmse=float(data["rmse"]),
+            max_overshoot=float(data["max_overshoot"]),
+            mean_radius_coverage=float(data["mean_radius_coverage"]),
+            volume_coverage=float(data["volume_coverage"]),
+        )
+
+
+@dataclass(frozen=True)
+class TeleopEnvelopeFit:
+    """Inscribed (100% valid) and soft best-fit teleop parameters for a measured WalkEnvelope."""
+
+    inscribed: TeleopEnvelopeParams
+    best_fit: TeleopEnvelopeParams
+    num_slices: int
+    num_points: int
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "model": "ellipse_linear_turn_coupling",
+            "inscribed": self.inscribed.to_dict(),
+            "best_fit": self.best_fit.to_dict(),
+            "num_slices": int(self.num_slices),
+            "num_points": int(self.num_points),
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> TeleopEnvelopeFit:
+        return cls(
+            inscribed=TeleopEnvelopeParams.from_dict(data["inscribed"]),
+            best_fit=TeleopEnvelopeParams.from_dict(data["best_fit"]),
+            num_slices=int(data["num_slices"]),
+            num_points=int(data["num_points"]),
+        )
+
+
+def _evaluate_teleop_fit_metrics(
+    vx_max: float,
+    vy_max: float,
+    w_max: float,
+    turn_coupling: float,
+    thetas: list[float],
+    cos_a: list[float],
+    sin_a: list[float],
+    radii: list[float],
+) -> TeleopEnvelopeParams:
+    sq_err_sum = 0.0
+    max_over = -math.inf
+    rad_ratio_sum = 0.0
+    clipped_area_sum = 0.0
+    meas_area_sum = 0.0
+    valid_rad_count = 0
+
+    for th, cx, sy, r in zip(thetas, cos_a, sin_a, radii):
+        scale = 1.0 if w_max <= 0.0 else max(0.0, 1.0 - turn_coupling * abs(th) / w_max)
+        denom = math.hypot(cx / vx_max, sy / vy_max)
+        pred = scale / denom if denom > 1e-12 else 0.0
+        diff = pred - r
+        sq_err_sum += diff * diff
+        if diff > max_over:
+            max_over = diff
+        if r > 1e-9:
+            rad_ratio_sum += min(pred, r) / r
+            valid_rad_count += 1
+        clipped = min(pred, r)
+        clipped_area_sum += clipped * clipped
+        meas_area_sum += r * r
+
+    n = len(radii)
+    rmse = math.sqrt(sq_err_sum / n) if n else 0.0
+    mean_rad_cov = (rad_ratio_sum / valid_rad_count) if valid_rad_count else 0.0
+    vol_cov = (clipped_area_sum / meas_area_sum) if meas_area_sum > 1e-12 else 0.0
+
+    return TeleopEnvelopeParams(
+        vx_max=float(vx_max),
+        vy_max=float(vy_max),
+        w_max=float(w_max),
+        turn_coupling=float(turn_coupling),
+        rmse=float(rmse),
+        max_overshoot=float(max_over if math.isfinite(max_over) else 0.0),
+        mean_radius_coverage=float(mean_rad_cov),
+        volume_coverage=float(vol_cov),
+    )
+
+
+def fit_teleop_envelope(
+    envelope: WalkEnvelope,
+    *,
+    w_max: float | None = None,
+    overshoot_weight: float = 3.0,
+) -> TeleopEnvelopeFit:
+    """Fit 4-parameter turn-coupled ellipse parameters (`vx_max`, `vy_max`, `w_max`, `turn_coupling`).
+
+    Produces both:
+      - `inscribed`: largest volume ellipse strictly inside (`<=`) every measured valid boundary point.
+      - `best_fit`: asymmetric L2 fit (penalizing overshoot by `overshoot_weight`) balancing coverage and fidelity.
+    """
+    if overshoot_weight <= 0.0:
+        raise ValueError(f"overshoot_weight must be > 0, got {overshoot_weight}.")
+
+    measured_slices = [s for s in envelope.slices if s.origin_valid and any(r > 0.0 for r in s.radii)]
+    if not measured_slices:
+        raise ValueError("Cannot fit teleop envelope: no valid slices with positive radii.")
+
+    if w_max is not None:
+        if w_max < 0.0 or not math.isfinite(w_max):
+            raise ValueError(f"w_max must be finite and >= 0, got {w_max}.")
+        resolved_w_max = float(w_max)
+        fit_slices = [s for s in measured_slices if abs(s.theta) <= resolved_w_max + 1e-9]
+        if not fit_slices:
+            raise ValueError(f"No valid slices fall within |theta| <= {resolved_w_max}.")
+    else:
+        fit_slices = measured_slices
+        max_slice_theta = max(abs(s.theta) for s in fit_slices)
+        if max_slice_theta > 1e-9:
+            resolved_w_max = float(max_slice_theta)
+        else:
+            # Single-slice (theta=0) envelope: use measured pure yaw limit if available.
+            resolved_w_max = float(max(abs(envelope.theta_min), abs(envelope.theta_max)))
+
+    thetas: list[float] = []
+    cos_a: list[float] = []
+    sin_a: list[float] = []
+    radii: list[float] = []
+    for sl in fit_slices:
+        for ang, rad in zip(sl.angles_rad, sl.radii):
+            thetas.append(sl.theta)
+            cos_a.append(math.cos(ang))
+            sin_a.append(math.sin(ang))
+            radii.append(rad)
+
+    has_multiple_thetas = len({round(t, 6) for t in thetas}) >= 2 and resolved_w_max > 1e-9
+    abs_th_norm = [abs(t) / resolved_w_max if resolved_w_max > 1e-9 else 0.0 for t in thetas]
+
+    def _shape_values(ry: float, coupling: float) -> list[float]:
+        inv_ry = 1.0 / ry
+        return [
+            max(0.0, 1.0 - coupling * tn) / math.hypot(cx, sy * inv_ry) for tn, cx, sy in zip(abs_th_norm, cos_a, sin_a)
+        ]
+
+    # --- 1. Strictly inscribed fit: maximize sum((vx * shape_i)^2) s.t. vx * shape_i <= r_i ---
+    def _inscribed_score(ry: float, coupling: float) -> tuple[float, float]:
+        sh = _shape_values(ry, coupling)
+        vx_bound = math.inf
+        for r, s_val in zip(radii, sh):
+            if s_val > 1e-12:
+                ratio = r / s_val
+                if ratio < vx_bound:
+                    vx_bound = ratio
+        if not math.isfinite(vx_bound) or vx_bound <= 0.0:
+            return (-1.0, 0.0)
+        vol = sum((vx_bound * s_val) ** 2 for s_val in sh)
+        return (vol, vx_bound)
+
+    ry_candidates = [0.35 + i * (1.85 / 37) for i in range(38)]
+    c_candidates = [i * (0.98 / 49) for i in range(50)] if has_multiple_thetas else [0.0]
+
+    best_in_score = -1.0
+    best_in_ry = 1.0
+    best_in_c = 0.0
+    best_in_vx = 0.0
+    for ry in ry_candidates:
+        for c in c_candidates:
+            score, vx_val = _inscribed_score(ry, c)
+            if score > best_in_score:
+                best_in_score = score
+                best_in_ry = ry
+                best_in_c = c
+                best_in_vx = vx_val
+
+    # Multi-scale local coordinate zoom for inscribed fit.
+    ry_step = 0.05
+    c_step = 0.02 if has_multiple_thetas else 0.0
+    for _ in range(6):
+        ry_grid = [max(0.2, min(3.0, best_in_ry + k * ry_step)) for k in range(-3, 4)]
+        c_grid = [max(0.0, min(0.995, best_in_c + k * c_step)) for k in range(-3, 4)] if has_multiple_thetas else [0.0]
+        for ry in ry_grid:
+            for c in c_grid:
+                score, vx_val = _inscribed_score(ry, c)
+                if score > best_in_score:
+                    best_in_score = score
+                    best_in_ry = ry
+                    best_in_c = c
+                    best_in_vx = vx_val
+        ry_step *= 0.35
+        c_step *= 0.35
+
+    inscribed_params = _evaluate_teleop_fit_metrics(
+        vx_max=best_in_vx,
+        vy_max=best_in_vx * best_in_ry,
+        w_max=resolved_w_max,
+        turn_coupling=best_in_c,
+        thetas=thetas,
+        cos_a=cos_a,
+        sin_a=sin_a,
+        radii=radii,
+    )
+
+    # --- 2. Asymmetric-L2 soft best fit (penalizes overshoot more than undershoot) ---
+    def _soft_loss(ry: float, coupling: float) -> tuple[float, float]:
+        sh = _shape_values(ry, coupling)
+        denom0 = sum(s_val * s_val for s_val in sh)
+        if denom0 <= 1e-12:
+            return (math.inf, 0.0)
+        vx = sum(r * s_val for r, s_val in zip(radii, sh)) / denom0
+        # Iteratively reweighted least squares converges in ~5 iterations for 1D piecewise-quadratic loss.
+        for _ in range(6):
+            num = 0.0
+            den = 0.0
+            for r, s_val in zip(radii, sh):
+                w = overshoot_weight if (vx * s_val > r) else 1.0
+                num += w * r * s_val
+                den += w * s_val * s_val
+            if den <= 1e-12:
+                return (math.inf, 0.0)
+            vx = max(0.0, num / den)
+        loss = 0.0
+        for r, s_val in zip(radii, sh):
+            diff = vx * s_val - r
+            w = overshoot_weight if diff > 0.0 else 1.0
+            loss += w * diff * diff
+        return (loss, vx)
+
+    best_soft_loss = math.inf
+    best_soft_ry = 1.0
+    best_soft_c = 0.0
+    best_soft_vx = 0.0
+    for ry in ry_candidates:
+        for c in c_candidates:
+            loss_val, vx_val = _soft_loss(ry, c)
+            if loss_val < best_soft_loss:
+                best_soft_loss = loss_val
+                best_soft_ry = ry
+                best_soft_c = c
+                best_soft_vx = vx_val
+
+    ry_step = 0.05
+    c_step = 0.02 if has_multiple_thetas else 0.0
+    for _ in range(6):
+        ry_grid = [max(0.2, min(3.0, best_soft_ry + k * ry_step)) for k in range(-3, 4)]
+        c_grid = (
+            [max(0.0, min(0.995, best_soft_c + k * c_step)) for k in range(-3, 4)] if has_multiple_thetas else [0.0]
+        )
+        for ry in ry_grid:
+            for c in c_grid:
+                loss_val, vx_val = _soft_loss(ry, c)
+                if loss_val < best_soft_loss:
+                    best_soft_loss = loss_val
+                    best_soft_ry = ry
+                    best_soft_c = c
+                    best_soft_vx = vx_val
+        ry_step *= 0.35
+        c_step *= 0.35
+
+    best_fit_params = _evaluate_teleop_fit_metrics(
+        vx_max=best_soft_vx,
+        vy_max=best_soft_vx * best_soft_ry,
+        w_max=resolved_w_max,
+        turn_coupling=best_soft_c,
+        thetas=thetas,
+        cos_a=cos_a,
+        sin_a=sin_a,
+        radii=radii,
+    )
+
+    return TeleopEnvelopeFit(
+        inscribed=inscribed_params,
+        best_fit=best_fit_params,
+        num_slices=len(fit_slices),
+        num_points=len(radii),
+    )

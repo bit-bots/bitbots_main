@@ -67,7 +67,7 @@ pixi run -e default ros2 run bitbots_rl_motion measure_walk_range \
 
 ### Valid Walk Envelope and Teleop Clamping
 
-When `--preset envelope` (or any preset containing planar translational rays) is run with an output directory, `measure_walk_range` writes `walk_envelope.json` alongside `results.json` and plots `theta_envelope_slices.png`. A velocity command is considered valid when the robot stays upright across trials and its achieved linear and angular velocities stay within the configured tracking tolerances (see `ValidityCriteria` in `bitbots_rl_motion/evaluation/envelope.py` and the `--valid-*` CLI flags).
+When `--preset envelope` (or any preset containing planar translational rays) is run with an output directory, `measure_walk_range` writes `walk_envelope.json` alongside `results.json`, prints and saves fitted 4-parameter turn-coupled ellipse parameters for `bitbots_teleop` (`fit_teleop_envelope`), and plots both `theta_envelope_slices.png` and `teleop_envelope_fit.png`. A velocity command is considered valid when the robot stays upright across trials and its achieved linear and angular velocities stay within the configured tracking tolerances (see `ValidityCriteria` in `bitbots_rl_motion/evaluation/envelope.py` and the `--valid-*` CLI flags).
 
 Downstream consumers such as `bitbots_teleop` can load `walk_envelope.json` via `bitbots_rl_motion.evaluation.envelope.WalkEnvelope` (which has no ROS or MuJoCo dependencies) and clamp commanded velocities with rotation prioritized first and translational direction preserved second:
 

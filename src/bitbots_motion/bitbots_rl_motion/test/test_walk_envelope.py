@@ -13,9 +13,11 @@ from bitbots_rl_motion.evaluation.cli import _normalize_negative_ray_args
 from bitbots_rl_motion.evaluation.cli import main as walk_cli_main
 from bitbots_rl_motion.evaluation.envelope import (
     ENVELOPE_FILENAME,
+    TeleopEnvelopeFit,
     ThetaSlice,
     ValidityCriteria,
     WalkEnvelope,
+    fit_teleop_envelope,
 )
 from bitbots_rl_motion.evaluation.kick_cli import main as kick_cli_main
 from bitbots_rl_motion.evaluation.policy import WalkPolicyRunner, load_walk_policy_config
@@ -308,9 +310,13 @@ def test_envelope_cli_end_to_end_resume_and_notify(tmp_path: Path) -> None:
     assert (out_dir / "summary.csv").is_file()
     assert (out_dir / "samples.csv").is_file()
     assert (out_dir / "theta_envelope_slices.png").is_file()
+    assert (out_dir / "teleop_envelope_fit.png").is_file()
     assert (out_dir / "planar_envelope.png").is_file()
 
     env = WalkEnvelope.load(out_dir / ENVELOPE_FILENAME)
+    assert "teleop_envelope_fit" in env.metadata
+    parsed_fit = TeleopEnvelopeFit.from_dict(env.metadata["teleop_envelope_fit"])
+    assert parsed_fit.inscribed.max_overshoot <= 1e-6
     assert len(env.slices) >= 3
     theta_c, vx_c, vy_c = env.for_theta(0.0)(5.0, 0.0)
     assert theta_c == pytest.approx(0.0)
@@ -351,6 +357,39 @@ def test_envelope_cli_end_to_end_resume_and_notify(tmp_path: Path) -> None:
     results_data = json.loads((out_dir / "results.json").read_text(encoding="utf-8"))
     # Initial: 2 rot + 3*4 = 14 rays; added: 1*4 = 4 rays (rot rays deduplicated) => 18 rays total
     assert len(results_data["rays"]) == 18
+
+
+def test_fit_teleop_envelope_recovers_turn_coupled_ellipse() -> None:
+    vx_true, vy_true, w_true, c_true = 2.4, 1.8, 4.0, 0.6
+    angles = tuple(i * (2.0 * math.pi / 16) for i in range(16))
+    slices = []
+    for th in (-4.0, -3.0, -2.0, -1.0, 0.0, 1.0, 2.0, 3.0, 4.0):
+        scale = 1.0 - c_true * abs(th) / w_true
+        radii = tuple(scale / math.hypot(math.cos(a) / vx_true, math.sin(a) / vy_true) for a in angles)
+        slices.append(ThetaSlice(theta=th, origin_valid=True, angles_rad=angles, radii=radii))
+
+    env = WalkEnvelope(theta_min=-5.0, theta_max=5.0, slices=slices)
+    fit = fit_teleop_envelope(env)
+
+    assert fit.inscribed.w_max == pytest.approx(w_true)
+    assert fit.inscribed.vx_max == pytest.approx(vx_true, abs=0.03)
+    assert fit.inscribed.vy_max == pytest.approx(vy_true, abs=0.03)
+    assert fit.inscribed.turn_coupling == pytest.approx(c_true, abs=0.03)
+    assert fit.inscribed.max_overshoot <= 1e-6
+    assert fit.inscribed.mean_radius_coverage >= 0.98
+
+    assert fit.best_fit.vx_max == pytest.approx(vx_true, abs=0.03)
+    assert fit.best_fit.vy_max == pytest.approx(vy_true, abs=0.03)
+    assert fit.best_fit.turn_coupling == pytest.approx(c_true, abs=0.03)
+    assert fit.best_fit.rmse < 0.02
+
+    # Round-trip serialization and clamp consistency
+    roundtrip = TeleopEnvelopeFit.from_dict(fit.to_dict())
+    assert roundtrip == fit
+    assert roundtrip.inscribed.clamp(6.0, 5.0, 0.0) == pytest.approx(
+        (w_true, vx_true * (1.0 - c_true), 0.0),
+        abs=0.05,
+    )
 
 
 def test_kick_cli_notify_flag(tmp_path: Path) -> None:

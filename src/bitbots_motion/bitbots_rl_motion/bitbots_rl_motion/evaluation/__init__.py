@@ -3,9 +3,12 @@
 from bitbots_rl_motion.evaluation.envelope import (
     ENVELOPE_FILENAME,
     ENVELOPE_SCHEMA_VERSION,
+    TeleopEnvelopeFit,
+    TeleopEnvelopeParams,
     ThetaSlice,
     ValidityCriteria,
     WalkEnvelope,
+    fit_teleop_envelope,
 )
 from bitbots_rl_motion.evaluation.kick_policy import (
     AmpKickParams,
@@ -53,6 +56,7 @@ from bitbots_rl_motion.evaluation.policy import (
 )
 from bitbots_rl_motion.evaluation.reporting import (
     print_summary,
+    reanalyze_walk_results,
     result_to_dict,
     save_csvs,
     save_json,
@@ -128,6 +132,8 @@ __all__ = [
     "StanceSettlingError",
     "StanceSpec",
     "SweepConfig",
+    "TeleopEnvelopeFit",
+    "TeleopEnvelopeParams",
     "ThetaSlice",
     "TrialSummary",
     "ValidityCriteria",
@@ -141,6 +147,7 @@ __all__ = [
     "build_kick_preset",
     "build_ray_preset",
     "evaluate_kick_scenario",
+    "fit_teleop_envelope",
     "kick_result_to_dict",
     "load_kick_policy_config",
     "load_status_file",
@@ -149,6 +156,7 @@ __all__ = [
     "parse_float_spec",
     "print_kick_summary",
     "print_summary",
+    "reanalyze_walk_results",
     "result_to_dict",
     "run_kick_benchmark",
     "run_walk_range_benchmark",

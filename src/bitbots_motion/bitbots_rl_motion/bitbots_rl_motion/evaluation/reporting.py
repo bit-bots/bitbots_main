@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import json
 import math
 from dataclasses import asdict
 from pathlib import Path
@@ -13,11 +14,18 @@ from matplotlib import cm, colormaps
 from matplotlib import colors as mpl_colors
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
+from matplotlib.lines import Line2D
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
-from bitbots_rl_motion.evaluation.envelope import WalkEnvelope
+from bitbots_rl_motion.evaluation.envelope import (
+    ENVELOPE_FILENAME,
+    TeleopEnvelopeFit,
+    ValidityCriteria,
+    WalkEnvelope,
+    fit_teleop_envelope,
+)
 from bitbots_rl_motion.evaluation.state import atomic_write_json, atomic_write_via_temp
 from bitbots_rl_motion.evaluation.sweep import BenchmarkResult, RayResult
 
@@ -125,6 +133,49 @@ def _print_theta_slice_summary(result: BenchmarkResult, out: Console) -> None:
     out.print(slice_table)
 
 
+def _fit_teleop_from_result(result: BenchmarkResult) -> tuple[WalkEnvelope, TeleopEnvelopeFit] | None:
+    try:
+        envelope = WalkEnvelope.from_results_dict(result_to_dict(result))
+        fit = fit_teleop_envelope(envelope)
+    except ValueError:
+        return None
+    return envelope, fit
+
+
+def _print_teleop_fit_summary(result: BenchmarkResult, out: Console) -> None:
+    fitted = _fit_teleop_from_result(result)
+    if fitted is None:
+        return
+    _, fit = fitted
+
+    fit_table = Table(
+        title="Fitted Teleop Envelope Parameters (Ellipse + Linear Turn Coupling)",
+        show_header=True,
+        header_style="bold cyan",
+    )
+    fit_table.add_column("Fit", style="bold", no_wrap=True)
+    fit_table.add_column("vx_max (m/s)", justify="right")
+    fit_table.add_column("vy_max (m/s)", justify="right")
+    fit_table.add_column("w_max (rad/s)", justify="right")
+    fit_table.add_column("turn_coupling", justify="right")
+    fit_table.add_column("Mean Radius", justify="right")
+    fit_table.add_column("RMSE (m/s)", justify="right")
+    fit_table.add_column("Max Overshoot", justify="right")
+
+    for label, params in (("Inscribed (100% valid)", fit.inscribed), ("Best Fit", fit.best_fit)):
+        fit_table.add_row(
+            label,
+            f"{params.vx_max:.2f}",
+            f"{params.vy_max:.2f}",
+            f"{params.w_max:.2f}",
+            f"{params.turn_coupling:.2f}",
+            f"{params.mean_radius_coverage:.1%}",
+            f"{params.rmse:.2f}",
+            f"{params.max_overshoot:+.2f} m/s",
+        )
+    out.print(fit_table)
+
+
 def print_summary(result: BenchmarkResult, console: Console | None = None) -> None:
     """Render a readable summary of the walk range benchmark to the terminal."""
     out = console or Console()
@@ -160,6 +211,7 @@ def print_summary(result: BenchmarkResult, console: Console | None = None) -> No
     distinct_thetas = {round(r.ray.slice_theta, 6) for r in result.rays if r.ray.is_planar_slice}
     if len(result.rays) > 30 and len(distinct_thetas) >= 2:
         _print_theta_slice_summary(result, out)
+        _print_teleop_fit_summary(result, out)
         return
 
     table = Table(show_header=True, header_style="bold cyan")
@@ -202,6 +254,7 @@ def print_summary(result: BenchmarkResult, console: Console | None = None) -> No
         )
 
     out.print(table)
+    _print_teleop_fit_summary(result, out)
 
 
 def result_to_dict(result: BenchmarkResult) -> dict[str, Any]:
@@ -295,11 +348,15 @@ def save_json(result: BenchmarkResult, output_path: Path) -> Path:
 
 
 def save_walk_envelope(result: BenchmarkResult, output_path: Path) -> Path | None:
-    """Build and atomically write a `WalkEnvelope` JSON if planar rays are present."""
+    """Build and atomically write a `WalkEnvelope` JSON (including fitted teleop parameters) if planar rays exist."""
     try:
         envelope = WalkEnvelope.from_results_dict(result_to_dict(result))
     except ValueError:
         return None
+    try:
+        envelope.metadata["teleop_envelope_fit"] = fit_teleop_envelope(envelope).to_dict()
+    except ValueError:
+        pass
     return envelope.save(output_path)
 
 
@@ -769,6 +826,172 @@ def _plot_theta_envelope_slices(result: BenchmarkResult, output_path: Path) -> P
     return output_path
 
 
+def _plot_teleop_envelope_fit(result: BenchmarkResult, output_path: Path) -> Path | None:
+    slices_by_theta: dict[float, list[RayResult]] = {}
+    for r in result.rays:
+        if r.ray.is_planar_slice:
+            slices_by_theta.setdefault(round(r.ray.slice_theta, 6), []).append(r)
+
+    if len(slices_by_theta) < 2:
+        return None
+
+    fitted = _fit_teleop_from_result(result)
+    if fitted is None:
+        return None
+    _, fit = fitted
+    inscribed = fit.inscribed
+    best_fit = fit.best_fit
+
+    sorted_thetas = sorted(slices_by_theta)
+    fig = Figure(figsize=(13.0, 5.6), dpi=150)
+    FigureCanvasAgg(fig)
+    ax_xy, ax_vs = fig.subplots(1, 2)
+
+    theta_abs_max = max(abs(t) for t in sorted_thetas) or 1.0
+    norm = mpl_colors.Normalize(vmin=-theta_abs_max, vmax=theta_abs_max)
+    cmap = colormaps["coolwarm"]
+    phi_dense = np.linspace(0.0, 2.0 * math.pi, 180)
+    cos_dense = np.cos(phi_dense)
+    sin_dense = np.sin(phi_dense)
+
+    cardinal_angles = [
+        ("+vx (measured)", 0.0, "#1f77b4", ":o"),
+        ("-vx (measured)", 180.0, "#d62728", ":s"),
+        ("+vy (measured)", 90.0, "#2ca02c", ":^"),
+        ("-vy (measured)", 270.0, "#9467bd", ":v"),
+    ]
+    series_by_dir: dict[str, tuple[list[float], list[float]]] = {label: ([], []) for label, _, _, _ in cardinal_angles}
+
+    for theta_val in sorted_thetas:
+        rays_in_slice = sorted(slices_by_theta[theta_val], key=lambda rr: float(rr.ray.planar_angle_deg or 0.0))
+        color = cmap(norm(theta_val))
+        if len(rays_in_slice) >= 3 and any(rr.max_valid_magnitude > 0.0 for rr in rays_in_slice):
+            xs = [rr.max_valid_cmd_vel[0] for rr in rays_in_slice]
+            ys = [rr.max_valid_cmd_vel[1] for rr in rays_in_slice]
+            ax_xy.plot(xs + [xs[0]], ys + [ys[0]], linestyle="--", color=color, linewidth=1.1, alpha=0.45)
+
+        if abs(theta_val) <= inscribed.w_max + 1e-9:
+            scale_in = max(0.0, 1.0 - inscribed.turn_coupling * abs(theta_val) / inscribed.w_max)
+            lw = 2.4 if abs(theta_val) < 1e-6 else 1.5
+            ax_xy.plot(
+                inscribed.vx_max * scale_in * cos_dense,
+                inscribed.vy_max * scale_in * sin_dense,
+                linestyle="-",
+                color=color,
+                linewidth=lw,
+                alpha=0.95,
+            )
+
+        for label, target_deg, _, _ in cardinal_angles:
+            for rr in rays_in_slice:
+                ang = rr.ray.planar_angle_deg
+                if ang is not None and min(abs(ang - target_deg), 360.0 - abs(ang - target_deg)) < 1e-3:
+                    series_by_dir[label][0].append(theta_val)
+                    series_by_dir[label][1].append(rr.max_valid_magnitude)
+                    break
+
+    sm = cm.ScalarMappable(cmap=cmap, norm=norm)
+    sm.set_array([])
+    cbar = fig.colorbar(sm, ax=ax_xy, pad=0.02)
+    cbar.set_label("Commanded yaw rate theta (rad/s)")
+
+    ax_xy.legend(
+        handles=[
+            Line2D(
+                [0], [0], color="#444444", linestyle="--", linewidth=1.2, alpha=0.65, label="Measured valid contour"
+            ),
+            Line2D([0], [0], color="#222222", linestyle="-", linewidth=2.0, label="Fitted inscribed ellipse"),
+        ],
+        fontsize=8,
+        loc="upper right",
+    )
+    ax_xy.axhline(0.0, color="#cccccc", linewidth=0.8)
+    ax_xy.axvline(0.0, color="#cccccc", linewidth=0.8)
+    ax_xy.set_aspect("equal", adjustable="box")
+    ax_xy.grid(True, linestyle="--", alpha=0.35)
+    ax_xy.set_title("Measured vs Fitted Teleop Ellipses by Yaw Rate")
+    ax_xy.set_xlabel("Commanded vx (m/s)")
+    ax_xy.set_ylabel("Commanded vy (m/s)")
+
+    for label, _, line_color, style in cardinal_angles:
+        ts, vs = series_by_dir[label]
+        if ts:
+            ax_vs.plot(ts, vs, style, color=line_color, markersize=3.5, linewidth=1.1, alpha=0.45, label=label)
+
+    theta_dense = np.linspace(-inscribed.w_max, inscribed.w_max, 200)
+    scale_in_curve = np.maximum(0.0, 1.0 - inscribed.turn_coupling * np.abs(theta_dense) / inscribed.w_max)
+    scale_bf_curve = np.maximum(0.0, 1.0 - best_fit.turn_coupling * np.abs(theta_dense) / best_fit.w_max)
+
+    ax_vs.plot(
+        theta_dense,
+        inscribed.vx_max * scale_in_curve,
+        "-",
+        color="#1f77b4",
+        linewidth=2.3,
+        label=f"Inscribed vx (vx={inscribed.vx_max:.2f}, c={inscribed.turn_coupling:.2f})",
+    )
+    ax_vs.plot(
+        theta_dense,
+        inscribed.vy_max * scale_in_curve,
+        "-",
+        color="#2ca02c",
+        linewidth=2.3,
+        label=f"Inscribed vy (vy={inscribed.vy_max:.2f}, c={inscribed.turn_coupling:.2f})",
+    )
+    ax_vs.plot(
+        theta_dense,
+        best_fit.vx_max * scale_bf_curve,
+        "-.",
+        color="#1f77b4",
+        linewidth=1.8,
+        alpha=0.85,
+        label=f"Best-fit vx (vx={best_fit.vx_max:.2f}, c={best_fit.turn_coupling:.2f})",
+    )
+    ax_vs.plot(
+        theta_dense,
+        best_fit.vy_max * scale_bf_curve,
+        "-.",
+        color="#2ca02c",
+        linewidth=1.8,
+        alpha=0.85,
+        label=f"Best-fit vy (vy={best_fit.vy_max:.2f}, c={best_fit.turn_coupling:.2f})",
+    )
+
+    param_box = (
+        f"Inscribed (100% valid):\n"
+        f"  gain_x={inscribed.vx_max:.2f}, gain_y={inscribed.vy_max:.2f}\n"
+        f"  gain_turn={inscribed.w_max:.2f}, turn_coupling={inscribed.turn_coupling:.2f}\n"
+        f"Best-fit (RMSE={best_fit.rmse:.2f} m/s):\n"
+        f"  gain_x={best_fit.vx_max:.2f}, gain_y={best_fit.vy_max:.2f}\n"
+        f"  gain_turn={best_fit.w_max:.2f}, turn_coupling={best_fit.turn_coupling:.2f}"
+    )
+    ax_vs.text(
+        0.02,
+        0.03,
+        param_box,
+        transform=ax_vs.transAxes,
+        fontsize=7.5,
+        family="monospace",
+        verticalalignment="bottom",
+        bbox={"boxstyle": "round,pad=0.35", "facecolor": "white", "alpha": 0.88, "edgecolor": "#bbbbbb"},
+    )
+
+    ax_vs.axvline(0.0, color="#cccccc", linewidth=0.8)
+    ax_vs.grid(True, linestyle="--", alpha=0.35)
+    ax_vs.set_title("Turn-Coupled Ellipse Fit vs Measured Speeds")
+    ax_vs.set_xlabel("Commanded yaw rate theta (rad/s)")
+    ax_vs.set_ylabel("Max valid linear speed (m/s)")
+    ax_vs.legend(fontsize=7.5, loc="upper right")
+
+    fig.suptitle(
+        f"Teleop Turn-Coupled Ellipse Fit — {result.policy_config.model_path.name} (stance: {result.stance.name})",
+        fontsize=12,
+    )
+    fig.tight_layout()
+    atomic_write_via_temp(output_path, lambda tmp: fig.savefig(tmp, dpi=150, format="png"))
+    return output_path
+
+
 def _plot_non_cardinal_rays(result: BenchmarkResult, output_path: Path) -> Path | None:
     cardinal = {"+vx", "-vx", "+vy", "-vy", "+vtheta", "-vtheta"}
     extra_rays = [
@@ -833,8 +1056,163 @@ def save_plots(result: BenchmarkResult, output_dir: Path) -> list[Path]:
     if slices_plot is not None:
         generated.append(slices_plot)
 
+    teleop_plot = _plot_teleop_envelope_fit(result, output_dir / "teleop_envelope_fit.png")
+    if teleop_plot is not None:
+        generated.append(teleop_plot)
+
     ray_plot = _plot_non_cardinal_rays(result, output_dir / "ray_curves.png")
     if ray_plot is not None:
         generated.append(ray_plot)
 
     return generated
+
+
+def reanalyze_walk_results(
+    results_json_path: Path,
+    output_dir: Path,
+    *,
+    validity: ValidityCriteria | None = None,
+    generate_plots: bool = True,
+) -> tuple[BenchmarkResult, list[Path]]:
+    """Recompute valid bounds, teleop fit, CSVs, and plots from a saved `results.json` without re-simulating."""
+    from bitbots_rl_motion.evaluation.policy import load_walk_policy_config
+    from bitbots_rl_motion.evaluation.state import (
+        fall_criteria_from_dict,
+        noise_config_from_dict,
+        ray_spec_from_dict,
+        stance_from_dict,
+    )
+    from bitbots_rl_motion.evaluation.sweep import (
+        SweepConfig,
+        TrialSummary,
+        _compute_continuous_valid_magnitude,
+    )
+
+    resolved_src = results_json_path.expanduser().resolve()
+    if not resolved_src.is_file():
+        raise FileNotFoundError(f"Walk results file not found: {resolved_src}")
+    data = json.loads(resolved_src.read_text(encoding="utf-8"))
+
+    sc_raw = data["sweep_config"]
+    if validity is None:
+        vc_raw = sc_raw.get("validity_criteria")
+        vc = ValidityCriteria.from_dict(vc_raw) if isinstance(vc_raw, dict) else ValidityCriteria()
+    else:
+        vc = validity
+
+    policy_cfg = load_walk_policy_config(
+        config_path=Path(data["metadata"]["config_path"]),
+        model_path=Path(data["metadata"]["model_path"]),
+        policy_type=data["metadata"]["policy_type"],
+    )
+    sweep_cfg = SweepConfig(
+        eval_duration=float(sc_raw["eval_duration"]),
+        warmup_duration=float(sc_raw["warmup_duration"]),
+        trials_per_point=int(sc_raw["trials_per_point"]),
+        base_seed=int(sc_raw["base_seed"]),
+        workers=int(sc_raw["workers"]),
+        clip_command=bool(sc_raw.get("clip_command", False)),
+        validity_criteria=vc,
+    )
+
+    recomputed_rays: list[RayResult] = []
+    for r in data["rays"]:
+        ray = ray_spec_from_dict(r)
+        samples = tuple(
+            TrialSummary(
+                magnitude=float(s["magnitude"]),
+                cmd_vel=(float(s["cmd_vel"][0]), float(s["cmd_vel"][1]), float(s["cmd_vel"][2])),
+                survived=bool(s["survived"]),
+                survival_rate=float(s["survival_rate"]),
+                num_trials=int(s["num_trials"]),
+                actual_vel=None
+                if s["actual_vel"] is None
+                else (float(s["actual_vel"][0]), float(s["actual_vel"][1]), float(s["actual_vel"][2])),
+                actual_vel_std=None
+                if s["actual_vel_std"] is None
+                else (float(s["actual_vel_std"][0]), float(s["actual_vel_std"][1]), float(s["actual_vel_std"][2])),
+                projected_actual_speed=None
+                if s["projected_actual_speed"] is None
+                else float(s["projected_actual_speed"]),
+                tracking_error=None
+                if s["tracking_error"] is None
+                else (float(s["tracking_error"][0]), float(s["tracking_error"][1]), float(s["tracking_error"][2])),
+                max_tilt_deg=float(s["max_tilt_deg"]),
+                min_base_z=float(s["min_base_z"]),
+                mean_base_z=float(s["mean_base_z"]),
+                fall_reasons=tuple(str(x) for x in s["fall_reasons"]),
+                min_time_to_fall=None if s["min_time_to_fall"] is None else float(s["min_time_to_fall"]),
+            )
+            for s in r["samples"]
+        )
+        max_valid_mag = _compute_continuous_valid_magnitude(samples, vc)
+        recomputed_rays.append(
+            RayResult(
+                ray=ray,
+                samples=samples,
+                max_stable_magnitude=float(r["max_stable_magnitude"]),
+                max_stable_cmd_vel=(
+                    float(r["max_stable_cmd_vel"][0]),
+                    float(r["max_stable_cmd_vel"][1]),
+                    float(r["max_stable_cmd_vel"][2]),
+                ),
+                hit_max_bound=bool(r["hit_max_bound"]),
+                actual_vel_at_max_stable=None
+                if r["actual_vel_at_max_stable"] is None
+                else (
+                    float(r["actual_vel_at_max_stable"][0]),
+                    float(r["actual_vel_at_max_stable"][1]),
+                    float(r["actual_vel_at_max_stable"][2]),
+                ),
+                projected_speed_at_max_stable=None
+                if r["projected_speed_at_max_stable"] is None
+                else float(r["projected_speed_at_max_stable"]),
+                peak_achieved_speed=None if r["peak_achieved_speed"] is None else float(r["peak_achieved_speed"]),
+                cmd_magnitude_at_peak_achieved=None
+                if r["cmd_magnitude_at_peak_achieved"] is None
+                else float(r["cmd_magnitude_at_peak_achieved"]),
+                cmd_vel_at_peak_achieved=None
+                if r["cmd_vel_at_peak_achieved"] is None
+                else (
+                    float(r["cmd_vel_at_peak_achieved"][0]),
+                    float(r["cmd_vel_at_peak_achieved"][1]),
+                    float(r["cmd_vel_at_peak_achieved"][2]),
+                ),
+                actual_vel_at_peak_achieved=None
+                if r["actual_vel_at_peak_achieved"] is None
+                else (
+                    float(r["actual_vel_at_peak_achieved"][0]),
+                    float(r["actual_vel_at_peak_achieved"][1]),
+                    float(r["actual_vel_at_peak_achieved"][2]),
+                ),
+                first_fall_magnitude=None if r["first_fall_magnitude"] is None else float(r["first_fall_magnitude"]),
+                first_fall_reason=r["first_fall_reason"],
+                first_fall_time=None if r["first_fall_time"] is None else float(r["first_fall_time"]),
+                max_valid_magnitude=max_valid_mag,
+                max_valid_cmd_vel=ray.cmd_vel_at(max_valid_mag),
+            )
+        )
+
+    result = BenchmarkResult(
+        policy_config=policy_cfg,
+        robot_xml_path=Path(data["metadata"]["robot_xml_path"]),
+        stance=stance_from_dict(data["stance"]),
+        settled_base_z=float(data["stance"]["settled_base_z"]),
+        settled_tilt_deg=float(data["stance"]["settled_tilt_deg"]),
+        fall_criteria=fall_criteria_from_dict(data["fall_criteria"]),
+        noise_config=noise_config_from_dict(data["noise_config"]),
+        sweep_config=sweep_cfg,
+        rays=tuple(recomputed_rays),
+        elapsed_wall_sec=float(data["metadata"]["elapsed_wall_sec"]),
+    )
+
+    out = output_dir.expanduser().resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    written: list[Path] = []
+    env_path = save_walk_envelope(result, out / ENVELOPE_FILENAME)
+    if env_path is not None:
+        written.append(env_path)
+    written.extend(save_csvs(result, out))
+    if generate_plots:
+        written.extend(save_plots(result, out))
+    return result, written
