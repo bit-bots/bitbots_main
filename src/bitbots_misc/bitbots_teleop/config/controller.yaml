@@ -2,26 +2,35 @@
   ros__parameters:
     xbox:
       walking:
-        gain_x: 0.2
+        gain_x: 1.0
         stick_x: 1
-        gain_y: 0.2
+        gain_y: 1.0
         stick_y: 0
         stick_left: 2
         stick_right: 5
         duo_turn: True
-        gain_turn: -0.5
+        gain_turn: -1.5
         btn_full_stop: 1
       head:
-        gain_pitch: 1.5
+        gain_pitch: -0.75
         stick_pitch: 4
-        gain_yaw: 2.0
+        gain_yaw: 1.0
         stick_yaw: 3
+        btn_mode_modifier: 10
+        axis_mode_select: 6
       kick:
-        btn_left: 4
-        btn_right: 5
-      misc:
-        btn_cheering: 0
-        btn_say: 3
+        btn_kick: 5
+        stick_x: 4
+        stick_y: 3
+        min_strength: 1.0
+        max_strength: 5.0
+        timeout: -1.0
+      animations:
+        btn_modifier: 0
+        axis_x: 6
+        axis_y: 7
+      hcm:
+        sit_buttons: [4, 5, 3]
 
     noname:
       walking:
@@ -38,9 +47,18 @@
         stick_pitch: 4
         gain_yaw: 2.0
         stick_yaw: 3
+        btn_mode_modifier: 10
+        axis_mode_select: 6
       kick:
-        btn_left: 4
-        btn_right: 5
-      misc:
-        btn_cheering: 0
-        btn_say: 3
+        btn_kick: 5
+        stick_x: 4
+        stick_y: 3
+        min_strength: 1.0
+        max_strength: 5.0
+        timeout: -1.0
+      animations:
+        btn_modifier: 0
+        axis_x: 6
+        axis_y: 7
+      hcm:
+        sit_buttons: [4, 5, 3]
