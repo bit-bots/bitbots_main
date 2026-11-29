@@ -128,3 +128,14 @@ def compute_imu_orientation_from_world(robot_quat_in_world) -> tuple[tuple[float
 def quat_from_yaw(yaw: float | int) -> Quaternion:
     x, y, z, w = wxyz2xyzw(euler2quat(yaw, 0, 0, axes="szxy"))
     return Quaternion(x=float(x), y=float(y), z=float(z), w=float(w))
+
+
+def euler_from_quaternion(quaternion_xyzw, axes: str = "sxyz") -> tuple[float, float, float]:
+    """Euler angles of a quaternion in x, y, z, w order (like ``tf_transformations.euler_from_quaternion``)"""
+    x, y, z, w = quaternion_xyzw
+    return quat2euler([w, x, y, z], axes)
+
+
+def quaternion_from_euler(ai: float, aj: float, ak: float, axes: str = "sxyz") -> np.ndarray:
+    """Quaternion in x, y, z, w order from euler angles (like ``tf_transformations.quaternion_from_euler``)"""
+    return wxyz2xyzw(np.array(euler2quat(ai, aj, ak, axes)))
