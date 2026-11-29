@@ -24,6 +24,7 @@
   <exec_depend>bitbots_mujoco_sim</exec_depend>
   <exec_depend>piplus_animations</exec_depend>
   <exec_depend>rclpy</exec_depend>
+  <exec_depend>rcl_interfaces</exec_depend>
 
   <export>
     <build_type>ament_python</build_type>
