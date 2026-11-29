@@ -511,10 +511,55 @@ class TestProcessDetection:
         _add_proc(400, ["/env/lib/joy_linux/joy_linux_node", "--ros-args"])
         _add_proc(500, ["/usr/bin/python3", str(ws / "scripts" / "joystick_service.py")])
         _add_proc(600, [])  # zombie/kernel thread
+        _add_proc(
+            700,
+            [
+                "/env/bin/python3",
+                str(ws / "install" / "bitbots_mujoco_sim" / "lib" / "bitbots_mujoco_sim" / "sim"),
+                "--ros-args",
+                "-r",
+                "__node:=sim_interface",
+            ],
+        )
+        _add_proc(800, ["/env/lib/domain_bridge/domain_bridge", "/tmp/robot11_bridge.yaml", "--ros-args"])
         (proc / "self").mkdir()  # non-numeric dir ignored
 
-        assert js.find_ros_software_pids(ws, proc_root=proc, own_pid=300) == [400]
-        assert js.find_ros_software_pids(ws, proc_root=proc, own_pid=999) == [300, 400]
+        assert js.find_ros_software_pids(ws, proc_root=proc, own_pid=300) == [400, 700, 800]
+        assert js.find_ros_software_pids(ws, proc_root=proc, own_pid=999) == [300, 400, 700, 800]
+        assert js.find_ros_software_pids(ws, proc_root=proc, own_pid=999, exclude_sim=True) == [300, 400]
+
+    @pytest.mark.parametrize(
+        "cmdline",
+        [
+            ["/env/bin/python3", "/env/bin/ros2", "launch", "bitbots_mujoco_sim", "simulator.launch"],
+            ["/env/bin/python3", "/env/bin/ros2", "run", "bitbots_mujoco_sim", "sim"],
+            ["/ws/install/bitbots_mujoco_sim/lib/bitbots_mujoco_sim/sim", "--ros-args", "-r", "__node:=sim_interface"],
+            ["/env/bin/python3", "/env/bin/ros2", "launch", "bitbots_bringup", "mujoco_simulation.launch.py"],
+            ["/ws/install/domain_bridge/lib/domain_bridge/domain_bridge", "/tmp/robot11_bridge.yaml", "--ros-args"],
+        ],
+    )
+    def test_excludes_simulator_processes_only_in_sim_mode(self, cmdline):
+        assert js.is_ros_software_cmdline(cmdline, Path("/ws"), exclude_sim=False) is True
+        assert js.is_ros_software_cmdline(cmdline, Path("/ws"), exclude_sim=True) is False
+
+    @pytest.mark.parametrize(
+        "cmdline",
+        [
+            [
+                "/env/bin/python3",
+                "/env/bin/ros2",
+                "launch",
+                "bitbots_bringup",
+                "joystick_standalone.launch",
+                "sim:=true",
+            ],
+            ["/env/bin/python3", "/env/bin/ros2", "launch", "bitbots_bringup", "teamplayer.launch", "sim:=true"],
+            ["/ws/install/bitbots_hcm/lib/bitbots_hcm/hcm", "--ros-args", "-p", "use_sim_time:=true"],
+            ["/env/lib/joy_linux/joy_linux_node", "--ros-args", "-r", "__node:=joy_node"],
+        ],
+    )
+    def test_still_matches_sim_robot_software_when_excluding_simulators(self, cmdline):
+        assert js.is_ros_software_cmdline(cmdline, Path("/ws"), exclude_sim=True) is True
 
 
 class TestSoftwareController:
@@ -528,7 +573,7 @@ class TestSoftwareController:
             return SimpleNamespace(returncode=0, stdout="", stderr="")
 
         monkeypatch.setattr(subprocess, "run", _fake_run)
-        monkeypatch.setattr(js, "find_ros_software_pids", lambda _ws: [])
+        monkeypatch.setattr(js, "find_ros_software_pids", lambda _ws, **_kw: [])
 
         controller = js.SoftwareController(
             workspace=tmp_path,
@@ -546,11 +591,54 @@ class TestSoftwareController:
         assert tmux_cmds[0][:5] == ["/usr/bin/tmux", "new-session", "-d", "-s", "joystick"]
         assert tmux_cmds[1][:4] == ["/usr/bin/tmux", "send-keys", "-t", "joystick:standalone"]
         assert "joystick_standalone.launch" in tmux_cmds[1][4]
+        assert "sim:=true" not in tmux_cmds[1][4]
         assert "--environment robot" in tmux_cmds[1][4]
         assert tmux_cmds[2][:5] == ["/usr/bin/tmux", "new-window", "-d", "-t", "joystick"]
         assert tmux_cmds[3][:4] == ["/usr/bin/tmux", "send-keys", "-t", "joystick:teleop"]
         assert "robot_teleop.launch" in tmux_cmds[3][4]
         assert "type:=xbox" in tmux_cmds[3][4]
+
+    def test_start_sim_mode_uses_sim_true_default_env_and_ignores_running_simulator(self, tmp_path, monkeypatch):
+        calls: list[list[str]] = []
+        exclude_sim_flags: list[bool] = []
+
+        def _fake_run(cmd, **_kwargs):
+            calls.append(cmd)
+            if cmd[1] == "list-sessions":
+                return SimpleNamespace(returncode=1, stdout="", stderr="no server running")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        def _fake_find_pids(_ws, exclude_sim: bool = False):
+            exclude_sim_flags.append(exclude_sim)
+            # Simulator PID 777 is running; only hidden when exclude_sim=True.
+            return [] if exclude_sim else [777]
+
+        monkeypatch.setattr(subprocess, "run", _fake_run)
+        monkeypatch.setattr(js, "find_ros_software_pids", _fake_find_pids)
+        monkeypatch.setattr(os, "access", lambda _p, _m: True)
+        monkeypatch.setattr(js.shutil, "which", lambda p: p)
+
+        controller = js.SoftwareController(
+            workspace=tmp_path,
+            pixi_bin="/usr/local/bin/pixi",
+            tmux_bin="/usr/bin/tmux",
+            sim=True,
+        )
+        assert controller.pixi_env == "default"
+        assert controller.start_joystick_software() is True
+        assert exclude_sim_flags == [True]
+
+        tmux_cmds = [c for c in calls if c[1] != "list-sessions"]
+        assert len(tmux_cmds) == 4  # Only standalone + teleop windows, never starts a simulator
+        assert "joystick_standalone.launch sim:=true" in tmux_cmds[1][4]
+        assert "--environment default" in tmux_cmds[1][4]
+        assert "robot_teleop.launch" in tmux_cmds[3][4]
+        assert "mujoco" not in tmux_cmds[1][4]
+        assert "mujoco" not in tmux_cmds[3][4]
+
+    def test_sim_mode_respects_explicit_pixi_env_override(self, tmp_path):
+        controller = js.SoftwareController(workspace=tmp_path, pixi_env="robot", sim=True)
+        assert controller.pixi_env == "robot"
 
     def test_start_skips_when_tmux_session_already_running(self, tmp_path, monkeypatch):
         def _fake_run(cmd, **_kwargs):
@@ -559,7 +647,7 @@ class TestSoftwareController:
             raise AssertionError(f"Unexpected command {cmd}")
 
         monkeypatch.setattr(subprocess, "run", _fake_run)
-        monkeypatch.setattr(js, "find_ros_software_pids", lambda _ws: [])
+        monkeypatch.setattr(js, "find_ros_software_pids", lambda _ws, **_kw: [])
         monkeypatch.setattr(js.shutil, "which", lambda p: p)
 
         controller = js.SoftwareController(workspace=tmp_path, pixi_bin="/bin/pixi", tmux_bin="/usr/bin/tmux")
@@ -572,7 +660,7 @@ class TestSoftwareController:
             raise AssertionError(f"Unexpected command {cmd}")
 
         monkeypatch.setattr(subprocess, "run", _fake_run)
-        monkeypatch.setattr(js, "find_ros_software_pids", lambda _ws: [1234])
+        monkeypatch.setattr(js, "find_ros_software_pids", lambda _ws, **_kw: [1234])
         monkeypatch.setattr(js.shutil, "which", lambda p: p)
 
         controller = js.SoftwareController(workspace=tmp_path, pixi_bin="/bin/pixi", tmux_bin="/usr/bin/tmux")
@@ -590,7 +678,7 @@ class TestSoftwareController:
             return SimpleNamespace(returncode=0, stdout="", stderr="")
 
         monkeypatch.setattr(subprocess, "run", _fake_run)
-        monkeypatch.setattr(js, "find_ros_software_pids", lambda _ws: [])
+        monkeypatch.setattr(js, "find_ros_software_pids", lambda _ws, **_kw: [])
         monkeypatch.setattr(js.shutil, "which", lambda p: p)
 
         controller = js.SoftwareController(workspace=tmp_path, pixi_bin="/bin/pixi", tmux_bin="/usr/bin/tmux")
@@ -628,7 +716,7 @@ class TestSoftwareController:
 
         monkeypatch.setattr(subprocess, "run", _fake_run)
         monkeypatch.setattr(os, "kill", _fake_kill)
-        monkeypatch.setattr(js, "find_ros_software_pids", lambda _ws: sorted(alive_pids))
+        monkeypatch.setattr(js, "find_ros_software_pids", lambda _ws, **_kw: sorted(alive_pids))
         monkeypatch.setattr(js.shutil, "which", lambda p: p)
 
         controller = js.SoftwareController(
@@ -645,6 +733,44 @@ class TestSoftwareController:
         assert (102, signal.SIGTERM) in sent_signals
         assert (103, signal.SIGKILL) in sent_signals
         assert sessions_alive == {"unrelated"}
+
+    def test_stop_sim_mode_preserves_simulator_pids(self, tmp_path, monkeypatch):
+        clock = FakeClock(0.0)
+        sent_signals: list[tuple[int, signal.Signals]] = []
+        robot_pids = {201}
+        sim_pids = {777}
+
+        def _fake_run(cmd, **_kwargs):
+            if cmd[1] == "list-sessions":
+                return SimpleNamespace(returncode=1, stdout="", stderr="no server running")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        def _fake_find_pids(_ws, exclude_sim: bool = False):
+            return sorted(robot_pids) if exclude_sim else sorted(robot_pids | sim_pids)
+
+        def _fake_kill(pid: int, sig: signal.Signals):
+            sent_signals.append((pid, sig))
+            robot_pids.discard(pid)
+            sim_pids.discard(pid)
+
+        monkeypatch.setattr(subprocess, "run", _fake_run)
+        monkeypatch.setattr(os, "kill", _fake_kill)
+        monkeypatch.setattr(js, "find_ros_software_pids", _fake_find_pids)
+        monkeypatch.setattr(js.shutil, "which", lambda p: p)
+
+        controller = js.SoftwareController(
+            workspace=tmp_path,
+            pixi_bin="/bin/pixi",
+            tmux_bin="/usr/bin/tmux",
+            sim=True,
+            graceful_timeout=1.0,
+            term_timeout=1.0,
+            clock=clock,
+            sleep=clock.advance,
+        )
+        assert controller.stop_all_software() is True
+        assert sent_signals == [(201, signal.SIGINT)]
+        assert sim_pids == {777}
 
 
 class TestJoystickServiceLoop:
@@ -819,3 +945,12 @@ class TestCliValidation:
         (tmp_path / "pixi.toml").write_text("")
         rc = js.main(["--workspace", str(tmp_path), "--expected-buttons", "7"])
         assert rc == 2
+
+    def test_parse_args_sim_flag(self):
+        default_args = js.parse_args([])
+        assert default_args.sim is False
+        assert default_args.pixi_env is None
+
+        sim_args = js.parse_args(["--sim"])
+        assert sim_args.sim is True
+        assert sim_args.pixi_env is None

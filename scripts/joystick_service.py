@@ -78,6 +78,7 @@ DEFAULT_TERM_STOP_TIMEOUT = 3.0
 DEFAULT_TMUX_SESSION = "joystick"
 DEFAULT_STOP_TMUX_SESSIONS = ("teamplayer", "joystick")
 DEFAULT_PIXI_ENV = "robot"
+DEFAULT_SIM_PIXI_ENV = "default"
 
 _DISCONNECT_ERRNOS = frozenset({errno.ENODEV, errno.EIO, errno.EBADF, errno.ENXIO, errno.ENOENT})
 _JS_INDEX_RE = re.compile(r"js(\d+)$")
@@ -549,11 +550,26 @@ class JoystickReader:
         return events
 
 
-def is_ros_software_cmdline(cmdline: list[str], workspace: Path) -> bool:
+def is_simulator_cmdline(cmdline: list[str]) -> bool:
+    """Return True if a process ``cmdline`` belongs to a simulator or its domain bridges."""
+    for arg in cmdline:
+        if (
+            "bitbots_mujoco_sim" in arg
+            or "mujoco_simulation" in arg
+            or "domain_bridge" in arg
+            or "__node:=sim_interface" in arg
+        ):
+            return True
+    return False
+
+
+def is_ros_software_cmdline(cmdline: list[str], workspace: Path, exclude_sim: bool = False) -> bool:
     """Return True if a process ``cmdline`` belongs to running ROS 2 robot software.
 
     Explicitly excludes ``rmw_zenohd``, the ROS 2 CLI daemon (``_ros2_daemon``),
-    and this monitor script itself.
+    and this monitor script itself. When ``exclude_sim`` is True, running
+    simulator processes (such as ``bitbots_mujoco_sim`` and ``domain_bridge``)
+    are also excluded.
     """
     if not cmdline:
         return False
@@ -565,6 +581,9 @@ def is_ros_software_cmdline(cmdline: list[str], workspace: Path) -> bool:
             return False
         if "_ros2_daemon" in arg or base == "joystick_service.py":
             return False
+
+    if exclude_sim and is_simulator_cmdline(cmdline):
+        return False
 
     # Match any ROS 2 node started with --ros-args.
     if "--ros-args" in cmdline:
@@ -589,6 +608,7 @@ def find_ros_software_pids(
     workspace: Path,
     proc_root: Path = Path("/proc"),
     own_pid: int | None = None,
+    exclude_sim: bool = False,
 ) -> list[int]:
     """Scan ``/proc`` and return PIDs of running ROS 2 software processes."""
     self_pid = os.getpid() if own_pid is None else own_pid
@@ -613,7 +633,7 @@ def find_ros_software_pids(
         if not raw_cmdline:
             continue
         cmdline = [part.decode("utf-8", errors="replace") for part in raw_cmdline.split(b"\x00") if part]
-        if is_ros_software_cmdline(cmdline, workspace):
+        if is_ros_software_cmdline(cmdline, workspace, exclude_sim=exclude_sim):
             pids.append(pid)
 
     pids.sort()
@@ -661,11 +681,12 @@ class SoftwareController:
         self,
         workspace: Path,
         pixi_bin: str | None = None,
-        pixi_env: str = DEFAULT_PIXI_ENV,
+        pixi_env: str | None = None,
         tmux_bin: str | None = None,
         tmux_session: str = DEFAULT_TMUX_SESSION,
         stop_tmux_sessions: tuple[str, ...] = DEFAULT_STOP_TMUX_SESSIONS,
         controller_type: str | None = None,
+        sim: bool = False,
         graceful_timeout: float = DEFAULT_GRACEFUL_STOP_TIMEOUT,
         term_timeout: float = DEFAULT_TERM_STOP_TIMEOUT,
         clock: Callable[[], float] = time.monotonic,
@@ -673,7 +694,8 @@ class SoftwareController:
     ) -> None:
         self.workspace = workspace.resolve()
         self.pixi_bin = pixi_bin
-        self.pixi_env = pixi_env
+        self.sim = sim
+        self.pixi_env = pixi_env if pixi_env is not None else (DEFAULT_SIM_PIXI_ENV if sim else DEFAULT_PIXI_ENV)
         self.tmux_bin = tmux_bin
         self.tmux_session = tmux_session
         # Always include the configured joystick tmux session in the managed set.
@@ -703,7 +725,7 @@ class SoftwareController:
             active_sessions = set(list_tmux_sessions(tmux))
             running_sessions = [name for name in self.managed_tmux_sessions if name in active_sessions]
 
-        ros_pids = find_ros_software_pids(self.workspace)
+        ros_pids = find_ros_software_pids(self.workspace, exclude_sim=self.sim)
         return running_sessions, ros_pids
 
     def _build_launch_command(self, pixi: str, package: str, launch_file: str, extra_args: list[str]) -> str:
@@ -751,7 +773,10 @@ class SoftwareController:
             LOGGER.error("Cannot start joystick software: workspace directory does not exist: %s", self.workspace)
             return False
 
-        standalone_cmd = self._build_launch_command(pixi, "bitbots_bringup", "joystick_standalone.launch", [])
+        standalone_args = ["sim:=true"] if self.sim else []
+        standalone_cmd = self._build_launch_command(
+            pixi, "bitbots_bringup", "joystick_standalone.launch", standalone_args
+        )
         teleop_args = [f"type:={self.controller_type}"] if self.controller_type else []
         teleop_cmd = self._build_launch_command(pixi, "bitbots_teleop", "robot_teleop.launch", teleop_args)
 
@@ -837,7 +862,7 @@ class SoftwareController:
     def _wait_for_ros_pids_to_exit(self, timeout_s: float) -> list[int]:
         deadline = self._clock() + timeout_s
         while True:
-            remaining = find_ros_software_pids(self.workspace)
+            remaining = find_ros_software_pids(self.workspace, exclude_sim=self.sim)
             if not remaining:
                 return []
             now = self._clock()
@@ -853,7 +878,7 @@ class SoftwareController:
             active = set(list_tmux_sessions(tmux))
             running_sessions = [name for name in self.managed_tmux_sessions if name in active]
 
-        ros_pids = find_ros_software_pids(self.workspace)
+        ros_pids = find_ros_software_pids(self.workspace, exclude_sim=self.sim)
         if not running_sessions and not ros_pids:
             LOGGER.info("Stop requested, but no managed tmux sessions or ROS 2 software processes are running")
             return True
@@ -1002,7 +1027,7 @@ class JoystickService:
         """Run the service until ``request_stop()`` is called."""
         LOGGER.info(
             "Starting joystick monitor service (device=%s, hold=%.1fs, start=Select(%d)+Start(%d)+LB(%d), "
-            "stop=Select(%d)+Start(%d)+RB(%d), workspace=%s)",
+            "stop=Select(%d)+Start(%d)+RB(%d), sim=%s, workspace=%s)",
             self.reader.device_spec,
             self.detector.hold_seconds,
             self.detector.buttons.select,
@@ -1011,6 +1036,7 @@ class JoystickService:
             self.detector.buttons.select,
             self.detector.buttons.start,
             self.detector.buttons.rb,
+            self.controller.sim,
             self.controller.workspace,
         )
         try:
@@ -1063,8 +1089,19 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--pixi-env",
-        default=DEFAULT_PIXI_ENV,
-        help=f"Pixi environment name used to launch ROS 2 (default: {DEFAULT_PIXI_ENV}).",
+        default=None,
+        help=(
+            f"Pixi environment name used to launch ROS 2 "
+            f"(default: '{DEFAULT_PIXI_ENV}', or '{DEFAULT_SIM_PIXI_ENV}' when --sim is set)."
+        ),
+    )
+    parser.add_argument(
+        "--sim",
+        action="store_true",
+        help=(
+            "Run in simulation mode: pass sim:=true to joystick_standalone.launch, default --pixi-env to "
+            f"'{DEFAULT_SIM_PIXI_ENV}', and preserve any running simulator processes without starting one."
+        ),
     )
     parser.add_argument(
         "--tmux-session",
@@ -1184,6 +1221,7 @@ def main(argv: list[str] | None = None) -> int:
         tmux_session=args.tmux_session,
         stop_tmux_sessions=tuple(args.stop_tmux_sessions),
         controller_type=args.controller_type,
+        sim=args.sim,
         graceful_timeout=args.graceful_timeout,
         term_timeout=args.term_timeout,
     )
