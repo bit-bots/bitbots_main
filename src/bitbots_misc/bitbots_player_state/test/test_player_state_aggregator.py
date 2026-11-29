@@ -1,6 +1,7 @@
 from unittest.mock import Mock
 
 import pytest
+
 from bitbots_core.msgs.bitbots_msgs import RobotControlState
 from bitbots_core.msgs.builtin_interfaces import Time
 from bitbots_core.msgs.geometry_msgs import Point, PointStamped, PoseWithCovarianceStamped, Quaternion

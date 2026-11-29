@@ -1,10 +1,9 @@
 from dataclasses import dataclass
 
+from bitbots_core import Node, param
 from bitbots_core.msgs.bitbots_msgs import RobotControlState
 from bitbots_core.msgs.game_controller_hsl_interfaces import PlayerStateResponse
 from bitbots_core.msgs.geometry_msgs import PointStamped, PoseStamped, PoseWithCovarianceStamped
-
-from bitbots_core import Node, param
 
 
 @dataclass
