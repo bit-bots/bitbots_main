@@ -353,3 +353,107 @@ class TestJoystickReader:
 
         assert len(records) == 1
         assert "Permission denied" in records[0]
+
+
+class TestRumble:
+    def test_linux_ff_abi_constants_and_pack_rumble_effect(self):
+        assert js.FF_EFFECT_SIZE == 48
+        assert js.EVIOCSFF == 0x40304580
+        assert js.EVIOCGBIT_FF == 0x80104535
+
+        buf = js.pack_rumble_effect(effect_id=-1, duration_ms=150, strong_magnitude=0x3000, weak_magnitude=0x6000)
+        assert len(buf) == 48
+        assert struct.unpack_from("<Hh", buf, 0) == (js.FF_RUMBLE, -1)
+        assert struct.unpack_from("<H", buf, 10) == (150,)
+        assert struct.unpack_from("<HH", buf, 16) == (0x3000, 0x6000)
+
+    def test_find_event_device_for_js_resolves_via_sysfs_and_symlinks(self, tmp_path):
+        sys_input = tmp_path / "sys" / "class" / "input"
+        dev_input = tmp_path / "dev" / "input"
+        (sys_input / "js0" / "device" / "event9").mkdir(parents=True)
+        dev_input.mkdir(parents=True)
+        js0 = dev_input / "js0"
+        js0.touch()
+        event9 = dev_input / "event9"
+        event9.touch()
+        symlink = tmp_path / "by-id-gamepad"
+        symlink.symlink_to(js0)
+
+        assert js.find_event_device_for_js(str(symlink), sys_input_root=sys_input, dev_input_root=dev_input) == str(
+            event9
+        )
+        assert (
+            js.find_event_device_for_js(str(dev_input / "js9"), sys_input_root=sys_input, dev_input_root=dev_input)
+            is None
+        )
+
+    def test_rumble_device_opens_uploads_reuses_effect_id_and_writes_play_event(self, tmp_path, monkeypatch):
+        event_dev = tmp_path / "event9"
+        event_dev.touch()
+        monkeypatch.setattr(js, "find_event_device_for_js", lambda _p: str(event_dev))
+
+        uploaded_ids: list[int] = []
+        written_events: list[bytes] = []
+
+        def _fake_ioctl(fd: int, request: int, buf: bytearray):
+            if request == js.EVIOCGBIT_FF:
+                buf[js.FF_RUMBLE // 8] |= 1 << (js.FF_RUMBLE % 8)
+                return 0
+            if request == js.EVIOCSFF:
+                incoming_id = struct.unpack_from("<h", buf, 2)[0]
+                uploaded_ids.append(incoming_id)
+                if incoming_id == -1:
+                    struct.pack_into("<h", buf, 2, 3)  # kernel assigns effect_id=3
+                return 0
+            raise AssertionError(f"Unexpected ioctl {request:#x}")
+
+        def _fake_write(_fd: int, data: bytes) -> int:
+            written_events.append(data)
+            return len(data)
+
+        monkeypatch.setattr(js.fcntl, "ioctl", _fake_ioctl)
+        monkeypatch.setattr(os, "write", _fake_write)
+
+        rumble = js.RumbleDevice()
+        assert rumble.open_for_js("/dev/input/js0") is True
+        assert rumble.available is True
+        try:
+            assert rumble.play(*js.RUMBLE_HOLD_START) is True
+            assert rumble.play(*js.RUMBLE_TRIGGERED) is True
+            assert uploaded_ids == [-1, 3]
+            assert len(written_events) == 2
+            for raw in written_events:
+                _, _, ev_type, code, value = struct.unpack(js.INPUT_EVENT_FORMAT, raw)
+                assert (ev_type, code, value) == (js.EV_FF, 3, 1)
+        finally:
+            rumble.close()
+        assert rumble.available is False
+
+    def test_rumble_device_disables_cleanly_when_ff_rumble_unsupported(self, tmp_path, monkeypatch):
+        event_dev = tmp_path / "event9"
+        event_dev.touch()
+        monkeypatch.setattr(js, "find_event_device_for_js", lambda _p: str(event_dev))
+        # Return all-zero FF capability bitmask (no FF_RUMBLE)
+        monkeypatch.setattr(js.fcntl, "ioctl", lambda _fd, _req, _buf: 0)
+
+        rumble = js.RumbleDevice()
+        assert rumble.open_for_js("/dev/input/js0") is False
+        assert rumble.available is False
+        assert rumble.play(*js.RUMBLE_HOLD_START) is False
+
+    def test_rumble_device_handles_play_error_without_crashing(self, tmp_path, monkeypatch):
+        event_dev = tmp_path / "event9"
+        event_dev.touch()
+        monkeypatch.setattr(js, "find_event_device_for_js", lambda _p: str(event_dev))
+
+        def _fake_ioctl(_fd: int, request: int, buf: bytearray):
+            if request == js.EVIOCGBIT_FF:
+                buf[js.FF_RUMBLE // 8] |= 1 << (js.FF_RUMBLE % 8)
+                return 0
+            raise OSError(errno.ENODEV, "No such device")
+
+        monkeypatch.setattr(js.fcntl, "ioctl", _fake_ioctl)
+        rumble = js.RumbleDevice()
+        assert rumble.open_for_js("/dev/input/js0") is True
+        assert rumble.play(*js.RUMBLE_HOLD_START) is False
+        assert rumble.available is False

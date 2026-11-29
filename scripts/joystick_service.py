@@ -28,6 +28,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
+from pathlib import Path
 
 LOGGER = logging.getLogger("joystick_service")
 
@@ -40,6 +41,20 @@ JS_EVENT_INIT = 0x80
 
 # Linux <linux/joystick.h> JSIOCGBUTTONS = _IOR('j', 0x12, __u8)
 JSIOCGBUTTONS = (2 << 30) | (1 << 16) | (ord("j") << 8) | 0x12
+
+# Linux <linux/input.h> force-feedback (evdev rumble) constants & structs (64-bit Linux ABI)
+EV_FF = 0x15
+FF_RUMBLE = 0x50
+FF_EFFECT_FORMAT = "<HhHHHHH2xHH28x"
+FF_EFFECT_SIZE = struct.calcsize(FF_EFFECT_FORMAT)
+INPUT_EVENT_FORMAT = "llHHi"
+EVIOCSFF = (1 << 30) | (FF_EFFECT_SIZE << 16) | (ord("E") << 8) | 0x80
+EVIOCGBIT_FF_LEN = 16
+EVIOCGBIT_FF = (2 << 30) | (EVIOCGBIT_FF_LEN << 16) | (ord("E") << 8) | (0x20 + EV_FF)
+
+# Rumble feedback presets: (duration_ms, strong_magnitude, weak_magnitude)
+RUMBLE_HOLD_START = (200, 0x6000, 0xA000)
+RUMBLE_TRIGGERED = (400, 0xC000, 0xFFFF)
 
 # Default Linux joydev button indices for Xbox-style controllers
 # (matching bitbots_teleop/config/controller.yaml)
@@ -99,6 +114,123 @@ def get_joystick_button_count(fd: int) -> int:
     buf = bytearray(1)
     fcntl.ioctl(fd, JSIOCGBUTTONS, buf)
     return buf[0]
+
+
+def find_event_device_for_js(
+    js_device_path: str,
+    sys_input_root: Path = Path("/sys/class/input"),
+    dev_input_root: Path = Path("/dev/input"),
+) -> str | None:
+    """Resolve the companion ``/dev/input/event*`` device for a ``/dev/input/js*`` node via sysfs."""
+    real_js = os.path.realpath(js_device_path)
+    js_name = os.path.basename(real_js)
+    device_dir = sys_input_root / js_name / "device"
+    try:
+        entries = sorted(entry.name for entry in device_dir.iterdir() if entry.name.startswith("event"))
+    except OSError:
+        return None
+    for event_name in entries:
+        event_path = dev_input_root / event_name
+        if event_path.exists():
+            return str(event_path)
+    return None
+
+
+def pack_rumble_effect(effect_id: int, duration_ms: int, strong_magnitude: int, weak_magnitude: int) -> bytearray:
+    """Pack a Linux ``struct ff_effect`` for ``FF_RUMBLE``."""
+    if not (0 <= duration_ms <= 0xFFFF):
+        raise ValueError(f"duration_ms out of uint16 range: {duration_ms}")
+    if not (0 <= strong_magnitude <= 0xFFFF and 0 <= weak_magnitude <= 0xFFFF):
+        raise ValueError(f"rumble magnitudes out of uint16 range: ({strong_magnitude}, {weak_magnitude})")
+    return bytearray(
+        struct.pack(
+            FF_EFFECT_FORMAT,
+            FF_RUMBLE,
+            effect_id,
+            0,  # direction
+            0,  # trigger.button
+            0,  # trigger.interval
+            duration_ms,
+            0,  # replay.delay
+            strong_magnitude,
+            weak_magnitude,
+        )
+    )
+
+
+class RumbleDevice:
+    """Optional Linux ``evdev`` force-feedback handle for rumble confirmation pulses."""
+
+    def __init__(self) -> None:
+        self._fd: int | None = None
+        self._event_path: str | None = None
+        self._effect_id: int = -1
+
+    @property
+    def available(self) -> bool:
+        return self._fd is not None
+
+    def open_for_js(self, js_device_path: str) -> bool:
+        """Open the companion ``evdev`` node for ``js_device_path`` if rumble is supported."""
+        self.close()
+        event_path = find_event_device_for_js(js_device_path)
+        if event_path is None:
+            LOGGER.warning("Rumble unavailable: could not find companion evdev device for %s", js_device_path)
+            return False
+
+        try:
+            fd = os.open(event_path, os.O_RDWR | os.O_NONBLOCK)
+        except OSError as exc:
+            LOGGER.warning("Rumble unavailable: could not open %s for writing (%s)", event_path, exc)
+            return False
+
+        try:
+            ff_bits = bytearray(EVIOCGBIT_FF_LEN)
+            fcntl.ioctl(fd, EVIOCGBIT_FF, ff_bits)
+            if not (ff_bits[FF_RUMBLE // 8] & (1 << (FF_RUMBLE % 8))):
+                os.close(fd)
+                LOGGER.warning("Rumble unavailable: %s does not report FF_RUMBLE support", event_path)
+                return False
+        except OSError as exc:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            LOGGER.warning("Rumble unavailable: failed to query FF capabilities on %s (%s)", event_path, exc)
+            return False
+
+        self._fd = fd
+        self._event_path = event_path
+        self._effect_id = -1
+        LOGGER.info("Rumble feedback enabled via %s", event_path)
+        return True
+
+    def play(self, duration_ms: int, strong_magnitude: int, weak_magnitude: int) -> bool:
+        """Upload/update the rumble effect and trigger playback."""
+        if self._fd is None:
+            return False
+
+        effect_buf = pack_rumble_effect(self._effect_id, duration_ms, strong_magnitude, weak_magnitude)
+        try:
+            fcntl.ioctl(self._fd, EVIOCSFF, effect_buf)
+            self._effect_id = struct.unpack_from("<h", effect_buf, 2)[0]
+            play_event = struct.pack(INPUT_EVENT_FORMAT, 0, 0, EV_FF, self._effect_id, 1)
+            os.write(self._fd, play_event)
+        except OSError as exc:
+            LOGGER.warning("Rumble playback failed on %s (%s); disabling until reconnect", self._event_path, exc)
+            self.close()
+            return False
+        return True
+
+    def close(self) -> None:
+        if self._fd is not None:
+            try:
+                os.close(self._fd)
+            except OSError:
+                pass
+        self._fd = None
+        self._event_path = None
+        self._effect_id = -1
 
 
 def find_joystick_candidates(device_spec: str, js_glob: str = "/dev/input/js*") -> list[str]:
@@ -204,6 +336,7 @@ class JoystickReader:
         self,
         device_spec: str = "auto",
         expected_buttons: int | None = DEFAULT_EXPECTED_BUTTONS,
+        enable_rumble: bool = True,
         stat_check_interval: float = DEFAULT_STAT_CHECK_INTERVAL,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
@@ -211,6 +344,7 @@ class JoystickReader:
             raise ValueError(f"expected_buttons must be positive or None, got {expected_buttons}")
         self.device_spec = device_spec
         self.expected_buttons = expected_buttons
+        self.enable_rumble = enable_rumble
         self.stat_check_interval = stat_check_interval
         self._clock = clock
         self._fd: int | None = None
@@ -220,6 +354,7 @@ class JoystickReader:
         self._buffer = bytearray()
         self._last_stat_check: float = 0.0
         self._last_error_state: str | None = None
+        self._rumble = RumbleDevice()
 
     @property
     def connected(self) -> bool:
@@ -228,6 +363,12 @@ class JoystickReader:
     @property
     def device_path(self) -> str | None:
         return self._device_path
+
+    def rumble(self, duration_ms: int, strong_magnitude: int, weak_magnitude: int) -> bool:
+        """Play a rumble pulse on the connected controller if supported."""
+        if not self.enable_rumble:
+            return False
+        return self._rumble.play(duration_ms, strong_magnitude, weak_magnitude)
 
     def connect(self) -> bool:
         """Attempt to open the configured joystick device. Returns True on success."""
@@ -281,6 +422,8 @@ class JoystickReader:
                 LOGGER.info("Connected to joystick device %s (%d buttons)", resolved, button_count)
             else:
                 LOGGER.info("Connected to joystick device %s", resolved)
+            if self.enable_rumble:
+                self._rumble.open_for_js(resolved)
             return True
 
         if last_wrong_buttons is not None:
@@ -320,6 +463,7 @@ class JoystickReader:
 
     def close(self) -> None:
         """Close the currently open device file descriptor if any."""
+        self._rumble.close()
         if self._fd is not None:
             try:
                 os.close(self._fd)
