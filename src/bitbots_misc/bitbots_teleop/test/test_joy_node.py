@@ -5,7 +5,12 @@ from unittest.mock import MagicMock
 import pytest
 import rclpy
 import yaml
-from bitbots_teleop.joy_node import HeadControlMode, JoyNode, compute_kick_from_stick
+from bitbots_teleop.joy_node import (
+    HeadControlMode,
+    JoyNode,
+    clamp_walk_velocity_envelope,
+    compute_kick_from_stick,
+)
 from rclpy.parameter import Parameter
 from sensor_msgs.msg import Joy
 
@@ -39,6 +44,79 @@ def _make_joy(axes=None, buttons=None) -> Joy:
     msg.axes = list(axes) if axes is not None else [0.0] * 8
     msg.buttons = list(buttons) if buttons is not None else [0] * 11
     return msg
+
+
+def test_clamp_walk_velocity_envelope_priority_direction_and_coupling():
+    # Interior point is unchanged
+    assert clamp_walk_velocity_envelope(0.0, 1.0, 0.5, 2.0, 1.5, 4.0, 0.6) == pytest.approx((0.0, 1.0, 0.5))
+
+    # Rotation is prioritized first; full yaw retains (1 - turn_coupling) translational budget
+    theta_c, x_c, y_c = clamp_walk_velocity_envelope(6.0, 2.0, 0.0, 2.0, 1.5, 4.0, 0.6)
+    assert theta_c == pytest.approx(4.0)
+    assert x_c == pytest.approx(0.8)
+    assert y_c == pytest.approx(0.0)
+
+    # Diagonal stick input preserves heading while scaling onto the ellipse at half yaw
+    # At |theta| = 2.0, s = 1 - 0.6 * 0.5 = 0.7; (x=2.0, y=1.5) has elliptical_norm = sqrt(2)
+    theta_c, x_c, y_c = clamp_walk_velocity_envelope(-2.0, 2.0, 1.5, 2.0, 1.5, 4.0, 0.6)
+    assert theta_c == pytest.approx(-2.0)
+    assert math.atan2(y_c, x_c) == pytest.approx(math.atan2(1.5, 2.0))
+    assert math.hypot(x_c / 2.0, y_c / 1.5) == pytest.approx(0.7)
+
+    # Full turn_coupling=1.0 gives pure spin in place at full yaw
+    assert clamp_walk_velocity_envelope(4.0, 2.0, 1.0, 2.0, 1.5, 4.0, 1.0) == pytest.approx((4.0, 0.0, 0.0))
+
+    # Zero turn_coupling decouples yaw and translational ellipse
+    assert clamp_walk_velocity_envelope(4.0, 2.0, 0.0, 2.0, 1.5, 4.0, 0.0) == pytest.approx((4.0, 2.0, 0.0))
+
+    # Zero w_max allows no rotation while keeping full translational budget
+    assert clamp_walk_velocity_envelope(1.0, 1.0, 0.0, 2.0, 1.5, 0.0, 0.6) == pytest.approx((0.0, 1.0, 0.0))
+
+
+def test_clamp_walk_velocity_envelope_invalid_parameters():
+    with pytest.raises(ValueError):
+        clamp_walk_velocity_envelope(0.0, 0.0, 0.0, -1.0, 1.0, 1.0, 0.5)
+    with pytest.raises(ValueError):
+        clamp_walk_velocity_envelope(0.0, 0.0, 0.0, 1.0, 1.0, 1.0, -0.1)
+    with pytest.raises(ValueError):
+        clamp_walk_velocity_envelope(0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.1)
+    with pytest.raises(ValueError):
+        clamp_walk_velocity_envelope(math.nan, 0.0, 0.0, 1.0, 1.0, 1.0, 0.5)
+
+
+def test_joy_node_walk_envelope_clamping(rclpy_context):
+    node, _ = _create_node_with_mock_client()
+    try:
+        node.config["walking"].update(
+            {
+                "gain_x": 2.0,
+                "stick_x": 1,
+                "gain_y": 1.5,
+                "stick_y": 0,
+                "stick_left": 2,
+                "stick_right": 5,
+                "duo_turn": True,
+                "gain_turn": -4.0,
+                "turn_coupling": 0.6,
+            }
+        )
+        walk_pub = MagicMock()
+        node.walk_publisher = walk_pub
+
+        # Full forward + full turn (duo_turn: (1.0 - (-1.0))/2 * -4.0 = -4.0)
+        axes = [0.0] * 8
+        axes[1] = 1.0
+        axes[2] = 1.0
+        axes[5] = -1.0
+        node.joy_cb(_make_joy(axes=axes, buttons=[0] * 11))
+
+        assert walk_pub.publish.call_count == 1
+        twist = walk_pub.publish.call_args[0][0]
+        assert twist.angular.z == pytest.approx(-4.0)
+        assert twist.linear.x == pytest.approx(0.8)
+        assert twist.linear.y == pytest.approx(0.0)
+    finally:
+        node.destroy_node()
 
 
 def test_compute_kick_from_stick_exact_zero():
@@ -464,6 +542,9 @@ def test_controller_yaml_loads_for_all_profiles(rclpy_context):
         try:
             # Verify all head, kick, animations, and hcm parameters exist in YAML and pass validation
             assert "misc" not in ros_params[controller_type]
+            walking_yaml = ros_params[controller_type]["walking"]
+            JoyNode._validate_walking_config(walking_yaml)
+            assert "turn_coupling" in walking_yaml
             head_yaml = ros_params[controller_type]["head"]
             JoyNode._validate_head_config(head_yaml)
             assert set(head_yaml.keys()) == {

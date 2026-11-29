@@ -2,14 +2,15 @@
   ros__parameters:
     xbox:
       walking:
-        gain_x: 1.0
+        gain_x: 2.75
         stick_x: 1
-        gain_y: 1.0
+        gain_y: 1.9
         stick_y: 0
         stick_left: 2
         stick_right: 5
         duo_turn: True
-        gain_turn: -1.5
+        gain_turn: -4.0
+        turn_coupling: 0.68
         btn_full_stop: 1
       head:
         gain_pitch: -0.75
@@ -41,6 +42,7 @@
         stick_left: 2
         duo_turn: False
         gain_turn: 0.8
+        turn_coupling: 0.6
         btn_full_stop: 1
       head:
         gain_pitch: 1.5

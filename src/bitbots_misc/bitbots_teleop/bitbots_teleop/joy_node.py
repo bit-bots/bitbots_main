@@ -33,6 +33,64 @@ class HeadControlMode(Enum):
 HEAD_CONTROL_MODES = tuple(HeadControlMode)
 
 
+def clamp_walk_velocity_envelope(
+    theta: float,
+    x: float,
+    y: float,
+    vx_max: float,
+    vy_max: float,
+    w_max: float,
+    turn_coupling: float,
+) -> tuple[float, float, float]:
+    """Clamp commanded `(theta, x, y)` walk velocity into an elliptical envelope with linear turn coupling.
+
+    Rotation has highest priority, followed by translational move direction:
+      1. Clamp `theta` into `[-w_max, w_max]`.
+      2. Compute remaining translational budget `s = max(0, 1 - turn_coupling * |theta_c| / w_max)`
+         (when `w_max == 0`, `theta_c = 0` and `s = 1`).
+      3. Clamp `(x, y)` radially onto the ellipse `(x / (vx_max * s))^2 + (y / (vy_max * s))^2 <= 1`,
+         preserving the heading `atan2(y, x)` whenever the commanded vector exceeds the boundary.
+    """
+    for name, val in (
+        ("theta", theta),
+        ("x", x),
+        ("y", y),
+        ("vx_max", vx_max),
+        ("vy_max", vy_max),
+        ("w_max", w_max),
+        ("turn_coupling", turn_coupling),
+    ):
+        if not math.isfinite(val):
+            raise ValueError(f"Walk envelope parameter '{name}' must be finite, got {val}")
+    if vx_max < 0.0 or vy_max < 0.0 or w_max < 0.0:
+        raise ValueError(f"Walk envelope bounds must be non-negative, got vx={vx_max}, vy={vy_max}, w={w_max}")
+    if not (0.0 <= turn_coupling <= 1.0):
+        raise ValueError(f"turn_coupling must be in [0.0, 1.0], got {turn_coupling}")
+
+    if w_max == 0.0:
+        theta_c = 0.0
+        scale_budget = 1.0
+    else:
+        theta_c = max(-w_max, min(w_max, theta))
+        scale_budget = max(0.0, 1.0 - turn_coupling * abs(theta_c) / w_max)
+
+    x_c = 0.0 if vx_max == 0.0 else x
+    y_c = 0.0 if vy_max == 0.0 else y
+
+    norm_x = 0.0 if vx_max == 0.0 else x_c / vx_max
+    norm_y = 0.0 if vy_max == 0.0 else y_c / vy_max
+    elliptical_norm = math.hypot(norm_x, norm_y)
+    if elliptical_norm > scale_budget:
+        if scale_budget == 0.0:
+            x_c, y_c = 0.0, 0.0
+        else:
+            factor = scale_budget / elliptical_norm
+            x_c *= factor
+            y_c *= factor
+
+    return (float(theta_c), float(x_c), float(y_c))
+
+
 def compute_kick_from_stick(
     raw_x: float,
     raw_y: float,
@@ -78,6 +136,7 @@ class JoyNode(Node):
             self.declare_parameter(f"{controller_type}.walking.stick_right", 0)
             self.declare_parameter(f"{controller_type}.walking.duo_turn", False)
             self.declare_parameter(f"{controller_type}.walking.gain_turn", 0.0)
+            self.declare_parameter(f"{controller_type}.walking.turn_coupling", 0.6)
             self.declare_parameter(f"{controller_type}.walking.btn_full_stop", 1)
             self.declare_parameter(f"{controller_type}.head.gain_pitch", 0.0)
             self.declare_parameter(f"{controller_type}.head.stick_pitch", 4)
@@ -124,10 +183,14 @@ class JoyNode(Node):
             "gain_turn": self.get_parameter(f"{selected_controller_type}.walking.gain_turn")
             .get_parameter_value()
             .double_value,
+            "turn_coupling": self.get_parameter(f"{selected_controller_type}.walking.turn_coupling")
+            .get_parameter_value()
+            .double_value,
             "btn_full_stop": self.get_parameter(f"{selected_controller_type}.walking.btn_full_stop")
             .get_parameter_value()
             .integer_value,
         }
+        self._validate_walking_config(self.config["walking"])
 
         self.config["head"] = {
             "gain_pitch": self.get_parameter(f"{selected_controller_type}.head.gain_pitch")
@@ -242,6 +305,12 @@ class JoyNode(Node):
     @property
     def head_control_mode(self) -> HeadControlMode:
         return HEAD_CONTROL_MODES[self._head_mode_index]
+
+    @staticmethod
+    def _validate_walking_config(walking_cfg: dict) -> None:
+        turn_coupling = float(walking_cfg["turn_coupling"])
+        if not math.isfinite(turn_coupling) or not (0.0 <= turn_coupling <= 1.0):
+            raise ValueError(f"Walking parameter 'turn_coupling' must be in [0.0, 1.0], got {turn_coupling}")
 
     @staticmethod
     def _validate_head_config(head_cfg: dict) -> None:
@@ -535,12 +604,8 @@ class JoyNode(Node):
 
     def joy_cb(self, msg: Joy):
         # forward and sideward walking with left joystick
-        self.walk_msg.linear.x = float(
-            self.denormalize_joy(self.config["walking"]["gain_x"], self.config["walking"]["stick_x"], msg)
-        )
-        self.walk_msg.linear.y = float(
-            self.denormalize_joy(self.config["walking"]["gain_y"], self.config["walking"]["stick_y"], msg)
-        )
+        raw_x = float(self.denormalize_joy(self.config["walking"]["gain_x"], self.config["walking"]["stick_x"], msg))
+        raw_y = float(self.denormalize_joy(self.config["walking"]["gain_y"], self.config["walking"]["stick_y"], msg))
 
         # angular walking with shoulder buttons
         turn = msg.axes[self.config["walking"]["stick_left"]]
@@ -548,11 +613,20 @@ class JoyNode(Node):
             turn -= msg.axes[self.config["walking"]["stick_right"]]
             turn /= 2  # renormalize
         turn *= self.config["walking"]["gain_turn"]
+        raw_turn = float(turn) if turn != 0 else 0.0
 
-        if turn != 0:
-            self.walk_msg.angular.z = float(turn)
-        else:
-            self.walk_msg.angular.z = 0.0
+        clamped_turn, clamped_x, clamped_y = clamp_walk_velocity_envelope(
+            theta=raw_turn,
+            x=raw_x,
+            y=raw_y,
+            vx_max=abs(float(self.config["walking"]["gain_x"])),
+            vy_max=abs(float(self.config["walking"]["gain_y"])),
+            w_max=abs(float(self.config["walking"]["gain_turn"])),
+            turn_coupling=float(self.config["walking"]["turn_coupling"]),
+        )
+        self.walk_msg.linear.x = clamped_x
+        self.walk_msg.linear.y = clamped_y
+        self.walk_msg.angular.z = clamped_turn
 
         # Perform full stop (finish step but do not move afterwards)
         full_stop_pressed = msg.buttons[self.config["walking"]["btn_full_stop"]] == 1
