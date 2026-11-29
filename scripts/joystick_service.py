@@ -22,7 +22,11 @@ import logging
 import os
 import re
 import select
+import shlex
+import shutil
+import signal
 import struct
+import subprocess
 import sys
 import time
 from collections.abc import Callable
@@ -66,6 +70,11 @@ DEFAULT_EXPECTED_BUTTONS = 11
 
 DEFAULT_HOLD_SECONDS = 3.0
 DEFAULT_STAT_CHECK_INTERVAL = 1.0
+DEFAULT_GRACEFUL_STOP_TIMEOUT = 5.0
+DEFAULT_TERM_STOP_TIMEOUT = 3.0
+DEFAULT_TMUX_SESSION = "joystick"
+DEFAULT_STOP_TMUX_SESSIONS = ("teamplayer", "joystick")
+DEFAULT_PIXI_ENV = "robot"
 
 _DISCONNECT_ERRNOS = frozenset({errno.ENODEV, errno.EIO, errno.EBADF, errno.ENXIO, errno.ENOENT})
 _JS_INDEX_RE = re.compile(r"js(\d+)$")
@@ -535,3 +544,372 @@ class JoystickReader:
                         events.append(parse_js_event(raw))
 
         return events
+
+
+def is_ros_software_cmdline(cmdline: list[str], workspace: Path) -> bool:
+    """Return True if a process ``cmdline`` belongs to running ROS 2 robot software.
+
+    Explicitly excludes ``rmw_zenohd``, the ROS 2 CLI daemon (``_ros2_daemon``),
+    and this monitor script itself.
+    """
+    if not cmdline:
+        return False
+
+    # Never stop Zenoh router, the ROS 2 CLI daemon, or this service script.
+    for arg in cmdline:
+        base = os.path.basename(arg)
+        if base == "rmw_zenohd" or arg == "rmw_zenoh_cpp" or "rmw_zenohd" in arg:
+            return False
+        if "_ros2_daemon" in arg or base == "joystick_service.py":
+            return False
+
+    # Match any ROS 2 node started with --ros-args.
+    if "--ros-args" in cmdline:
+        return True
+
+    # Match ros2 launch / ros2 run / ros2 bag commands (invoked directly or via python).
+    for idx in (0, 1):
+        if idx < len(cmdline) and os.path.basename(cmdline[idx]) == "ros2":
+            if idx + 1 < len(cmdline) and cmdline[idx + 1] in {"launch", "run", "bag"}:
+                return True
+
+    # Match executables or scripts invoked directly from this workspace's install tree.
+    install_prefix = str(workspace.resolve() / "install") + os.sep
+    for idx in (0, 1):
+        if idx < len(cmdline) and cmdline[idx].startswith(install_prefix):
+            return True
+
+    return False
+
+
+def find_ros_software_pids(
+    workspace: Path,
+    proc_root: Path = Path("/proc"),
+    own_pid: int | None = None,
+) -> list[int]:
+    """Scan ``/proc`` and return PIDs of running ROS 2 software processes."""
+    self_pid = os.getpid() if own_pid is None else own_pid
+    pids: list[int] = []
+
+    try:
+        entries = list(proc_root.iterdir())
+    except OSError as exc:
+        LOGGER.error("Failed to inspect %s for running ROS processes: %s", proc_root, exc)
+        return []
+
+    for entry in entries:
+        if not entry.name.isdigit():
+            continue
+        pid = int(entry.name)
+        if pid == self_pid:
+            continue
+        try:
+            raw_cmdline = (entry / "cmdline").read_bytes()
+        except OSError:
+            continue
+        if not raw_cmdline:
+            continue
+        cmdline = [part.decode("utf-8", errors="replace") for part in raw_cmdline.split(b"\x00") if part]
+        if is_ros_software_cmdline(cmdline, workspace):
+            pids.append(pid)
+
+    pids.sort()
+    return pids
+
+
+def resolve_pixi_binary(explicit_path: str | None = None) -> str | None:
+    """Locate the ``pixi`` executable, checking common systemd-omitted user locations."""
+    if explicit_path:
+        resolved = shutil.which(explicit_path)
+        return resolved if resolved is not None else (explicit_path if os.access(explicit_path, os.X_OK) else None)
+
+    found = shutil.which("pixi")
+    if found:
+        return found
+
+    for candidate in (Path.home() / ".pixi" / "bin" / "pixi", Path("/usr/local/bin/pixi")):
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+
+    return None
+
+
+def list_tmux_sessions(tmux_bin: str) -> list[str]:
+    """Return names of currently active tmux sessions, or ``[]`` if no server is running."""
+    result = subprocess.run(
+        [tmux_bin, "list-sessions", "-F", "#{session_name}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        stderr = result.stderr.strip().lower()
+        if "no server running" in stderr or "no such file or directory" in stderr or "error connecting to" in stderr:
+            return []
+        LOGGER.warning("tmux list-sessions failed (rc=%d): %s", result.returncode, result.stderr.strip())
+        return []
+    return [line.strip() for line in result.stdout.splitlines() if line.strip()]
+
+
+class SoftwareController:
+    """Starts joystick teleop software in tmux and stops all ROS software."""
+
+    def __init__(
+        self,
+        workspace: Path,
+        pixi_bin: str | None = None,
+        pixi_env: str = DEFAULT_PIXI_ENV,
+        tmux_bin: str | None = None,
+        tmux_session: str = DEFAULT_TMUX_SESSION,
+        stop_tmux_sessions: tuple[str, ...] = DEFAULT_STOP_TMUX_SESSIONS,
+        controller_type: str | None = None,
+        graceful_timeout: float = DEFAULT_GRACEFUL_STOP_TIMEOUT,
+        term_timeout: float = DEFAULT_TERM_STOP_TIMEOUT,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        self.workspace = workspace.resolve()
+        self.pixi_bin = pixi_bin
+        self.pixi_env = pixi_env
+        self.tmux_bin = tmux_bin
+        self.tmux_session = tmux_session
+        # Always include the configured joystick tmux session in the managed set.
+        managed = list(stop_tmux_sessions)
+        if tmux_session not in managed:
+            managed.append(tmux_session)
+        self.managed_tmux_sessions = tuple(managed)
+        self.controller_type = controller_type
+        self.graceful_timeout = graceful_timeout
+        self.term_timeout = term_timeout
+        self._clock = clock
+        self._sleep = sleep
+
+    def _get_tmux(self) -> str | None:
+        if self.tmux_bin:
+            return shutil.which(self.tmux_bin) or (self.tmux_bin if os.access(self.tmux_bin, os.X_OK) else None)
+        return shutil.which("tmux")
+
+    def _get_pixi(self) -> str | None:
+        return resolve_pixi_binary(self.pixi_bin)
+
+    def find_running_software(self) -> tuple[list[str], list[int]]:
+        """Return ``(running_managed_tmux_sessions, running_ros_pids)``."""
+        tmux = self._get_tmux()
+        running_sessions: list[str] = []
+        if tmux is not None:
+            active_sessions = set(list_tmux_sessions(tmux))
+            running_sessions = [name for name in self.managed_tmux_sessions if name in active_sessions]
+
+        ros_pids = find_ros_software_pids(self.workspace)
+        return running_sessions, ros_pids
+
+    def _build_launch_command(self, pixi: str, package: str, launch_file: str, extra_args: list[str]) -> str:
+        parts = [
+            pixi,
+            "run",
+            "--environment",
+            self.pixi_env,
+            "ros2",
+            "launch",
+            package,
+            launch_file,
+            *extra_args,
+        ]
+        quoted_cmd = " ".join(shlex.quote(part) for part in parts)
+        return f"cd {shlex.quote(str(self.workspace))} && {quoted_cmd}"
+
+    def start_joystick_software(self) -> bool:
+        """Start ``joystick_standalone.launch`` and ``robot_teleop.launch`` in tmux.
+
+        Skips launching if any managed tmux session or ROS 2 software process is
+        already running.
+        """
+        running_sessions, ros_pids = self.find_running_software()
+        if running_sessions or ros_pids:
+            LOGGER.warning(
+                "Skipping joystick software start because software is already running "
+                "(tmux sessions: %s, ROS PIDs: %s). Hold Stop combo first.",
+                running_sessions,
+                ros_pids,
+            )
+            return False
+
+        tmux = self._get_tmux()
+        if tmux is None:
+            LOGGER.error("Cannot start joystick software: 'tmux' executable not found")
+            return False
+
+        pixi = self._get_pixi()
+        if pixi is None:
+            LOGGER.error("Cannot start joystick software: 'pixi' executable not found")
+            return False
+
+        if not self.workspace.is_dir():
+            LOGGER.error("Cannot start joystick software: workspace directory does not exist: %s", self.workspace)
+            return False
+
+        standalone_cmd = self._build_launch_command(pixi, "bitbots_bringup", "joystick_standalone.launch", [])
+        teleop_args = [f"type:={self.controller_type}"] if self.controller_type else []
+        teleop_cmd = self._build_launch_command(pixi, "bitbots_teleop", "robot_teleop.launch", teleop_args)
+
+        LOGGER.info("Starting joystick software in tmux session '%s'", self.tmux_session)
+        session_created = False
+        try:
+            subprocess.run(
+                [tmux, "new-session", "-d", "-s", self.tmux_session, "-n", "standalone", "-c", str(self.workspace)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            session_created = True
+            subprocess.run(
+                [tmux, "send-keys", "-t", f"{self.tmux_session}:standalone", standalone_cmd, "Enter"],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            subprocess.run(
+                [tmux, "new-window", "-d", "-t", self.tmux_session, "-n", "teleop", "-c", str(self.workspace)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            subprocess.run(
+                [tmux, "send-keys", "-t", f"{self.tmux_session}:teleop", teleop_cmd, "Enter"],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+        except subprocess.CalledProcessError as exc:
+            LOGGER.error(
+                "Failed to launch joystick software in tmux session '%s' (rc=%d): %s",
+                self.tmux_session,
+                exc.returncode,
+                exc.stderr.strip(),
+            )
+            if session_created:
+                subprocess.run(
+                    [tmux, "kill-session", "-t", self.tmux_session],
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                )
+            return False
+
+        LOGGER.info(
+            "Joystick software started in tmux session '%s' (attach with: tmux attach-session -t %s)",
+            self.tmux_session,
+            self.tmux_session,
+        )
+        return True
+
+    def _send_ctrl_c_to_tmux_session(self, tmux: str, session_name: str) -> None:
+        panes_result = subprocess.run(
+            [tmux, "list-panes", "-s", "-t", session_name, "-F", "#{pane_id}"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if panes_result.returncode != 0:
+            return
+        for pane_id in panes_result.stdout.splitlines():
+            pane_id = pane_id.strip()
+            if pane_id:
+                subprocess.run(
+                    [tmux, "send-keys", "-t", pane_id, "C-c"],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+
+    def _signal_pids(self, pids: list[int], sig: signal.Signals) -> None:
+        for pid in pids:
+            try:
+                os.kill(pid, sig)
+            except ProcessLookupError:
+                continue
+            except PermissionError:
+                LOGGER.warning("Permission denied sending %s to PID %d", sig.name, pid)
+
+    def _wait_for_ros_pids_to_exit(self, timeout_s: float) -> list[int]:
+        deadline = self._clock() + timeout_s
+        while True:
+            remaining = find_ros_software_pids(self.workspace)
+            if not remaining:
+                return []
+            now = self._clock()
+            if now >= deadline:
+                return remaining
+            self._sleep(min(0.2, deadline - now))
+
+    def stop_all_software(self) -> bool:
+        """Gracefully stop managed tmux sessions and all ROS 2 software processes."""
+        tmux = self._get_tmux()
+        running_sessions: list[str] = []
+        if tmux is not None:
+            active = set(list_tmux_sessions(tmux))
+            running_sessions = [name for name in self.managed_tmux_sessions if name in active]
+
+        ros_pids = find_ros_software_pids(self.workspace)
+        if not running_sessions and not ros_pids:
+            LOGGER.info("Stop requested, but no managed tmux sessions or ROS 2 software processes are running")
+            return True
+
+        LOGGER.info(
+            "Stopping all software (tmux sessions: %s, ROS PIDs: %s)",
+            running_sessions,
+            ros_pids,
+        )
+
+        # 1. Request graceful shutdown via Ctrl-C in managed tmux panes and SIGINT to ROS processes.
+        if tmux is not None:
+            for session_name in running_sessions:
+                self._send_ctrl_c_to_tmux_session(tmux, session_name)
+
+        if ros_pids:
+            self._signal_pids(ros_pids, signal.SIGINT)
+            remaining = self._wait_for_ros_pids_to_exit(self.graceful_timeout)
+
+            # 2. Escalate survivors to SIGTERM.
+            if remaining:
+                LOGGER.warning("ROS PIDs %s did not exit after SIGINT; sending SIGTERM", remaining)
+                self._signal_pids(remaining, signal.SIGTERM)
+                remaining = self._wait_for_ros_pids_to_exit(self.term_timeout)
+
+            # 3. Force-kill anything still alive.
+            if remaining:
+                LOGGER.warning("ROS PIDs %s did not exit after SIGTERM; sending SIGKILL", remaining)
+                self._signal_pids(remaining, signal.SIGKILL)
+                remaining = self._wait_for_ros_pids_to_exit(1.0)
+                if remaining:
+                    LOGGER.error("ROS PIDs %s still alive after SIGKILL", remaining)
+
+        # 4. Clean up managed tmux sessions.
+        if tmux is not None:
+            still_active = set(list_tmux_sessions(tmux))
+            for session_name in running_sessions:
+                if session_name in still_active:
+                    kill_res = subprocess.run(
+                        [tmux, "kill-session", "-t", session_name],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    if kill_res.returncode != 0:
+                        LOGGER.warning(
+                            "Failed to kill tmux session '%s': %s",
+                            session_name,
+                            kill_res.stderr.strip(),
+                        )
+
+        leftover_sessions, leftover_pids = self.find_running_software()
+        if leftover_sessions or leftover_pids:
+            LOGGER.error(
+                "Some software remained running after stop (tmux sessions: %s, ROS PIDs: %s)",
+                leftover_sessions,
+                leftover_pids,
+            )
+            return False
+
+        LOGGER.info("All robot software stopped cleanly")
+        return True

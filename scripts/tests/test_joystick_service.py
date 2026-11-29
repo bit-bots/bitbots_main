@@ -2,9 +2,12 @@ import errno
 import importlib.util
 import os
 import select
+import signal
 import struct
+import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -457,3 +460,188 @@ class TestRumble:
         assert rumble.open_for_js("/dev/input/js0") is True
         assert rumble.play(*js.RUMBLE_HOLD_START) is False
         assert rumble.available is False
+
+
+class TestProcessDetection:
+    @pytest.mark.parametrize(
+        "cmdline",
+        [
+            ["/env/bin/python3", "/env/bin/ros2", "launch", "bitbots_bringup", "teamplayer.launch"],
+            ["ros2", "launch", "bitbots_bringup", "joystick_standalone.launch"],
+            ["/env/bin/python3", "/env/bin/ros2", "run", "bitbots_teleop", "joy_node"],
+            ["ros2", "bag", "record", "-a"],
+            ["/env/lib/joy_linux/joy_linux_node", "--ros-args", "-r", "__node:=joy_node"],
+            ["/ws/install/bitbots_hcm/lib/bitbots_hcm/hcm"],
+            ["/env/bin/python3", "/ws/install/bitbots_teleop/lib/bitbots_teleop/joy_node"],
+        ],
+    )
+    def test_identifies_ros_software_cmdlines(self, cmdline):
+        assert js.is_ros_software_cmdline(cmdline, Path("/ws")) is True
+
+    @pytest.mark.parametrize(
+        "cmdline",
+        [
+            [],
+            ["/env/lib/rmw_zenoh_cpp/rmw_zenohd"],
+            ["/env/bin/python3", "/env/bin/ros2", "run", "rmw_zenoh_cpp", "rmw_zenohd"],
+            ["/env/bin/python3", "-c", "from ros2cli.daemon.daemonize import main; # _ros2_daemon"],
+            ["/env/bin/python3", "/env/bin/ros2", "topic", "list"],
+            ["/usr/bin/python3", "/ws/scripts/joystick_service.py", "--device", "auto"],
+            ["/bin/bash"],
+            ["tmux", "new-session"],
+        ],
+    )
+    def test_excludes_zenoh_daemon_self_and_non_ros_processes(self, cmdline):
+        assert js.is_ros_software_cmdline(cmdline, Path("/ws")) is False
+
+    def test_find_ros_software_pids_scans_proc(self, tmp_path):
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        proc = tmp_path / "proc"
+        proc.mkdir()
+
+        def _add_proc(pid: int, argv: list[str]) -> None:
+            pdir = proc / str(pid)
+            pdir.mkdir()
+            (pdir / "cmdline").write_bytes(b"\x00".join(a.encode() for a in argv) + (b"\x00" if argv else b""))
+
+        _add_proc(100, ["/bin/bash"])
+        _add_proc(200, ["/env/lib/rmw_zenoh_cpp/rmw_zenohd"])
+        _add_proc(300, ["/env/bin/python3", "/env/bin/ros2", "launch", "bitbots_bringup", "teamplayer.launch"])
+        _add_proc(400, ["/env/lib/joy_linux/joy_linux_node", "--ros-args"])
+        _add_proc(500, ["/usr/bin/python3", str(ws / "scripts" / "joystick_service.py")])
+        _add_proc(600, [])  # zombie/kernel thread
+        (proc / "self").mkdir()  # non-numeric dir ignored
+
+        assert js.find_ros_software_pids(ws, proc_root=proc, own_pid=300) == [400]
+        assert js.find_ros_software_pids(ws, proc_root=proc, own_pid=999) == [300, 400]
+
+
+class TestSoftwareController:
+    def test_start_launches_standalone_and_teleop_in_tmux(self, tmp_path, monkeypatch):
+        calls: list[list[str]] = []
+
+        def _fake_run(cmd, **_kwargs):
+            calls.append(cmd)
+            if cmd[1] == "list-sessions":
+                return SimpleNamespace(returncode=1, stdout="", stderr="no server running on /tmp/tmux-1000/default")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        monkeypatch.setattr(subprocess, "run", _fake_run)
+        monkeypatch.setattr(js, "find_ros_software_pids", lambda _ws: [])
+
+        controller = js.SoftwareController(
+            workspace=tmp_path,
+            pixi_bin="/usr/local/bin/pixi",
+            pixi_env="robot",
+            tmux_bin="/usr/bin/tmux",
+            tmux_session="joystick",
+            controller_type="xbox",
+        )
+        monkeypatch.setattr(os, "access", lambda _p, _m: True)
+        monkeypatch.setattr(js.shutil, "which", lambda p: p)
+
+        assert controller.start_joystick_software() is True
+        tmux_cmds = [c for c in calls if c[1] != "list-sessions"]
+        assert tmux_cmds[0][:5] == ["/usr/bin/tmux", "new-session", "-d", "-s", "joystick"]
+        assert tmux_cmds[1][:4] == ["/usr/bin/tmux", "send-keys", "-t", "joystick:standalone"]
+        assert "joystick_standalone.launch" in tmux_cmds[1][4]
+        assert "--environment robot" in tmux_cmds[1][4]
+        assert tmux_cmds[2][:5] == ["/usr/bin/tmux", "new-window", "-d", "-t", "joystick"]
+        assert tmux_cmds[3][:4] == ["/usr/bin/tmux", "send-keys", "-t", "joystick:teleop"]
+        assert "robot_teleop.launch" in tmux_cmds[3][4]
+        assert "type:=xbox" in tmux_cmds[3][4]
+
+    def test_start_skips_when_tmux_session_already_running(self, tmp_path, monkeypatch):
+        def _fake_run(cmd, **_kwargs):
+            if cmd[1] == "list-sessions":
+                return SimpleNamespace(returncode=0, stdout="teamplayer\n", stderr="")
+            raise AssertionError(f"Unexpected command {cmd}")
+
+        monkeypatch.setattr(subprocess, "run", _fake_run)
+        monkeypatch.setattr(js, "find_ros_software_pids", lambda _ws: [])
+        monkeypatch.setattr(js.shutil, "which", lambda p: p)
+
+        controller = js.SoftwareController(workspace=tmp_path, pixi_bin="/bin/pixi", tmux_bin="/usr/bin/tmux")
+        assert controller.start_joystick_software() is False
+
+    def test_start_skips_when_ros_pids_already_running(self, tmp_path, monkeypatch):
+        def _fake_run(cmd, **_kwargs):
+            if cmd[1] == "list-sessions":
+                return SimpleNamespace(returncode=1, stdout="", stderr="no server running")
+            raise AssertionError(f"Unexpected command {cmd}")
+
+        monkeypatch.setattr(subprocess, "run", _fake_run)
+        monkeypatch.setattr(js, "find_ros_software_pids", lambda _ws: [1234])
+        monkeypatch.setattr(js.shutil, "which", lambda p: p)
+
+        controller = js.SoftwareController(workspace=tmp_path, pixi_bin="/bin/pixi", tmux_bin="/usr/bin/tmux")
+        assert controller.start_joystick_software() is False
+
+    def test_start_cleans_up_partial_session_on_failure(self, tmp_path, monkeypatch):
+        calls: list[list[str]] = []
+
+        def _fake_run(cmd, **kwargs):
+            calls.append(cmd)
+            if cmd[1] == "list-sessions":
+                return SimpleNamespace(returncode=1, stdout="", stderr="no server running")
+            if cmd[1] == "new-window":
+                raise subprocess.CalledProcessError(1, cmd, stderr="boom")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        monkeypatch.setattr(subprocess, "run", _fake_run)
+        monkeypatch.setattr(js, "find_ros_software_pids", lambda _ws: [])
+        monkeypatch.setattr(js.shutil, "which", lambda p: p)
+
+        controller = js.SoftwareController(workspace=tmp_path, pixi_bin="/bin/pixi", tmux_bin="/usr/bin/tmux")
+        assert controller.start_joystick_software() is False
+        assert any(c[1] == "kill-session" and "joystick" in c for c in calls)
+
+    def test_stop_all_software_escalates_signals_and_kills_tmux(self, tmp_path, monkeypatch):
+        clock = FakeClock(0.0)
+        sent_signals: list[tuple[int, signal.Signals]] = []
+        tmux_calls: list[list[str]] = []
+        sessions_alive = {"teamplayer", "joystick", "unrelated"}
+        # PID 101 exits after SIGINT, PID 102 exits after SIGTERM, PID 103 needs SIGKILL.
+        alive_pids = {101, 102, 103}
+
+        def _fake_run(cmd, **_kwargs):
+            tmux_calls.append(cmd)
+            subcmd = cmd[1]
+            if subcmd == "list-sessions":
+                return SimpleNamespace(returncode=0, stdout="\n".join(sorted(sessions_alive)) + "\n", stderr="")
+            if subcmd == "list-panes":
+                return SimpleNamespace(returncode=0, stdout="%1\n", stderr="")
+            if subcmd == "kill-session":
+                sessions_alive.discard(cmd[3])
+                return SimpleNamespace(returncode=0, stdout="", stderr="")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        def _fake_kill(pid: int, sig: signal.Signals):
+            sent_signals.append((pid, sig))
+            if pid == 101 and sig == signal.SIGINT:
+                alive_pids.discard(101)
+            elif pid == 102 and sig == signal.SIGTERM:
+                alive_pids.discard(102)
+            elif pid == 103 and sig == signal.SIGKILL:
+                alive_pids.discard(103)
+
+        monkeypatch.setattr(subprocess, "run", _fake_run)
+        monkeypatch.setattr(os, "kill", _fake_kill)
+        monkeypatch.setattr(js, "find_ros_software_pids", lambda _ws: sorted(alive_pids))
+        monkeypatch.setattr(js.shutil, "which", lambda p: p)
+
+        controller = js.SoftwareController(
+            workspace=tmp_path,
+            pixi_bin="/bin/pixi",
+            tmux_bin="/usr/bin/tmux",
+            graceful_timeout=1.0,
+            term_timeout=1.0,
+            clock=clock,
+            sleep=clock.advance,
+        )
+        assert controller.stop_all_software() is True
+        assert (101, signal.SIGINT) in sent_signals
+        assert (102, signal.SIGTERM) in sent_signals
+        assert (103, signal.SIGKILL) in sent_signals
+        assert sessions_alive == {"unrelated"}
