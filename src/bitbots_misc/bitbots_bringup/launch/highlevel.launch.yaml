@@ -1,6 +1,6 @@
-# High level software: game controller, team communication, vision with inverse perspective mapping, world model,
+# High level software: game controller (with the player state), team communication, vision with inverse perspective mapping, world model,
 # localization, path planning, behavior.
-# Not ported yet (see docs/migration.md): camera driver, player state, whistle detector, audio, workspace status.
+# Not ported yet (see docs/migration.md): camera driver, whistle detector, audio, workspace status.
 args:
   sim: {default: "false", description: Use simulation time}
   behavior: {default: "true", description: Start the behavior}
@@ -17,6 +17,10 @@ env:
 actions:
   - include:
       file: $(find game_controller_hsl)/launch/game_controller.launch.yaml
+      args: {sim: $(arg sim)}
+      if: $(arg game_controller)
+  - include:
+      file: $(find bitbots_player_state)/launch/player_state_aggregator.launch.yaml
       args: {sim: $(arg sim)}
       if: $(arg game_controller)
   - include:

@@ -1,0 +1,11 @@
+# Aggregates the robot state (fallen, pose, ball) into the response for the game controller
+args:
+  sim: {default: "false", description: Use simulation time}
+  config: {default: $(find bitbots_player_state)/config/player_state_aggregator.yaml, description: Configuration file}
+env:
+  BB_USE_SIM_TIME: $(arg sim)
+actions:
+  - node:
+      name: player_state_aggregator
+      python: bitbots_player_state.player_state_aggregator
+      params: [$(arg config)]
