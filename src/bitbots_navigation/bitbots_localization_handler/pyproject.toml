@@ -1,0 +1,13 @@
+[project]
+name = "bitbots_localization_handler"
+version = "1.0.0"
+description = "Initializes and pauses the localization depending on the game state and falls (DSD)"
+requires-python = ">=3.12"
+dependencies = ["bitbots_core", "bitbots_blackboard", "dynamic_stack_decider", "numpy", "jaxtyping"]
+
+[project.scripts]
+localization_handler = "bitbots_localization_handler.localization_handler:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"

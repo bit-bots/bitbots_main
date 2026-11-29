@@ -1,0 +1,25 @@
+#InitSet
+$SecondaryStateDecider
+    PENALTYSHOOT --> $SecondaryStateTeamDecider
+        OUR --> @InitPenaltyKick, @DoNothing   // Init as goalie
+        ELSE --> @InitGoal, @DoNothing   // Init as kicker
+    ELSE --> @DoNothing
+
+-->Localization
+$GettingUpState
+    YES --> @LocalizationStop, @DoNothing
+    GOTUP --> @LocalizationStart, @DoNothing
+    NO --> $CheckGameStateReceived
+        NO_GAMESTATE_INIT --> @InitSide, @DoNothing
+        DO_NOTHING --> @DoNothing
+        GAMESTATE_RECEIVED --> $CheckPenalized
+            YES --> @LocalizationStop, @DoNothing
+            JUST_UNPENALIZED --> @InitSide, @LocalizationStart, @DoNothing
+            PENALIZED_IN_PLACE --> @DoNothing
+            NO --> $InitialToReady
+                YES --> @InitSide, @DoNothing
+                NO --> $GameStateDecider
+                    SET --> $WhistleDetected
+                        NOT_DETECTED --> #InitSet
+                        DETECTED --> @DoNothing
+                    ELSE --> @DoNothing

@@ -1,5 +1,5 @@
-# Self localization (particle filter). The localization handler is started by the ROS 2 launch files until
-# bitbots_localization_handler is ported.
+# Self localization (particle filter) with the localization handler (initializes the filter depending on the game
+# state, pauses it after falls).
 args:
   tf_prefix: {default: "", description: Prefix of the tf frames (multi robot simulation)}
   sim: {default: "false", description: "true: activates simulation time"}
@@ -17,3 +17,6 @@ actions:
             map_frame: $(arg tf_prefix)map
             publishing_frame: $(arg tf_prefix)localization_raw
       respawn: true
+  - node:
+      name: bitbots_localization_handler
+      python: bitbots_localization_handler.localization_handler
