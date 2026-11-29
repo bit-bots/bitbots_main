@@ -1,0 +1,10 @@
+[project]
+name = "bitbots_blackboard"
+version = "1.0.0"
+description = "Blackboard of the behavior: capsules for the game state, world model, team data, pathfinding, kicks, animations"
+requires-python = ">=3.12"
+dependencies = ["bitbots_core", "bitbots_utils", "numpy", "scipy", "pillow", "transforms3d", "jaxtyping", "beartype"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
