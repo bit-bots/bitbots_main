@@ -200,4 +200,12 @@ piplus_amp_walk_node:
       min: [-1.0, -1.0, -1.0]
       max: [2.0, 1.0, 1.0]
 
+    stop:
+      # When the command changes to zero, the policy first gets this small command
+      # (vx, vy, wz) until the gait clock moved by settle_cycles. Then it gets the
+      # zero command and the stand flag. Each value of the command that is 1e-3 or
+      # more counts as non-zero. settle_cycles 0.0 sets the function to off.
+      settle_command: [0.01, 0.0, 0.0]
+      settle_cycles: 1.0
+
     providers: ["CPUExecutionProvider"]

@@ -32,6 +32,49 @@ def stand_flag(command: np.ndarray) -> np.ndarray:
     return np.array([1.0 if is_standing(command) else 0.0], dtype=np.float32)
 
 
+class StopSettle:
+    """Delays the full stop of the walk policy by some gait cycles.
+
+    When the requested velocity command changes to zero, this class gives a very
+    small non-zero command until the gait clock moved by settle_cycles. Thus the
+    policy takes some more steps almost in place before the stand flag becomes 1.
+    The goal is a standing pose that is nearer to the default pose.
+
+    The small command applies only after a non-zero command. After reset(), a
+    zero command stays zero. A new non-zero command stops the sequence. The next
+    stop starts a full sequence again. settle_cycles 0 sets the function to off.
+    """
+
+    def __init__(self, settle_command: Sequence[float], settle_cycles: float):
+        self._settle_command = np.asarray(settle_command, dtype=np.float32)
+        assert self._settle_command.shape == (3,), "The settle command must have 3 values (vx, vy, wz)"
+        assert settle_cycles >= 0.0, "The number of settle cycles must not be negative"
+        assert settle_cycles == 0.0 or not is_standing(self._settle_command), (
+            "The settle command must not be a stop command"
+        )
+        self._settle_cycles = float(settle_cycles)
+        self.reset()
+
+    def reset(self) -> None:
+        self._remaining_cycles = 0.0
+        self._settling = False
+
+    def apply(self, command: np.ndarray) -> np.ndarray:
+        """Returns the command that the policy and the gait clock get in this step."""
+        if not is_standing(command):
+            self._remaining_cycles = self._settle_cycles
+            self._settling = False
+            return command
+        # The tolerance prevents an extra step because of rounding errors
+        self._settling = self._remaining_cycles > 1e-6
+        return self._settle_command.copy() if self._settling else command
+
+    def advance(self, phase_step: float) -> None:
+        """Counts the phase step (in gait cycles) of a step with the small command."""
+        if self._settling:
+            self._remaining_cycles -= phase_step
+
+
 def walk_observation(
     gyro: np.ndarray,
     gravity: np.ndarray,

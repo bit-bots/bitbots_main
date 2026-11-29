@@ -8,7 +8,7 @@ from bitbots_rl_motion.handlers.gyro_handler import GyroHandler
 from bitbots_rl_motion.handlers.joint_handler import JointHandler
 from bitbots_rl_motion.handlers.robot_state_handler import RobotStateHandler
 from bitbots_rl_motion.nodes.rl_node import RLNode, create_main
-from bitbots_rl_motion.piplus_amp_utils import ActionLimiter, is_standing, walk_observation
+from bitbots_rl_motion.piplus_amp_utils import ActionLimiter, StopSettle, is_standing, walk_observation
 
 
 class PiplusAmpWalkNode(RLNode):
@@ -19,6 +19,9 @@ class PiplusAmpWalkNode(RLNode):
     as it did in the training environment. The observation is one frame
     without history. It also contains the full last action (joints and clock)
     and a stand flag that is 1 when the velocity command is zero.
+
+    When the command changes to zero, the node first gives a very small non-zero
+    command for some gait cycles (StopSettle). Then it gives the zero command.
 
     The policy was trained to stand still at a zero command. Thus, like the
     walk_node, this node runs the policy in all walkable robot states, also at
@@ -36,6 +39,8 @@ class PiplusAmpWalkNode(RLNode):
         self.declare_parameter("gait.initial_phase", 0.0)
         self.declare_parameter("command.min", [-1.0, -1.0, -1.0])
         self.declare_parameter("command.max", [1.0, 1.0, 1.0])
+        self.declare_parameter("stop.settle_command", [0.01, 0.0, 0.0])
+        self.declare_parameter("stop.settle_cycles", 1.0)
         number_of_joints = len(self.get_parameter("joints.ordered_relevant_joint_names").value)
         self.declare_parameter("joints.position_limits_lower", [-1e6] * number_of_joints)
         self.declare_parameter("joints.position_limits_upper", [1e6] * number_of_joints)
@@ -47,6 +52,10 @@ class PiplusAmpWalkNode(RLNode):
         self._command_max = np.array(self.get_parameter("command.max").value, dtype=np.float32)
         # Command of the current step. The gait clock uses it after the inference.
         self._current_command = np.zeros(3, dtype=np.float32)
+        self._stop_settle = StopSettle(
+            self.get_parameter("stop.settle_command").value,
+            float(self.get_parameter("stop.settle_cycles").value),
+        )
 
         self._action_limiter = ActionLimiter(
             self.get_parameter("joints.position_limits_lower").value,
@@ -85,7 +94,7 @@ class PiplusAmpWalkNode(RLNode):
 
     # observations
     def obs(self):
-        self._current_command = self._get_command()
+        self._current_command = self._stop_settle.apply(self._get_command())
         return walk_observation(
             self._gyro_handler.get_gyro(),
             self._gravity_handler.get_gravity(),
@@ -128,11 +137,15 @@ class PiplusAmpWalkNode(RLNode):
         self._previous_action.set_previous_action(np.zeros(self._number_of_joints + 1, dtype=np.float32))
         self._last_action = np.zeros(self._number_of_joints + 1, dtype=np.float32)
         self._gait_clock.reset()
+        self._stop_settle.reset()
 
     def _phase_update_hook(self):
         # Apply the frequency action of this step after the observation of this step.
         # At a zero command, the clock stops at the next double support phase.
         self._gait_clock.advance(float(self._last_action[self._number_of_joints]), is_standing(self._current_command))
+        self._stop_settle.advance(
+            self._gait_clock.get_frequency() * float(self.get_parameter("phase.control_dt").value)
+        )
 
 
 main = create_main(PiplusAmpWalkNode)

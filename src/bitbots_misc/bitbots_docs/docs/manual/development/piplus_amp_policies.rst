@@ -199,6 +199,21 @@ The node uses the clipped command of the same step for the observation and for t
 At each start of the policy, the phase is set to ``gait.initial_phase`` and the last action is set to zero.
 The training starts each episode with a random phase.
 
+Stop sequence
+-------------
+
+When the velocity command changes to zero, the node does not give the zero command immediately.
+It gives the small command ``stop.settle_command`` (0.01 m/s forward) until the gait clock moved by
+``stop.settle_cycles`` (one gait cycle). The stand flag is 0 during this time.
+Then the node gives the zero command, and the clock stops as described above, at the next double support phase.
+The goal is a standing pose that is nearer to the default pose (``walkready_state``).
+The training does not contain this sequence.
+
+* The sequence starts only after a non-zero command. At the start of the policy, a zero command stays zero.
+* A new non-zero command stops the sequence immediately.
+* ``stop.settle_cycles`` 0.0 sets the function to off.
+* The full stop comes later by the time of the sequence, which depends on the gait frequency.
+
 Start and stop
 --------------
 

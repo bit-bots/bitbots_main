@@ -17,6 +17,7 @@ from bitbots_rl_motion.handlers.gait_clock_handler import GaitClockHandler
 from bitbots_rl_motion.history_buffer import HistoryBuffer
 from bitbots_rl_motion.piplus_amp_utils import (
     ActionLimiter,
+    StopSettle,
     bounded_ball_position,
     is_standing,
     kick_frame,
@@ -316,6 +317,72 @@ def test_stand_threshold_of_the_clock_and_the_flag_agree():
         assert is_standing(command) == bool(stand_flag(command)[0])
     assert is_standing(np.array([5e-4, 0.0, -5e-4]))
     assert not is_standing(np.array([0.0, 2e-3, 0.0]))
+
+
+# --- stop sequence
+
+STOP = np.zeros(3, dtype=np.float32)
+WALK = np.array([0.5, 0.0, 0.0], dtype=np.float32)
+SETTLE = np.array([0.01, 0.0, 0.0], dtype=np.float32)
+
+
+def run_stop(settle: StopSettle, phase_step: float, steps: int) -> list[np.ndarray]:
+    commands = []
+    for _ in range(steps):
+        commands.append(settle.apply(STOP))
+        settle.advance(phase_step)
+    return commands
+
+
+def test_stop_gives_the_small_command_for_one_gait_cycle():
+    settle = StopSettle(SETTLE.tolist(), 1.0)
+    np.testing.assert_array_equal(settle.apply(WALK), WALK)
+    settle.advance(0.03)
+    # 0.02 cycles for each step: 50 steps are one cycle
+    commands = run_stop(settle, 0.02, 80)
+    for command in commands[:50]:
+        np.testing.assert_array_equal(command, SETTLE)
+        assert not is_standing(command)
+    for command in commands[50:]:
+        np.testing.assert_array_equal(command, STOP)
+
+
+def test_stop_without_previous_walk_stays_zero():
+    settle = StopSettle(SETTLE.tolist(), 1.0)
+    np.testing.assert_array_equal(settle.apply(STOP), STOP)
+    settle.apply(WALK)
+    settle.reset()
+    np.testing.assert_array_equal(settle.apply(STOP), STOP)
+
+
+def test_walk_command_during_the_stop_sequence_restarts_it():
+    settle = StopSettle(SETTLE.tolist(), 1.0)
+    settle.apply(WALK)
+    run_stop(settle, 0.02, 30)
+    np.testing.assert_array_equal(settle.apply(WALK), WALK)
+    settle.advance(0.5)  # a walk step must not count
+    commands = run_stop(settle, 0.02, 51)
+    np.testing.assert_array_equal(commands[49], SETTLE)
+    np.testing.assert_array_equal(commands[50], STOP)
+
+
+def test_stop_sequence_can_be_off():
+    settle = StopSettle(SETTLE.tolist(), 0.0)
+    settle.apply(WALK)
+    np.testing.assert_array_equal(settle.apply(STOP), STOP)
+
+
+def test_settle_command_must_not_be_a_stop_command():
+    with pytest.raises(AssertionError):
+        StopSettle([5e-4, 0.0, 0.0], 1.0)
+
+
+def test_config_settle_command_keeps_the_clock_running():
+    with open(PACKAGE_ROOT / "configs" / "piplus_amp_walk_model.yaml") as f:
+        stop = yaml.safe_load(f)["piplus_amp_walk_node"]["ros__parameters"]["stop"]
+    settle = StopSettle(stop["settle_command"], stop["settle_cycles"])
+    settle.apply(WALK)
+    assert not is_standing(settle.apply(STOP))
 
 
 # --- kick command and safety limits
