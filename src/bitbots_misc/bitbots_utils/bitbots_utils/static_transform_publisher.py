@@ -1,15 +1,14 @@
 """Publishes a static transform (like ``tf2_ros static_transform_publisher``).
 
-    python -m bitbots_utils.static_transform_publisher --frame-id map --child-frame-id odom [--x 0 --y 0 --z 0]
-        [--roll 0 --pitch 0 --yaw 0]
+python -m bitbots_utils.static_transform_publisher --frame-id map --child-frame-id odom [--x 0 --y 0 --z 0]
+    [--roll 0 --pitch 0 --yaw 0]
 """
 
 import argparse
 
+from bitbots_core import Node
 from bitbots_core.msgs.geometry_msgs import TransformStamped
 from bitbots_core.msgs.std_msgs import Header
-
-from bitbots_core import Node
 from bitbots_utils.transforms import quaternion_from_euler
 
 
