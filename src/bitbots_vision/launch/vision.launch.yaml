@@ -1,0 +1,14 @@
+# RF-DETR vision (balls, robots, goal posts, line mask). The camera driver (ZED) is not ported yet.
+args:
+  sim: {default: "false", description: Use simulation time}
+  debug: {default: "false", description: Publish the debug image}
+env:
+  BB_USE_SIM_TIME: $(arg sim)
+actions:
+  - node:
+      name: bitbots_vision
+      exec: vision
+      params:
+        - $(find bitbots_vision)/config/visionparams.yaml
+        - {components.debug_active: $(arg debug)}
+      respawn: true

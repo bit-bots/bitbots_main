@@ -1,0 +1,23 @@
+[package]
+name = "bitbots_vision"
+description = "RF-DETR vision: balls, robots, goal posts and the line segmentation mask"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "vision"
+path = "src/main.rs"
+
+[dependencies]
+bitbots_core.workspace = true
+tokio.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+serde_yaml_ng.workspace = true
+libc = "0.2"
+# ONNX Runtime, loaded at runtime from the pixi environment (the Bit-Bots build with the WebGPU provider), no download
+ort = { version = "=2.0.0-rc.10", default-features = false, features = ["load-dynamic", "std", "cuda", "tensorrt", "webgpu"] }
+
+[dev-dependencies]
+serde_json.workspace = true
