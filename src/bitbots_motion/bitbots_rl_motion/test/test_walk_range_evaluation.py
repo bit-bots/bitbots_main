@@ -39,11 +39,26 @@ from bitbots_rl_motion.evaluation.sweep import (
 from rich.console import Console
 
 PACKAGE_DIR = Path(__file__).resolve().parent.parent
+AMP_CONFIG = PACKAGE_DIR / "configs" / "piplus_amp_walk_model.yaml"
 PLAYGROUND_CONFIG = PACKAGE_DIR / "configs" / "playground_walk_model.yaml"
 MJLAB_CONFIG = PACKAGE_DIR / "configs" / "mjlab_walk_model.yaml"
 
 
-def test_load_playground_and_mjlab_configs() -> None:
+def test_load_all_walk_configs() -> None:
+    default_cfg = load_walk_policy_config()
+    assert default_cfg.policy_type == "piplus_amp_walk_node"
+    assert default_cfg.config_path.name == AMP_CONFIG.name
+
+    amp = load_walk_policy_config(AMP_CONFIG)
+    assert amp.policy_type == "piplus_amp_walk_node"
+    assert amp.num_joints == 20
+    assert amp.expected_obs_dim == 73
+    assert amp.expected_action_dim == 21
+    assert amp.amp_params is not None
+    assert amp.model_path.is_file()
+    runner_amp = WalkPolicyRunner(amp)
+    assert runner_amp.config.expected_action_dim == 21
+
     pg = load_walk_policy_config(PLAYGROUND_CONFIG)
     assert pg.policy_type == "walk_node"
     assert pg.num_joints == 12
@@ -59,6 +74,60 @@ def test_load_playground_and_mjlab_configs() -> None:
     assert mj.model_path.is_file()
     runner_mj = WalkPolicyRunner(mj)
     assert runner_mj.config.expected_action_dim == 20
+
+
+def test_amp_runner_state_snapshot_and_command_clipping() -> None:
+    amp = load_walk_policy_config(AMP_CONFIG)
+    assert amp.amp_params is not None
+
+    gyro = np.zeros(3, dtype=np.float32)
+    grav = np.array([0.0, 0.0, -1.0], dtype=np.float32)
+    qpos = amp.walkready_state.copy()
+    qvel = np.zeros(amp.num_joints, dtype=np.float32)
+
+    # Verify snapshot/restore reproduces exact sequence (including gait clock and stop-settle state).
+    runner = WalkPolicyRunner(amp, clip_command=False)
+    for _ in range(5):
+        runner.step(gyro, grav, qpos, qvel, (0.6, 0.0, 0.0))
+    # Transition into stop-settle phase, then snapshot mid-settle.
+    runner.step(gyro, grav, qpos, qvel, (0.0, 0.0, 0.0))
+    snap = runner.get_state()
+    assert snap.stop_settle_settling
+    assert snap.gait_clock_phase is not None
+
+    seq_a = [runner.step(gyro, grav, qpos, qvel, (0.0, 0.0, 0.0)) for _ in range(4)]
+    runner.set_state(snap)
+    seq_b = [runner.step(gyro, grav, qpos, qvel, (0.0, 0.0, 0.0)) for _ in range(4)]
+    for a, b in zip(seq_a, seq_b):
+        np.testing.assert_array_equal(a, b)
+
+    # Verify clip_command clips commands outside command.min/max to match the clamped command.
+    clipped_runner = WalkPolicyRunner(amp, clip_command=True)
+    unclipped_runner = WalkPolicyRunner(amp, clip_command=False)
+    max_vy = float(amp.amp_params.command_max[1])
+    target_from_excess_clipped = clipped_runner.step(gyro, grav, qpos, qvel, (0.0, max_vy + 1.0, 0.0))
+    target_from_bound_unclipped = unclipped_runner.step(gyro, grav, qpos, qvel, (0.0, max_vy, 0.0))
+    np.testing.assert_allclose(target_from_excess_clipped, target_from_bound_unclipped, atol=1e-6)
+
+    unclipped_runner.reset()
+    target_from_excess_unclipped = unclipped_runner.step(gyro, grav, qpos, qvel, (0.0, max_vy + 1.0, 0.0))
+    assert not np.allclose(target_from_excess_unclipped, target_from_bound_unclipped)
+
+
+def test_amp_headless_sim_settle_determinism_and_velocity() -> None:
+    cfg = load_walk_policy_config(AMP_CONFIG)
+    sim = HeadlessWalkSim(cfg)
+    snapshot = sim.prepare_stance(StanceSpec(name="walkready", settle_duration=1.0))
+
+    assert snapshot.settled_base_z > 0.28
+    assert snapshot.settled_tilt_deg < 30.0
+
+    r1 = sim.evaluate(snapshot, (1.0, 0.0, 0.0), eval_duration=2.0, warmup_duration=0.8)
+    r2 = sim.evaluate(snapshot, (1.0, 0.0, 0.0), eval_duration=2.0, warmup_duration=0.8)
+    assert r1.survived and r2.survived
+    assert r1.actual_vel is not None and r2.actual_vel is not None
+    assert r1.actual_vel == pytest.approx(r2.actual_vel, abs=1e-6)
+    assert r1.actual_vel[0] > 0.6
 
 
 def test_load_policy_config_validation_errors(tmp_path: Path) -> None:

@@ -49,6 +49,13 @@ def print_summary(result: BenchmarkResult, console: Console | None = None) -> No
         f"z<{result.fall_criteria.min_base_height:.2f} m, "
         f"body_contact={result.fall_criteria.detect_non_foot_contact}",
     ]
+    if result.policy_config.amp_params is not None:
+        amp = result.policy_config.amp_params
+        clip_status = "enabled" if result.sweep_config.clip_command else "disabled (measuring raw policy)"
+        meta_lines.append(
+            f"[bold]Command clip:[/bold] {clip_status} "
+            f"(YAML bounds: min={amp.command_min.tolist()}, max={amp.command_max.tolist()})"
+        )
     out.print(Panel("\n".join(meta_lines), title="RL Walk Range Measurement", expand=False))
 
     table = Table(show_header=True, header_style="bold cyan")
@@ -101,6 +108,12 @@ def result_to_dict(result: BenchmarkResult) -> dict[str, Any]:
             "control_dt": result.policy_config.control_dt,
             "use_phase": result.policy_config.use_phase,
             "gait_frequency": result.policy_config.gait_frequency,
+            "amp_command_min": None
+            if result.policy_config.amp_params is None
+            else result.policy_config.amp_params.command_min.tolist(),
+            "amp_command_max": None
+            if result.policy_config.amp_params is None
+            else result.policy_config.amp_params.command_max.tolist(),
             "elapsed_wall_sec": result.elapsed_wall_sec,
         },
         "stance": {

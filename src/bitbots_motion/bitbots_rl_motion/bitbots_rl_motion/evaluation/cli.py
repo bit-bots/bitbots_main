@@ -57,7 +57,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--config",
         type=Path,
         default=None,
-        help="Path to walk policy ROS parameter YAML (defaults to bitbots_rl_motion playground_walk_model.yaml).",
+        help="Path to walk policy ROS parameter YAML (defaults to bitbots_rl_motion piplus_amp_walk_model.yaml).",
     )
     policy_group.add_argument(
         "--model",
@@ -76,6 +76,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
         type=Path,
         default=None,
         help="Optional path to robot MuJoCo XML (defaults to pi_plus.xml from bitbots_mujoco_sim).",
+    )
+    policy_group.add_argument(
+        "--clip-command",
+        action="store_true",
+        help=(
+            "Clip swept cmd_vel to the policy YAML command.min/max limits (for policies that define them, "
+            "such as piplus_amp_walk_node). Disabled by default so the full policy range can be measured."
+        ),
     )
 
     stance_group = parser.add_argument_group("starting stance")
@@ -129,8 +137,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     sweep_group.add_argument(
         "--linear-max",
         type=float,
-        default=2.0,
-        help="Upper search bound for linear rays in m/s (default: 2.0).",
+        default=3.0,
+        help="Upper search bound for linear rays in m/s (default: 3.0).",
     )
     sweep_group.add_argument(
         "--linear-step",
@@ -147,8 +155,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     sweep_group.add_argument(
         "--angular-max",
         type=float,
-        default=4.0,
-        help="Upper search bound for angular rays in rad/s (default: 4.0).",
+        default=5.0,
+        help="Upper search bound for angular rays in rad/s (default: 5.0).",
     )
     sweep_group.add_argument(
         "--angular-step",
@@ -318,6 +326,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         trials_per_point=args.trials,
         base_seed=args.seed,
         workers=args.workers,
+        clip_command=args.clip_command,
     )
 
     def _on_progress(done: int, total: int, ray_res: RayResult) -> None:

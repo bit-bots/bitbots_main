@@ -1,6 +1,7 @@
 """Offline MuJoCo evaluation tooling for RL walk policies."""
 
 from bitbots_rl_motion.evaluation.policy import (
+    AmpWalkParams,
     NonFinitePolicyError,
     PolicyType,
     WalkPolicyConfig,
@@ -39,6 +40,7 @@ from bitbots_rl_motion.evaluation.sweep import (
 )
 
 __all__ = [
+    "AmpWalkParams",
     "BenchmarkResult",
     "FallCriteria",
     "HeadlessWalkSim",

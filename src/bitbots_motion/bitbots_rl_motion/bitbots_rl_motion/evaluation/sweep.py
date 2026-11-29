@@ -97,6 +97,7 @@ class SweepConfig:
     trials_per_point: int = 1
     base_seed: int = 0
     workers: int = 1
+    clip_command: bool = False
 
     def __post_init__(self) -> None:
         if self.eval_duration <= 0.0:
@@ -170,10 +171,10 @@ class BenchmarkResult:
 def build_ray_preset(
     preset: PresetName = "axes",
     *,
-    linear_max: float = 2.0,
+    linear_max: float = 3.0,
     linear_step: float = 0.1,
     linear_tol: float = 0.02,
-    angular_max: float = 4.0,
+    angular_max: float = 5.0,
     angular_step: float = 0.25,
     angular_tol: float = 0.05,
     planar_angles: int = 16,
@@ -245,10 +246,10 @@ def build_ray_preset(
 def parse_custom_ray(
     spec_str: str,
     *,
-    linear_max: float = 2.0,
+    linear_max: float = 3.0,
     linear_step: float = 0.1,
     linear_tol: float = 0.02,
-    angular_max: float = 4.0,
+    angular_max: float = 5.0,
     angular_step: float = 0.25,
     angular_tol: float = 0.05,
 ) -> RaySpec:
@@ -494,6 +495,7 @@ def _init_worker(
         fall_criteria=fall_criteria,
         noise_config=noise_config,
         intra_op_threads=1,
+        clip_command=sweep_cfg.clip_command,
     )
     _WORKER_SNAPSHOT = snapshot
     _WORKER_ZERO_ROLLOUTS = zero_rollouts
@@ -542,6 +544,7 @@ def run_walk_range_benchmark(
         fall_criteria=fall_cfg,
         noise_config=noise_cfg,
         intra_op_threads=1,
+        clip_command=sweep_cfg.clip_command,
     )
     snapshot = sim.prepare_stance(stance_spec)
 

@@ -218,8 +218,10 @@ class HeadlessWalkSim:
         fall_criteria: FallCriteria | None = None,
         noise_config: NoiseConfig | None = None,
         intra_op_threads: int = 1,
+        clip_command: bool = False,
     ):
         self.policy_config = policy_config
+        self.clip_command = clip_command
         self.robot_xml_path = (robot_xml_path or resolve_robot_xml_path()).expanduser().resolve()
         if not self.robot_xml_path.is_file():
             raise FileNotFoundError(f"Robot XML file not found: {self.robot_xml_path}")
@@ -229,7 +231,11 @@ class HeadlessWalkSim:
 
         self.model = _build_headless_model(self.robot_xml_path)
         self.data = mujoco.MjData(self.model)
-        self.policy = WalkPolicyRunner(policy_config, intra_op_threads=intra_op_threads)
+        self.policy = WalkPolicyRunner(
+            policy_config,
+            intra_op_threads=intra_op_threads,
+            clip_command=clip_command,
+        )
 
         ratio = policy_config.control_dt / self.model.opt.timestep
         n_substeps = round(ratio)

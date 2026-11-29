@@ -11,9 +11,12 @@ import onnxruntime as rt
 import yaml  # type: ignore[import-untyped]
 from ament_index_python.packages import PackageNotFoundError, get_package_share_directory
 
-PolicyType = Literal["walk_node", "mjlab_walk_node"]
-SUPPORTED_POLICY_TYPES: tuple[PolicyType, ...] = ("walk_node", "mjlab_walk_node")
-DEFAULT_CONFIG_FILENAME = "playground_walk_model.yaml"
+from bitbots_rl_motion.handlers.gait_clock_handler import GaitClockHandler
+from bitbots_rl_motion.piplus_amp_utils import ActionLimiter, StopSettle, is_standing, walk_observation
+
+PolicyType = Literal["piplus_amp_walk_node", "walk_node", "mjlab_walk_node"]
+SUPPORTED_POLICY_TYPES: tuple[PolicyType, ...] = ("piplus_amp_walk_node", "walk_node", "mjlab_walk_node")
+DEFAULT_CONFIG_FILENAME = "piplus_amp_walk_model.yaml"
 
 
 class NonFinitePolicyError(RuntimeError):
@@ -42,6 +45,24 @@ def resolve_default_config_path() -> Path:
 
 
 @dataclass(frozen=True)
+class AmpWalkParams:
+    """Additional parameters specific to piplus_amp_walk_node (gait clock, action limits, command bounds, stop settle)."""
+
+    gait_frequency_min: float
+    gait_frequency_start: float
+    gait_frequency_max: float
+    gait_initial_phase: float
+    command_min: np.ndarray
+    command_max: np.ndarray
+    stop_settle_command: np.ndarray
+    stop_settle_cycles: float
+    position_limits_lower: np.ndarray
+    position_limits_upper: np.ndarray
+    soft_limit_factor: float
+    action_limit: float
+
+
+@dataclass(frozen=True)
 class WalkPolicyConfig:
     """Validated parameters for a walk policy, mirroring RLNode + JointHandler + PhaseHandler."""
 
@@ -60,6 +81,7 @@ class WalkPolicyConfig:
     gait_frequency: float
     initial_phase: np.ndarray
     providers: tuple[str, ...]
+    amp_params: AmpWalkParams | None = None
 
     @property
     def num_joints(self) -> int:
@@ -76,6 +98,9 @@ class WalkPolicyConfig:
 
     @property
     def expected_obs_dim(self) -> int:
+        if self.policy_type == "piplus_amp_walk_node":
+            # gyro(3) + gravity(3) + q_rel(N) + dq(N) + prev_action(N+1) + cmd(3) + gait_phase(2) + stand(1)
+            return 3 + 3 + self.num_joints + self.num_joints + (self.num_joints + 1) + 3 + 2 + 1
         if self.policy_type == "walk_node":
             phase_dim = 2 * len(self.initial_phase) if self.use_phase else 0
             # gyro(3) + gravity(3) + cmd_with_stop(4) + q_rel(N) + zeros(N) + prev_action(N) + phase
@@ -85,6 +110,9 @@ class WalkPolicyConfig:
 
     @property
     def expected_action_dim(self) -> int:
+        if self.policy_type == "piplus_amp_walk_node":
+            # One action per joint plus one trailing gait-clock frequency action.
+            return self.num_joints + 1
         return self.num_joints
 
 
@@ -120,18 +148,73 @@ def _resolve_model_path(model_value: str, config_path: Path, model_override: Pat
     raise FileNotFoundError(f"ONNX model '{model_value}' not found. Searched: {searched}")
 
 
-def _validate_joint_vector(
-    name: str, values: list[float] | np.ndarray, expected_len: int, config_path: Path
-) -> np.ndarray:
+def _validate_vector(name: str, values: list[float] | np.ndarray, expected_len: int, config_path: Path) -> np.ndarray:
     arr = np.asarray(values, dtype=np.float32)
     if arr.ndim != 1 or arr.shape[0] != expected_len:
         raise ValueError(
-            f"Parameter 'joints.{name}' in {config_path} has length {arr.shape[0] if arr.ndim == 1 else arr.shape}, "
+            f"Parameter '{name}' in {config_path} has length {arr.shape[0] if arr.ndim == 1 else arr.shape}, "
             f"expected {expected_len}."
         )
     if not np.all(np.isfinite(arr)):
-        raise ValueError(f"Parameter 'joints.{name}' in {config_path} contains non-finite values.")
+        raise ValueError(f"Parameter '{name}' in {config_path} contains non-finite values.")
     return arr
+
+
+def _load_amp_params(params: dict, joints_cfg: dict, n_joints: int, config_path: Path) -> AmpWalkParams:
+    gait_cfg = params.get("gait", {})
+    freq_min = float(gait_cfg.get("frequency_min", 1.0))
+    freq_start = float(gait_cfg.get("frequency_start", 1.5))
+    freq_max = float(gait_cfg.get("frequency_max", 2.0))
+    if not (freq_min < freq_start < freq_max):
+        raise ValueError(
+            f"Invalid gait frequencies in {config_path}: expected frequency_min < frequency_start < frequency_max, "
+            f"got ({freq_min}, {freq_start}, {freq_max})."
+        )
+    gait_initial_phase = float(gait_cfg.get("initial_phase", 0.0))
+
+    cmd_cfg = params.get("command", {})
+    command_min = _validate_vector("command.min", cmd_cfg.get("min", [-1.0, -1.0, -1.0]), 3, config_path)
+    command_max = _validate_vector("command.max", cmd_cfg.get("max", [1.0, 1.0, 1.0]), 3, config_path)
+    if np.any(command_min > command_max):
+        raise ValueError(f"'command.min' must be <= 'command.max' in {config_path}.")
+
+    stop_cfg = params.get("stop", {})
+    stop_settle_command = _validate_vector(
+        "stop.settle_command", stop_cfg.get("settle_command", [0.01, 0.0, 0.0]), 3, config_path
+    )
+    stop_settle_cycles = float(stop_cfg.get("settle_cycles", 1.0))
+    if stop_settle_cycles < 0.0:
+        raise ValueError(f"'stop.settle_cycles' in {config_path} must be >= 0, got {stop_settle_cycles}.")
+
+    limits_lower = _validate_vector(
+        "joints.position_limits_lower",
+        joints_cfg.get("position_limits_lower", [-1e6] * n_joints),
+        n_joints,
+        config_path,
+    )
+    limits_upper = _validate_vector(
+        "joints.position_limits_upper",
+        joints_cfg.get("position_limits_upper", [1e6] * n_joints),
+        n_joints,
+        config_path,
+    )
+    soft_limit_factor = float(joints_cfg.get("soft_limit_factor", 1.0))
+    action_limit = float(joints_cfg.get("action_limit", 1e6))
+
+    return AmpWalkParams(
+        gait_frequency_min=freq_min,
+        gait_frequency_start=freq_start,
+        gait_frequency_max=freq_max,
+        gait_initial_phase=gait_initial_phase,
+        command_min=command_min,
+        command_max=command_max,
+        stop_settle_command=stop_settle_command,
+        stop_settle_cycles=stop_settle_cycles,
+        position_limits_lower=limits_lower,
+        position_limits_upper=limits_upper,
+        soft_limit_factor=soft_limit_factor,
+        action_limit=action_limit,
+    )
 
 
 def load_walk_policy_config(
@@ -192,16 +275,16 @@ def load_walk_policy_config(
     uncontrolled_raw = joints_cfg.get("uncontrolled_joint_names", [])
     uncontrolled = tuple(n for n in uncontrolled_raw if isinstance(n, str) and n)
 
-    walkready_state = _validate_joint_vector(
-        "walkready_state", joints_cfg["walkready_state"], n_joints, resolved_config
+    walkready_state = _validate_vector(
+        "joints.walkready_state", joints_cfg["walkready_state"], n_joints, resolved_config
     )
-    kp = _validate_joint_vector("kp", joints_cfg.get("kp", [55.0] * n_joints), n_joints, resolved_config)
-    kd = _validate_joint_vector("kd", joints_cfg.get("kd", [0.6] * n_joints), n_joints, resolved_config)
-    action_scales = _validate_joint_vector(
-        "action_scales", joints_cfg.get("action_scales", [0.5] * n_joints), n_joints, resolved_config
+    kp = _validate_vector("joints.kp", joints_cfg.get("kp", [55.0] * n_joints), n_joints, resolved_config)
+    kd = _validate_vector("joints.kd", joints_cfg.get("kd", [0.6] * n_joints), n_joints, resolved_config)
+    action_scales = _validate_vector(
+        "joints.action_scales", joints_cfg.get("action_scales", [0.5] * n_joints), n_joints, resolved_config
     )
-    joint_signs = _validate_joint_vector(
-        "joint_signs", joints_cfg.get("joint_signs", [1.0] * n_joints), n_joints, resolved_config
+    joint_signs = _validate_vector(
+        "joints.joint_signs", joints_cfg.get("joint_signs", [1.0] * n_joints), n_joints, resolved_config
     )
 
     phase_cfg = params.get("phase", {})
@@ -215,6 +298,12 @@ def load_walk_policy_config(
 
     providers_raw = params.get("providers", ["CPUExecutionProvider"])
     providers = tuple(str(p) for p in providers_raw)
+
+    amp_params = (
+        _load_amp_params(params, joints_cfg, n_joints, resolved_config)
+        if detected_type == "piplus_amp_walk_node"
+        else None
+    )
 
     resolved_model = _resolve_model_path(str(params.get("model", "")), resolved_config, model_path)
 
@@ -234,30 +323,42 @@ def load_walk_policy_config(
         gait_frequency=gait_frequency,
         initial_phase=initial_phase,
         providers=providers,
+        amp_params=amp_params,
     )
 
 
 @dataclass
 class WalkPolicyState:
-    """Mutable recurrent/phase state of a walk policy, safe to snapshot and restore."""
+    """Mutable recurrent/phase/gait-clock state of a walk policy, safe to snapshot and restore."""
 
     previous_action: np.ndarray
     phase: np.ndarray | None
+    gait_clock_phase: float | None = None
+    gait_clock_frequency: float | None = None
+    stop_settle_remaining_cycles: float = 0.0
+    stop_settle_settling: bool = False
 
     def copy(self) -> WalkPolicyState:
         return WalkPolicyState(
             previous_action=self.previous_action.copy(),
             phase=None if self.phase is None else self.phase.copy(),
+            gait_clock_phase=self.gait_clock_phase,
+            gait_clock_frequency=self.gait_clock_frequency,
+            stop_settle_remaining_cycles=self.stop_settle_remaining_cycles,
+            stop_settle_settling=self.stop_settle_settling,
         )
 
 
 class WalkPolicyRunner:
     """Runs ONNX walk policy inference with the exact observation/action semantics of bitbots_rl_motion."""
 
-    def __init__(self, config: WalkPolicyConfig, intra_op_threads: int = 1):
+    def __init__(self, config: WalkPolicyConfig, intra_op_threads: int = 1, clip_command: bool = False):
         self.config = config
+        self.clip_command = clip_command
 
         sess_options = rt.SessionOptions()
+        sess_options.add_session_config_entry("session.intra_op.allow_spinning", "0")
+        sess_options.add_session_config_entry("session.inter_op.allow_spinning", "0")
         if intra_op_threads > 0:
             sess_options.intra_op_num_threads = intra_op_threads
             sess_options.inter_op_num_threads = 1
@@ -287,27 +388,83 @@ class WalkPolicyRunner:
         if isinstance(out_shape[-1], int) and out_shape[-1] != config.expected_action_dim:
             raise ValueError(
                 f"ONNX model {config.model_path} outputs action dim {out_shape[-1]}, "
-                f"but config defines {config.expected_action_dim} joints."
+                f"but config '{config.policy_type}' expects {config.expected_action_dim}."
             )
 
         self._phase_dt = float(2.0 * np.pi * config.gait_frequency * config.control_dt)
         self._publish_indices = config.publish_indices
-        self._state = WalkPolicyState(
-            previous_action=np.zeros(config.num_joints, dtype=np.float32),
-            phase=config.initial_phase.copy() if config.use_phase else None,
+
+        self._gait_clock: GaitClockHandler | None = None
+        self._stop_settle: StopSettle | None = None
+        self._action_limiter: ActionLimiter | None = None
+        if config.policy_type == "piplus_amp_walk_node":
+            if config.amp_params is None:
+                raise ValueError("piplus_amp_walk_node config is missing amp_params.")
+            amp = config.amp_params
+            self._gait_clock = GaitClockHandler(
+                amp.gait_frequency_min,
+                amp.gait_frequency_start,
+                amp.gait_frequency_max,
+                config.control_dt,
+                amp.gait_initial_phase,
+            )
+            self._stop_settle = StopSettle(amp.stop_settle_command.tolist(), amp.stop_settle_cycles)
+            self._action_limiter = ActionLimiter(
+                amp.position_limits_lower.tolist(),
+                amp.position_limits_upper.tolist(),
+                amp.soft_limit_factor,
+                config.walkready_state.tolist(),
+                config.action_scales.tolist(),
+                amp.action_limit,
+            )
+
+        self._state = self._make_initial_state()
+
+    def _make_initial_state(self) -> WalkPolicyState:
+        return WalkPolicyState(
+            previous_action=np.zeros(self.config.expected_action_dim, dtype=np.float32),
+            phase=self.config.initial_phase.copy() if self.config.use_phase else None,
+            gait_clock_phase=None if self._gait_clock is None else self._gait_clock.get_phase(),
+            gait_clock_frequency=None if self._gait_clock is None else self._gait_clock.get_frequency(),
+            stop_settle_remaining_cycles=0.0,
+            stop_settle_settling=False,
         )
 
     def reset(self) -> None:
-        self._state = WalkPolicyState(
-            previous_action=np.zeros(self.config.num_joints, dtype=np.float32),
-            phase=self.config.initial_phase.copy() if self.config.use_phase else None,
-        )
+        if self._gait_clock is not None:
+            self._gait_clock.reset()
+        if self._stop_settle is not None:
+            self._stop_settle.reset()
+        self._state = self._make_initial_state()
 
     def get_state(self) -> WalkPolicyState:
-        return self._state.copy()
+        state = self._state.copy()
+        if self._gait_clock is not None:
+            state.gait_clock_phase = self._gait_clock.get_phase()
+            state.gait_clock_frequency = self._gait_clock.get_frequency()
+        if self._stop_settle is not None:
+            state.stop_settle_remaining_cycles = float(self._stop_settle._remaining_cycles)
+            state.stop_settle_settling = bool(self._stop_settle._settling)
+        return state
 
     def set_state(self, state: WalkPolicyState) -> None:
         self._state = state.copy()
+        if self._gait_clock is not None:
+            assert state.gait_clock_phase is not None and state.gait_clock_frequency is not None
+            self._gait_clock._phase = float(state.gait_clock_phase)
+            self._gait_clock._frequency = float(state.gait_clock_frequency)
+        if self._stop_settle is not None:
+            self._stop_settle._remaining_cycles = float(state.stop_settle_remaining_cycles)
+            self._stop_settle._settling = bool(state.stop_settle_settling)
+
+    def _prepare_amp_command(self, cmd_vel: tuple[float, float, float]) -> np.ndarray:
+        assert self.config.amp_params is not None and self._stop_settle is not None
+        cmd = np.array([cmd_vel[0], cmd_vel[1], cmd_vel[2]], dtype=np.float32)
+        if self.clip_command:
+            cmd = np.clip(cmd, self.config.amp_params.command_min, self.config.amp_params.command_max).astype(
+                np.float32
+            )
+        return self._stop_settle.apply(cmd)
 
     def build_observation(
         self,
@@ -317,11 +474,31 @@ class WalkPolicyRunner:
         joint_vel: np.ndarray,
         cmd_vel: tuple[float, float, float],
         stop_signal: bool = False,
+        *,
+        amp_command: np.ndarray | None = None,
     ) -> np.ndarray:
         cfg = self.config
         q_rel = np.asarray(joint_pos, dtype=np.float32) * cfg.joint_signs - cfg.walkready_state
         gyro_f32 = np.asarray(gyro, dtype=np.float32)
         grav_f32 = np.asarray(gravity, dtype=np.float32)
+
+        if cfg.policy_type == "piplus_amp_walk_node":
+            assert self._gait_clock is not None
+            dq = np.asarray(joint_vel, dtype=np.float32) * cfg.joint_signs
+            cmd3 = (
+                amp_command
+                if amp_command is not None
+                else np.array([cmd_vel[0], cmd_vel[1], cmd_vel[2]], dtype=np.float32)
+            )
+            return walk_observation(
+                gyro_f32,
+                grav_f32,
+                q_rel,
+                dq,
+                self._state.previous_action,
+                cmd3,
+                self._gait_clock.get_obs(),
+            )
 
         if cfg.policy_type == "walk_node":
             cmd = np.array([cmd_vel[0], cmd_vel[1], cmd_vel[2], float(stop_signal)], dtype=np.float32)
@@ -383,6 +560,9 @@ class WalkPolicyRunner:
         stop_signal: bool = False,
     ) -> np.ndarray:
         """Run one policy control step and return published target joint positions (in robot joint convention)."""
+        cfg = self.config
+        amp_cmd = self._prepare_amp_command(cmd_vel) if cfg.policy_type == "piplus_amp_walk_node" else None
+
         obs = self.build_observation(
             gyro=gyro,
             gravity=gravity,
@@ -390,6 +570,7 @@ class WalkPolicyRunner:
             joint_vel=joint_vel,
             cmd_vel=cmd_vel,
             stop_signal=stop_signal,
+            amp_command=amp_cmd,
         )
         if not np.all(np.isfinite(obs)):
             bad = np.where(~np.isfinite(obs))[0]
@@ -402,9 +583,24 @@ class WalkPolicyRunner:
         if not np.all(np.isfinite(action)):
             raise NonFinitePolicyError("Policy ONNX network produced non-finite actions.")
 
+        if cfg.policy_type == "piplus_amp_walk_node":
+            assert self._action_limiter is not None
+            assert self._gait_clock is not None
+            assert self._stop_settle is not None
+            assert amp_cmd is not None
+
+            feedback, _ = self._action_limiter.bound_feedback(action)
+            self._state.previous_action = feedback
+
+            joint_action, _ = self._action_limiter.clip_joint_action(action[: cfg.num_joints])
+            self._gait_clock.advance(float(action[cfg.num_joints]), is_standing(amp_cmd))
+            self._stop_settle.advance(self._gait_clock.get_frequency() * cfg.control_dt)
+
+            full_targets = (joint_action * cfg.action_scales + cfg.walkready_state) * cfg.joint_signs
+            return full_targets[self._publish_indices]
+
         self._state.previous_action = action
         self._update_phase(stop_signal=stop_signal)
 
-        cfg = self.config
         full_targets = (action * cfg.action_scales + cfg.walkready_state) * cfg.joint_signs
         return full_targets[self._publish_indices]
