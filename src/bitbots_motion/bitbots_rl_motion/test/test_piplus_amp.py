@@ -233,14 +233,36 @@ def test_kick_observation_is_time_major_with_the_oldest_frame_first():
 
 
 def test_gait_clock_frequency_range():
-    clock = GaitClockHandler(1.0, 2.0, 0.02)
+    clock = GaitClockHandler(1.0, 1.5, 3.0, 0.02)
     assert clock.frequency_from_action(0.0) == pytest.approx(1.5)
-    assert clock.frequency_from_action(100.0) == pytest.approx(2.0)
+    assert clock.frequency_from_action(100.0) == pytest.approx(3.0)
     assert clock.frequency_from_action(-100.0) == pytest.approx(1.0)
 
 
+@pytest.mark.parametrize(
+    ("action", "expected"),
+    [
+        # Values of gait_frequency_from_action of the training for min 1, start 1.5, max 3
+        (-1.0, 1.5 + 0.5 * np.tanh(-1.0)),
+        (0.9, 1.5 + 1.5 * np.tanh(0.3)),
+        (3.0, 1.5 + 1.5 * np.tanh(1.0)),
+    ],
+)
+def test_gait_clock_frequency_mapping(action: float, expected: float):
+    assert GaitClockHandler(1.0, 1.5, 3.0, 0.02).frequency_from_action(action) == pytest.approx(expected)
+
+
+def test_gait_clock_frequency_slope_is_continuous_at_zero():
+    clock = GaitClockHandler(1.0, 1.5, 3.0, 0.02)
+    step = 1e-4
+    below = (clock.frequency_from_action(0.0) - clock.frequency_from_action(-step)) / step
+    above = (clock.frequency_from_action(step) - clock.frequency_from_action(0.0)) / step
+    assert below == pytest.approx(0.5, rel=1e-3)
+    assert above == pytest.approx(0.5, rel=1e-3)
+
+
 def test_gait_clock_advances_and_wraps():
-    clock = GaitClockHandler(1.0, 2.0, 0.02, initial_phase=0.0)
+    clock = GaitClockHandler(1.0, 1.5, 3.0, 0.02, initial_phase=0.0)
     np.testing.assert_allclose(clock.get_obs(), [0.0, 1.0], atol=1e-6)
     # 1.5 Hz for 0.02 s each step
     for _ in range(10):
@@ -264,7 +286,7 @@ def test_gait_clock_advances_and_wraps():
     ],
 )
 def test_gait_clock_stops_at_the_next_double_support_when_standing(start_steps: int, expected_stop: float):
-    clock = GaitClockHandler(1.0, 2.0, 0.02, initial_phase=0.0)
+    clock = GaitClockHandler(1.0, 1.5, 3.0, 0.02, initial_phase=0.0)
     for _ in range(start_steps):
         clock.advance(0.0, stand=False)
     for _ in range(100):
@@ -277,14 +299,14 @@ def test_gait_clock_stops_at_the_next_double_support_when_standing(start_steps: 
 
 def test_gait_clock_standing_step_does_not_pass_the_double_support():
     # Same arithmetic as GaitPhaseAction.process_actions of the training
-    clock = GaitClockHandler(1.0, 2.0, 0.02, initial_phase=0.49)
+    clock = GaitClockHandler(1.0, 1.5, 3.0, 0.02, initial_phase=0.49)
     clock.advance(100.0, stand=True)
     assert clock.get_phase() == pytest.approx(0.5)
-    clock = GaitClockHandler(1.0, 2.0, 0.02, initial_phase=0.49)
+    clock = GaitClockHandler(1.0, 1.5, 3.0, 0.02, initial_phase=0.49)
     clock.advance(100.0, stand=False)
-    assert clock.get_phase() == pytest.approx(0.53)
+    assert clock.get_phase() == pytest.approx(0.55)
     # A phase at a double support stays there
-    clock = GaitClockHandler(1.0, 2.0, 0.02, initial_phase=0.0)
+    clock = GaitClockHandler(1.0, 1.5, 3.0, 0.02, initial_phase=0.0)
     clock.advance(0.0, stand=True)
     assert clock.get_phase() == 0.0
 

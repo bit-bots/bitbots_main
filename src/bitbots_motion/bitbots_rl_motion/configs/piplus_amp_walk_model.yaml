@@ -1,8 +1,8 @@
 # Configuration of the Pi Plus AMP velocity walk policy with a gait clock.
 #
 # Training: repository piplus_amp_mjlab, task Mjlab-Velocity-Flat-Amp-DA-HighTorque-PiPlus,
-# run piplus_velocity_amp_symmetric/2026-11-13_19-43-49_walk_legmodel_v4, checkpoint
-# model_29999.pt (iteration 29999). This training uses the handoff model of the leg actuators
+# run piplus_velocity_amp_symmetric/2026-11-28_20-52-28_walk_legmodel_v7, checkpoint
+# model_26300.pt (iteration 26300 of 30000). This training uses the handoff model of the leg actuators
 # (kp 50, kd 2.0, torque limit, delay of 2 to 4 physics steps, randomized for each environment).
 # The kd of the leg joints is 2.0, the nominal value of this model. The joint order, default pose, gains, action scales,
 # joint ranges, gait frequency range, command ranges and control period come from the
@@ -186,9 +186,11 @@ piplus_amp_walk_node:
       use_phase: False
 
     gait:
-      # The last action sets the gait clock frequency in this range (Hz) with tanh
+      # The last action sets the gait clock frequency (Hz) with tanh. An action of 0
+      # gives frequency_start. See GaitClockHandler.
       frequency_min: 1.0
-      frequency_max: 2.0
+      frequency_start: 1.5
+      frequency_max: 3.0
       # Phase in [0, 1) at each start of the policy. The training starts with a random phase.
       # At a zero command, the clock stops at the next double support phase (0 or 0.5).
       initial_phase: 0.0
@@ -196,6 +198,6 @@ piplus_amp_walk_node:
     command:
       # The velocity command (vx, vy, wz) is clipped to the range of the training
       min: [-1.0, -1.0, -1.0]
-      max: [1.2, 1.0, 1.0]
+      max: [2.0, 1.0, 1.0]
 
     providers: ["CPUExecutionProvider"]

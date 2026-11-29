@@ -54,8 +54,8 @@ Provenance
      - Checkpoint
    * - Walk
      - ``piplus_amp_mjlab`` (branch ``main``), task ``Mjlab-Velocity-Flat-Amp-DA-HighTorque-PiPlus``
-     - ``logs/rsl_rl/piplus_velocity_amp_symmetric/2026-11-13_19-43-49_walk_legmodel_v4``
-     - ``model_29999.pt`` (iteration 29999)
+     - ``logs/rsl_rl/piplus_velocity_amp_symmetric/2026-11-28_20-52-28_walk_legmodel_v7``
+     - ``model_26300.pt`` (iteration 26300 of 30000)
    * - Kick
      - ``AMP_mjlab`` (worktree ``AMP_mjlab-kick-noballvel``, branch ``amp-soccer-kick``), task ``PiPlus-AMP-Kick-DA``
      - ``logs/rsl_rl/piplus_amp_kick_symmetric/2026-11-14_14-53-32_kick_legmodel_v4``
@@ -68,6 +68,13 @@ The kick training switched its mirror loss off after iteration 10000.
 The kick model observes the ball position with a tanh bound (see `Ball position bound`_)
 and the last action after the clip to the soft joint limits (see `Safety clamps`_).
 The config sets ``ball.pos_tanh_scale`` to 3.0, the value of the training.
+
+The walk training changes its settings at iteration 5000.
+The maximum gait frequency changes from 2 Hz to 3 Hz, and the weights of the speed reward and of the
+standing pose reward increase. The maximum forward speed command increases in steps to 2.0 m/s
+(from iteration 15000). The config uses the final values: ``gait.frequency_max`` 3.0 and a command
+range of -1.0 to 2.0 m/s forward, and -1.0 to 1.0 for the sideways and turn commands.
+The command range is only the range of the training. It does not show that the robot reaches these speeds.
 
 The ONNX files were exported on the CPU.
 The walk model was exported with the ``MLPModel.as_onnx()`` function of the rsl_rl version of the training repository.
@@ -173,7 +180,12 @@ During training, the gait clock runs inside the environment. The node runs the s
 
 #. The observation of a step contains (sin, cos) of 2 pi times the phase.
 #. The policy gives the frequency action.
-#. The node calculates the frequency as the middle of the frequency range plus half of the range times tanh of the frequency action.
+#. The node calculates the frequency from the frequency action a. The start frequency is 1.5 Hz,
+   the minimum is 1 Hz and the maximum is 3 Hz (``gait.frequency_start``, ``gait.frequency_min``,
+   ``gait.frequency_max``). With down = start - min and up = max - start:
+
+   * a <= 0: frequency = start + down * tanh(a)
+   * a > 0: frequency = start + up * tanh(a * down / up)
 #. The node adds the frequency times the control period to the phase.
 #. If the robot stands (all three velocity commands are zero), the phase does not go past the next
    double support phase (the next multiple of 0.5 at or after the current phase).

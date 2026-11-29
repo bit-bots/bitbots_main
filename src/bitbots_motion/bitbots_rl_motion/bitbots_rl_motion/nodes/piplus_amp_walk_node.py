@@ -31,6 +31,7 @@ class PiplusAmpWalkNode(RLNode):
         super().__init__(node_name="piplus_amp_walk_node")
 
         self.declare_parameter("gait.frequency_min", 1.0)
+        self.declare_parameter("gait.frequency_start", 1.5)
         self.declare_parameter("gait.frequency_max", 2.0)
         self.declare_parameter("gait.initial_phase", 0.0)
         self.declare_parameter("command.min", [-1.0, -1.0, -1.0])
@@ -67,6 +68,7 @@ class PiplusAmpWalkNode(RLNode):
         self._command_handler = CommandHandler(self)
         self._gait_clock = GaitClockHandler(
             float(self.get_parameter("gait.frequency_min").value),
+            float(self.get_parameter("gait.frequency_start").value),
             float(self.get_parameter("gait.frequency_max").value),
             float(self.get_parameter("phase.control_dt").value),
             float(self.get_parameter("gait.initial_phase").value),
