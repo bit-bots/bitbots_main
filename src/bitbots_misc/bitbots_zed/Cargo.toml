@@ -1,0 +1,21 @@
+[package]
+name = "bitbots_zed"
+description = "ZED camera driver (left rectified image and camera calibration) on the C API of the ZED SDK"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "zed_camera"
+path = "src/main.rs"
+
+[dependencies]
+bitbots_core.workspace = true
+tokio.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+# Loads the C API of the ZED SDK at runtime, so the node builds without the SDK
+libloading = "0.8"
+
+[dev-dependencies]
+serde_json.workspace = true

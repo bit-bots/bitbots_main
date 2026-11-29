@@ -112,28 +112,28 @@ Ported (in this branch):
 | `bitbots_simulation/bitbots_mujoco_sim` | Python | |
 | `bitbots_world_model/bitbots_robot_filter` | Python | |
 | `lib/dynamic_stack_decider` | Python | ROS debug publishing and the rqt visualization removed (upstream needs the same change) |
+| `bitbots_behavior/bitbots_blackboard`, `bitbots_body_behavior` | Python | uses the DSD |
+| `bitbots_misc/bitbots_ipm` | Python | with `lib/ipm`, `lib/soccer_ipm` (upstream needs the same change) |
+| `bitbots_misc/bitbots_player_state` | Python | |
+| `bitbots_misc/bitbots_zed` | Rust | replaces `lib/zed-ros2-*`: image and calibration with the C API of the ZED SDK |
+| `bitbots_motion/bitbots_emergency`, `bitbots_head_mover` | Rust | |
+| `bitbots_navigation/bitbots_localization_handler`, `bitbots_path_planning` | Python | path planning uses `bitbots_rust_nav` |
+| `bitbots_team_communication/*` | Python | |
+| `bitbots_vision` | Rust | |
+| `bitbots_world_model/bitbots_ball_filter` | Python | |
+| `lib/game_controller_hsl` | Python | |
 
 To port (from `ros2-migration-basis`):
 
 | Package | Language | Notes |
 |---|---|---|
-| `bitbots_behavior/bitbots_blackboard`, `bitbots_body_behavior` | Python | uses the DSD |
 | `bitbots_misc/system_monitor` | Python | |
 | `bitbots_misc/bitbots_education` | Python | |
-| `bitbots_misc/bitbots_ipm` | Python | with `lib/ipm`, `lib/soccer_ipm` |
-| `bitbots_misc/bitbots_player_state` | Python | |
 | `bitbots_misc/bitbots_whistle_detector` | Python | audio |
 | `bitbots_motion/bitbots_animation_rqt` | Python | an animation editor in `bb-web` or the visualization |
-| `bitbots_motion/bitbots_emergency`, `bitbots_head_mover` | C++ | to Rust like `bitbots_localization` |
-| `bitbots_navigation/bitbots_localization_handler`, `bitbots_path_planning` | Python | path planning uses `bitbots_rust_nav` |
-| `bitbots_team_communication/*` | Python, C++ | UDP/protobuf code stays, only the node interfaces change |
-| `bitbots_vision` | Python, C++ | |
-| `bitbots_world_model/bitbots_ball_filter` | Python | |
-| `lib/game_controller_hsl` | Python | UDP code stays, only the node interfaces change |
 | `lib/audio_common` | C++ | audio |
 | `lib/imu_tools` | C++ | IMU filters (not used by the Pi Plus, its Yesense IMU computes the orientation) |
 | `lib/livelybot_hardware_sdk` | C++ | rest of the SDK: service tools (set zero, timeout, board update), OLED display |
-| `lib/zed-ros2-*` | C++ | camera driver (ZED SDK), ported last |
 | `lib/soccer_field_map_generator` | Python | tool to generate the field maps; only its packaging is ROS 2 |
 | `lib/udp_bridge` | Python | possibly replaced by a zenoh router link between robot and PC |
 

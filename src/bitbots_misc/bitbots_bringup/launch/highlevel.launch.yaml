@@ -1,6 +1,6 @@
 # High level software: game controller (with the player state), team communication, vision with inverse perspective mapping, world model,
 # localization, path planning, behavior.
-# Not ported yet (see docs/migration.md): camera driver, whistle detector, audio, workspace status.
+# Not ported yet (see docs/migration.md): whistle detector, audio, workspace status.
 args:
   sim: {default: "false", description: Use simulation time}
   behavior: {default: "true", description: Start the behavior}
@@ -10,6 +10,7 @@ args:
   path_planning: {default: "true", description: Start the path planning}
   teamcom: {default: "false", description: Start the team communication}
   world_model: {default: "true", description: Start the ball and robot filters}
+  camera: {default: $(not $(arg sim)), description: Start the camera driver (the simulation brings its own camera)}
   vision: {default: "true", description: Start the vision}
   ipm: {default: "true", description: Start the inverse perspective mapping (vision detections to 3D)}
 env:
@@ -27,6 +28,9 @@ actions:
       file: $(find bitbots_team_communication)/launch/team_comm.launch.yaml
       args: {sim: $(arg sim)}
       if: $(arg teamcom)
+  - include:
+      file: $(find bitbots_zed)/launch/zed_camera.launch.yaml
+      if: $(arg camera)
   - include:
       file: $(find bitbots_vision)/launch/vision.launch.yaml
       args: {sim: $(arg sim)}

@@ -1,0 +1,19 @@
+# ZED Mini of the robots, with the settings of the former ZED ROS wrapper configuration (see src/main.rs for all
+# parameters). Exposure and gain are set manually and may have to be adapted to the lighting of the venue.
+zed_camera:
+  ros__parameters:
+    frame_id: zed_left_camera_optical_frame
+    resolution: VGA
+    grab_frame_rate: 120
+    publish_rate: 10.0
+    video:
+      brightness: 4
+      contrast: 4
+      hue: 0
+      saturation: 4
+      sharpness: 4
+      gamma: 8
+      auto_exposure_gain: false
+      exposure: 15
+      gain: 100
+      auto_whitebalance: true

@@ -1,0 +1,9 @@
+# ZED camera of the robot (left rectified image and its calibration). Needs the ZED SDK and its C API, see the README.
+args:
+  config: {default: $(find bitbots_zed)/config/zed.yaml, description: Configuration file}
+actions:
+  - node:
+      name: zed_camera
+      exec: zed_camera
+      params: [$(arg config)]
+      respawn: true
