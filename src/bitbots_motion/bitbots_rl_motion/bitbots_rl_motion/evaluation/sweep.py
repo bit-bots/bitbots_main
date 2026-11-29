@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import multiprocessing as mp
 from collections.abc import Callable
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Protocol, runtime_checkable
@@ -20,6 +20,7 @@ from bitbots_rl_motion.evaluation.simulator import (
     RolloutResult,
     SimulationSnapshot,
     StanceSpec,
+    resolve_robot_xml_path,
 )
 
 PresetName = Literal["axes", "planar", "planar_only", "turning_walk", "all"]
@@ -524,9 +525,15 @@ def run_walk_range_benchmark(
     noise_config: NoiseConfig | None = None,
     sweep_config: SweepConfig | None = None,
     robot_xml_path: Path | None = None,
+    output_dir: Path | None = None,
     progress_callback: Callable[[int, int, RayResult], None] | None = None,
 ) -> BenchmarkResult:
-    """Prepare the starting stance once and measure walk range across all requested cmd_vel rays."""
+    """Prepare the starting stance once and measure walk range across all requested cmd_vel rays.
+
+    When `output_dir` is provided, writes `status.json` on startup, validates against any existing
+    status file (refusing conflicting parameters while allowing newly added rays), skips already
+    completed rays, and atomically updates `status.json`, `results.json`, and CSVs after each ray.
+    """
     import time
 
     if not rays:
@@ -537,16 +544,76 @@ def run_walk_range_benchmark(
     fall_cfg = fall_criteria or FallCriteria()
     noise_cfg = noise_config or NoiseConfig()
     sweep_cfg = sweep_config or SweepConfig()
+    resolved_robot_xml = (robot_xml_path or resolve_robot_xml_path()).expanduser().resolve()
+
+    store = None
+    prior_elapsed = 0.0
+    if output_dir is not None:
+        from bitbots_rl_motion.evaluation.reporting import save_csvs, save_json
+        from bitbots_rl_motion.evaluation.state import WalkStatusStore, walk_base_parameters
+
+        base_params = walk_base_parameters(
+            policy_config=policy_config,
+            robot_xml_path=resolved_robot_xml,
+            stance=stance_spec,
+            fall_criteria=fall_cfg,
+            noise_config=noise_cfg,
+            sweep_config=sweep_cfg,
+        )
+        store = WalkStatusStore(output_dir, base_params, rays)
+        prior_elapsed = store.elapsed_wall_sec
+        pending_rays = store.pending_rays
+        total_rays = len(store.rays)
+    else:
+        pending_rays = list(rays)
+        total_rays = len(rays)
+
+    def _build_benchmark(
+        ordered_rays: list[RayResult],
+        settled_z: float,
+        settled_tilt: float,
+        elapsed_sec: float,
+    ) -> BenchmarkResult:
+        return BenchmarkResult(
+            policy_config=policy_config,
+            robot_xml_path=resolved_robot_xml,
+            stance=stance_spec,
+            settled_base_z=settled_z,
+            settled_tilt_deg=settled_tilt,
+            fall_criteria=fall_cfg,
+            noise_config=noise_cfg,
+            sweep_config=sweep_cfg,
+            rays=tuple(ordered_rays),
+            elapsed_wall_sec=elapsed_sec,
+        )
+
+    def _persist_incremental(settled_z: float, settled_tilt: float, elapsed_sec: float) -> None:
+        if store is None or output_dir is None:
+            return
+        partial = _build_benchmark(store.ordered_completed_results, settled_z, settled_tilt, elapsed_sec)
+        save_json(partial, store.output_dir / "results.json")
+        save_csvs(partial, store.output_dir)
+
+    if store is not None and not pending_rays:
+        settled_z = 0.0 if store.settled_base_z is None else store.settled_base_z
+        settled_tilt = 0.0 if store.settled_tilt_deg is None else store.settled_tilt_deg
+        store.mark_completed(prior_elapsed)
+        final_result = _build_benchmark(store.ordered_completed_results, settled_z, settled_tilt, prior_elapsed)
+        save_json(final_result, store.output_dir / "results.json")
+        save_csvs(final_result, store.output_dir)
+        return final_result
 
     sim = HeadlessWalkSim(
         policy_config=policy_config,
-        robot_xml_path=robot_xml_path,
+        robot_xml_path=resolved_robot_xml,
         fall_criteria=fall_cfg,
         noise_config=noise_cfg,
         intra_op_threads=1,
         clip_command=sweep_cfg.clip_command,
     )
     snapshot = sim.prepare_stance(stance_spec)
+    if store is not None:
+        store.record_stance_summary(snapshot.settled_base_z, snapshot.settled_tilt_deg)
 
     # Evaluate zero cmd_vel once and share across all rays.
     zero_rollouts = [
@@ -561,14 +628,26 @@ def run_walk_range_benchmark(
     ]
 
     results: list[RayResult] = []
-    if sweep_cfg.workers <= 1 or len(rays) == 1:
-        for idx, ray in enumerate(rays, start=1):
-            res = sweep_ray(sim, snapshot, ray, sweep_cfg, zero_rollouts=zero_rollouts)
+    completed_count = total_rays - len(pending_rays)
+
+    def _on_ray_done(res: RayResult) -> None:
+        nonlocal completed_count
+        completed_count += 1
+        elapsed_now = prior_elapsed + (time.perf_counter() - t_start)
+        if store is not None:
+            store.record_ray_result(res, elapsed_now)
+            _persist_incremental(snapshot.settled_base_z, snapshot.settled_tilt_deg, elapsed_now)
+        else:
             results.append(res)
-            if progress_callback is not None:
-                progress_callback(idx, len(rays), res)
+        if progress_callback is not None:
+            progress_callback(completed_count, total_rays, res)
+
+    if sweep_cfg.workers <= 1 or len(pending_rays) == 1:
+        for ray in pending_rays:
+            res = sweep_ray(sim, snapshot, ray, sweep_cfg, zero_rollouts=zero_rollouts)
+            _on_ray_done(res)
     else:
-        max_workers = min(sweep_cfg.workers, len(rays))
+        max_workers = min(sweep_cfg.workers, len(pending_rays))
         ctx = mp.get_context("spawn")
         with ProcessPoolExecutor(
             max_workers=max_workers,
@@ -584,21 +663,21 @@ def run_walk_range_benchmark(
                 sweep_cfg,
             ),
         ) as pool:
-            for idx, res in enumerate(pool.map(_run_ray_in_worker, rays), start=1):
-                results.append(res)
-                if progress_callback is not None:
-                    progress_callback(idx, len(rays), res)
+            futures = [pool.submit(_run_ray_in_worker, ray) for ray in pending_rays]
+            for fut in as_completed(futures):
+                _on_ray_done(fut.result())
 
-    elapsed = time.perf_counter() - t_start
-    return BenchmarkResult(
-        policy_config=policy_config,
-        robot_xml_path=sim.robot_xml_path,
-        stance=stance_spec,
-        settled_base_z=snapshot.settled_base_z,
-        settled_tilt_deg=snapshot.settled_tilt_deg,
-        fall_criteria=fall_cfg,
-        noise_config=noise_cfg,
-        sweep_config=sweep_cfg,
-        rays=tuple(results),
-        elapsed_wall_sec=elapsed,
-    )
+    elapsed_total = prior_elapsed + (time.perf_counter() - t_start)
+    if store is not None:
+        store.mark_completed(elapsed_total)
+        final_result = _build_benchmark(
+            store.ordered_completed_results,
+            snapshot.settled_base_z,
+            snapshot.settled_tilt_deg,
+            elapsed_total,
+        )
+        save_json(final_result, store.output_dir / "results.json")
+        save_csvs(final_result, store.output_dir)
+        return final_result
+
+    return _build_benchmark(results, snapshot.settled_base_z, snapshot.settled_tilt_deg, elapsed_total)

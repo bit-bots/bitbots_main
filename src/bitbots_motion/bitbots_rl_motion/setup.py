@@ -35,6 +35,7 @@ setup(
             f"piplus_amp_kick_node = {package_name}.nodes.piplus_amp_kick_node:main",
             f"phase_from_transform = {package_name}.nodes.phase_from_transform:main",
             f"measure_walk_range = {package_name}.evaluation.cli:main",
+            f"measure_kick_range = {package_name}.evaluation.kick_cli:main",
         ],
     },
 )

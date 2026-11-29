@@ -62,3 +62,51 @@ pixi run -e default ros2 run bitbots_rl_motion measure_walk_range \
 ```
 
 Run `pixi run -e default ros2 run bitbots_rl_motion measure_walk_range --help` for all stance, sweep, fall-detection, and output options.
+
+## Measuring RL Kick Policies
+
+The `measure_kick_range` tool evaluates an RL kick policy in headless MuJoCo (with the robot model and ball parameters from `bitbots_mujoco_sim`) by systematically varying the relative starting ball position `(x, y)`, commanded kick angle, and commanded kick strength. It supports `piplus_amp_kick_node` (the default) and `kick_ball_node` configs (auto-detected from the YAML).
+
+Before kicking, it prepares a starting stance (defaulting to `walkready` settled with the default walk policy, or static stance with `--settle-duration 0`), then resets to that snapshot for every scenario, places the ball at the requested relative pose, executes the kick policy, and records survival, contact time, peak ball speed, launch angle accuracy, and ball displacement.
+
+### Example usage
+
+```bash
+# Overview sweep (2D ball grid + angle sweep + strength sweep) with JSON, CSV, and plots
+pixi run -e default ros2 run bitbots_rl_motion measure_kick_range --output-dir /tmp/kick_range
+
+# Dense 2D ball-position workspace heatmap
+pixi run -e default ros2 run bitbots_rl_motion measure_kick_range \
+  --preset ball_grid --ball-x 0.2:0.9:0.1 --ball-y -0.4:0.4:0.1 --output-dir /tmp/kick_grid
+
+# Full 360-degree angle sweep and strength calibration sweep
+pixi run -e default ros2 run bitbots_rl_motion measure_kick_range \
+  --preset angles --angles -180:165:15 --output-dir /tmp/kick_angles
+
+# Evaluate the legacy kick_ball_node policy
+pixi run -e default ros2 run bitbots_rl_motion measure_kick_range \
+  --config src/bitbots_motion/bitbots_rl_motion/configs/kick_ball_model.yaml \
+  --preset overview --output-dir /tmp/kick_ball
+```
+
+Run `pixi run -e default ros2 run bitbots_rl_motion measure_kick_range --help` for all stance, sweep, fall-detection, and output options.
+
+### Resumability and Adding Scenarios
+
+Both `measure_walk_range` and `measure_kick_range` support resumable, crash-safe output directories when `--output-dir` or `--resume` is used:
+
+- On startup, a `status.json` file is written atomically containing all base parameters (policy, model checksum, stance, fall criteria, noise, rollout timing) and the list of requested rays/scenarios.
+- As each ray or scenario finishes, `status.json`, `results.json`, and the CSV files are updated atomically (temp-file + `fsync` + `os.replace`) so an interruption never leaves corrupt files on disk.
+- Targeting a directory with a conflicting `status.json` (different model, stance, timing, fall/noise settings, or evaluation kind) is refused without modifying existing files.
+- Targeting a directory with matching base parameters lets you add new rays or scenarios without re-running already completed ones.
+- Pass `--resume DIR` (or `-o DIR --resume`) to continue an interrupted run or append new scenarios without repeating the base parameters:
+
+```bash
+# Resume an interrupted walk or kick run without repeating base parameters
+pixi run -e default ros2 run bitbots_rl_motion measure_walk_range --resume /tmp/walk_range
+pixi run -e default ros2 run bitbots_rl_motion measure_kick_range --resume /tmp/kick_range
+
+# Add more rays/scenarios to an existing folder with matching base parameters
+pixi run -e default ros2 run bitbots_rl_motion measure_walk_range --resume /tmp/walk_range --preset turning_walk
+pixi run -e default ros2 run bitbots_rl_motion measure_kick_range --resume /tmp/kick_range --preset angles
+```

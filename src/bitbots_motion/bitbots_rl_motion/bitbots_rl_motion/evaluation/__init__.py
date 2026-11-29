@@ -1,5 +1,40 @@
 """Offline MuJoCo evaluation tooling for RL walk policies."""
 
+from bitbots_rl_motion.evaluation.kick_policy import (
+    AmpKickParams,
+    KickBallParams,
+    KickPolicyConfig,
+    KickPolicyRunner,
+    KickPolicyType,
+    load_kick_policy_config,
+)
+from bitbots_rl_motion.evaluation.kick_reporting import (
+    kick_result_to_dict,
+    print_kick_summary,
+    save_kick_csvs,
+    save_kick_json,
+    save_kick_plots,
+)
+from bitbots_rl_motion.evaluation.kick_simulator import (
+    HeadlessKickSim,
+    KickRolloutResult,
+    KickStanceSnapshot,
+)
+from bitbots_rl_motion.evaluation.kick_sweep import (
+    KickBenchmarkResult,
+    KickEvaluator,
+    KickGroupSummary,
+    KickPresetName,
+    KickScenario,
+    KickScenarioSummary,
+    KickSweepConfig,
+    aggregate_kick_trials,
+    build_kick_preset,
+    evaluate_kick_scenario,
+    parse_float_spec,
+    run_kick_benchmark,
+    summarize_kick_group,
+)
 from bitbots_rl_motion.evaluation.policy import (
     AmpWalkParams,
     NonFinitePolicyError,
@@ -25,6 +60,14 @@ from bitbots_rl_motion.evaluation.simulator import (
     StanceSettlingError,
     StanceSpec,
 )
+from bitbots_rl_motion.evaluation.state import (
+    STATUS_FILENAME,
+    ConflictingStatusError,
+    CorruptStatusError,
+    KickStatusStore,
+    WalkStatusStore,
+    load_status_file,
+)
 from bitbots_rl_motion.evaluation.sweep import (
     BenchmarkResult,
     PresetName,
@@ -40,10 +83,28 @@ from bitbots_rl_motion.evaluation.sweep import (
 )
 
 __all__ = [
+    "AmpKickParams",
     "AmpWalkParams",
     "BenchmarkResult",
+    "ConflictingStatusError",
+    "CorruptStatusError",
     "FallCriteria",
+    "HeadlessKickSim",
     "HeadlessWalkSim",
+    "KickBallParams",
+    "KickBenchmarkResult",
+    "KickEvaluator",
+    "KickGroupSummary",
+    "KickPolicyConfig",
+    "KickPolicyRunner",
+    "KickPolicyType",
+    "KickPresetName",
+    "KickRolloutResult",
+    "KickScenario",
+    "KickScenarioSummary",
+    "KickStanceSnapshot",
+    "KickStatusStore",
+    "KickSweepConfig",
     "NoiseConfig",
     "NonFinitePolicyError",
     "PolicyType",
@@ -51,6 +112,7 @@ __all__ = [
     "RayResult",
     "RaySpec",
     "RolloutResult",
+    "STATUS_FILENAME",
     "SimulationSnapshot",
     "StanceSettlingError",
     "StanceSpec",
@@ -60,14 +122,28 @@ __all__ = [
     "WalkPolicyConfig",
     "WalkPolicyRunner",
     "WalkPolicyState",
+    "WalkStatusStore",
+    "aggregate_kick_trials",
+    "build_kick_preset",
     "build_ray_preset",
+    "evaluate_kick_scenario",
+    "kick_result_to_dict",
+    "load_kick_policy_config",
+    "load_status_file",
     "load_walk_policy_config",
     "parse_custom_ray",
+    "parse_float_spec",
+    "print_kick_summary",
     "print_summary",
     "result_to_dict",
+    "run_kick_benchmark",
     "run_walk_range_benchmark",
     "save_csvs",
     "save_json",
+    "save_kick_csvs",
+    "save_kick_json",
+    "save_kick_plots",
     "save_plots",
+    "summarize_kick_group",
     "sweep_ray",
 ]

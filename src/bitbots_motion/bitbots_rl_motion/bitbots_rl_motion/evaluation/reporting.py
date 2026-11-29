@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import csv
-import json
 import math
 from dataclasses import asdict
 from pathlib import Path
@@ -16,6 +15,7 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
+from bitbots_rl_motion.evaluation.state import atomic_write_json, atomic_write_via_temp
 from bitbots_rl_motion.evaluation.sweep import BenchmarkResult
 
 
@@ -180,128 +180,129 @@ def result_to_dict(result: BenchmarkResult) -> dict[str, Any]:
 
 
 def save_json(result: BenchmarkResult, output_path: Path) -> Path:
-    """Write full structured benchmark results to JSON."""
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(output_path, "w", encoding="utf-8") as f:
-        json.dump(result_to_dict(result), f, indent=2)
-    return output_path
+    """Atomically write full structured benchmark results to JSON."""
+    return atomic_write_json(output_path, result_to_dict(result))
 
 
 def save_csvs(result: BenchmarkResult, output_dir: Path) -> tuple[Path, Path]:
-    """Write ray-level summary.csv and per-sample samples.csv."""
+    """Atomically write ray-level summary.csv and per-sample samples.csv."""
     output_dir.mkdir(parents=True, exist_ok=True)
     summary_path = output_dir / "summary.csv"
     samples_path = output_dir / "samples.csv"
 
-    with open(summary_path, "w", newline="", encoding="utf-8") as f:
-        writer = csv.writer(f)
-        writer.writerow(
-            [
-                "ray",
-                "dir_x",
-                "dir_y",
-                "dir_z",
-                "units",
-                "max_stable_magnitude",
-                "hit_max_bound",
-                "max_stable_cmd_vx",
-                "max_stable_cmd_vy",
-                "max_stable_cmd_vtheta",
-                "actual_vx_at_max_stable",
-                "actual_vy_at_max_stable",
-                "actual_vtheta_at_max_stable",
-                "peak_achieved_speed",
-                "cmd_mag_at_peak_achieved",
-                "actual_vx_at_peak",
-                "actual_vy_at_peak",
-                "actual_vtheta_at_peak",
-                "first_fall_magnitude",
-                "first_fall_reason",
-                "first_fall_time",
-            ]
-        )
-        for r in result.rays:
-            am = r.actual_vel_at_max_stable or (None, None, None)
-            ap = r.actual_vel_at_peak_achieved or (None, None, None)
+    def _write_summary(tmp_path: Path) -> None:
+        with open(tmp_path, "w", newline="", encoding="utf-8") as f:
+            writer = csv.writer(f)
             writer.writerow(
                 [
-                    r.ray.name,
-                    r.ray.direction[0],
-                    r.ray.direction[1],
-                    r.ray.direction[2],
-                    r.ray.units,
-                    r.max_stable_magnitude,
-                    r.hit_max_bound,
-                    r.max_stable_cmd_vel[0],
-                    r.max_stable_cmd_vel[1],
-                    r.max_stable_cmd_vel[2],
-                    am[0],
-                    am[1],
-                    am[2],
-                    r.peak_achieved_speed,
-                    r.cmd_magnitude_at_peak_achieved,
-                    ap[0],
-                    ap[1],
-                    ap[2],
-                    r.first_fall_magnitude,
-                    r.first_fall_reason,
-                    r.first_fall_time,
+                    "ray",
+                    "dir_x",
+                    "dir_y",
+                    "dir_z",
+                    "units",
+                    "max_stable_magnitude",
+                    "hit_max_bound",
+                    "max_stable_cmd_vx",
+                    "max_stable_cmd_vy",
+                    "max_stable_cmd_vtheta",
+                    "actual_vx_at_max_stable",
+                    "actual_vy_at_max_stable",
+                    "actual_vtheta_at_max_stable",
+                    "peak_achieved_speed",
+                    "cmd_mag_at_peak_achieved",
+                    "actual_vx_at_peak",
+                    "actual_vy_at_peak",
+                    "actual_vtheta_at_peak",
+                    "first_fall_magnitude",
+                    "first_fall_reason",
+                    "first_fall_time",
                 ]
             )
-
-    with open(samples_path, "w", newline="", encoding="utf-8") as f:
-        writer = csv.writer(f)
-        writer.writerow(
-            [
-                "ray",
-                "magnitude",
-                "cmd_vx",
-                "cmd_vy",
-                "cmd_vtheta",
-                "survived",
-                "survival_rate",
-                "actual_vx",
-                "actual_vy",
-                "actual_vtheta",
-                "actual_vx_std",
-                "actual_vy_std",
-                "actual_vtheta_std",
-                "projected_actual_speed",
-                "max_tilt_deg",
-                "min_base_z",
-                "mean_base_z",
-                "fall_reasons",
-                "min_time_to_fall",
-            ]
-        )
-        for r in result.rays:
-            for s in r.samples:
-                av = s.actual_vel or (None, None, None)
-                astd = s.actual_vel_std or (None, None, None)
+            for r in result.rays:
+                am = r.actual_vel_at_max_stable or (None, None, None)
+                ap = r.actual_vel_at_peak_achieved or (None, None, None)
                 writer.writerow(
                     [
                         r.ray.name,
-                        s.magnitude,
-                        s.cmd_vel[0],
-                        s.cmd_vel[1],
-                        s.cmd_vel[2],
-                        s.survived,
-                        s.survival_rate,
-                        av[0],
-                        av[1],
-                        av[2],
-                        astd[0],
-                        astd[1],
-                        astd[2],
-                        s.projected_actual_speed,
-                        s.max_tilt_deg,
-                        s.min_base_z,
-                        s.mean_base_z,
-                        ";".join(s.fall_reasons),
-                        s.min_time_to_fall,
+                        r.ray.direction[0],
+                        r.ray.direction[1],
+                        r.ray.direction[2],
+                        r.ray.units,
+                        r.max_stable_magnitude,
+                        r.hit_max_bound,
+                        r.max_stable_cmd_vel[0],
+                        r.max_stable_cmd_vel[1],
+                        r.max_stable_cmd_vel[2],
+                        am[0],
+                        am[1],
+                        am[2],
+                        r.peak_achieved_speed,
+                        r.cmd_magnitude_at_peak_achieved,
+                        ap[0],
+                        ap[1],
+                        ap[2],
+                        r.first_fall_magnitude,
+                        r.first_fall_reason,
+                        r.first_fall_time,
                     ]
                 )
 
+    def _write_samples(tmp_path: Path) -> None:
+        with open(tmp_path, "w", newline="", encoding="utf-8") as f:
+            writer = csv.writer(f)
+            writer.writerow(
+                [
+                    "ray",
+                    "magnitude",
+                    "cmd_vx",
+                    "cmd_vy",
+                    "cmd_vtheta",
+                    "survived",
+                    "survival_rate",
+                    "actual_vx",
+                    "actual_vy",
+                    "actual_vtheta",
+                    "actual_vx_std",
+                    "actual_vy_std",
+                    "actual_vtheta_std",
+                    "projected_actual_speed",
+                    "max_tilt_deg",
+                    "min_base_z",
+                    "mean_base_z",
+                    "fall_reasons",
+                    "min_time_to_fall",
+                ]
+            )
+            for r in result.rays:
+                for s in r.samples:
+                    av = s.actual_vel or (None, None, None)
+                    astd = s.actual_vel_std or (None, None, None)
+                    writer.writerow(
+                        [
+                            r.ray.name,
+                            s.magnitude,
+                            s.cmd_vel[0],
+                            s.cmd_vel[1],
+                            s.cmd_vel[2],
+                            s.survived,
+                            s.survival_rate,
+                            av[0],
+                            av[1],
+                            av[2],
+                            astd[0],
+                            astd[1],
+                            astd[2],
+                            s.projected_actual_speed,
+                            s.max_tilt_deg,
+                            s.min_base_z,
+                            s.mean_base_z,
+                            ";".join(s.fall_reasons),
+                            s.min_time_to_fall,
+                        ]
+                    )
+
+    atomic_write_via_temp(summary_path, _write_summary)
+    atomic_write_via_temp(samples_path, _write_samples)
     return summary_path, samples_path
 
 
@@ -407,7 +408,7 @@ def _plot_cardinal_axes(result: BenchmarkResult, output_path: Path) -> Path | No
         fontsize=12,
     )
     fig.tight_layout()
-    fig.savefig(output_path, dpi=150)
+    atomic_write_via_temp(output_path, lambda tmp: fig.savefig(tmp, dpi=150, format="png"))
     return output_path
 
 
@@ -534,7 +535,7 @@ def _plot_planar_envelope(result: BenchmarkResult, output_path: Path) -> Path | 
         fontsize=12,
     )
     fig.tight_layout()
-    fig.savefig(output_path, dpi=150)
+    atomic_write_via_temp(output_path, lambda tmp: fig.savefig(tmp, dpi=150, format="png"))
     return output_path
 
 
@@ -577,7 +578,7 @@ def _plot_non_cardinal_rays(result: BenchmarkResult, output_path: Path) -> Path 
 
     fig.suptitle(f"Per-Ray Commanded vs Projected Velocity — {result.policy_config.model_path.name}", fontsize=11)
     fig.tight_layout()
-    fig.savefig(output_path, dpi=140)
+    atomic_write_via_temp(output_path, lambda tmp: fig.savefig(tmp, dpi=140, format="png"))
     return output_path
 
 

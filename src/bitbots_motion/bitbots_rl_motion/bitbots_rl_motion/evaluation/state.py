@@ -1,0 +1,805 @@
+"""Atomic file persistence and resumable status-file management for walk and kick evaluations."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import os
+import tempfile
+from collections.abc import Callable
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Literal, cast
+
+from bitbots_rl_motion.evaluation.kick_policy import KickPolicyConfig
+from bitbots_rl_motion.evaluation.kick_sweep import (
+    KickScenario,
+    KickScenarioSummary,
+    KickSweepConfig,
+)
+from bitbots_rl_motion.evaluation.policy import WalkPolicyConfig
+from bitbots_rl_motion.evaluation.simulator import FallCriteria, NoiseConfig, StanceSpec
+from bitbots_rl_motion.evaluation.sweep import (
+    RayResult,
+    RaySpec,
+    RayUnits,
+    SweepConfig,
+    TrialSummary,
+)
+
+STATUS_FILENAME = "status.json"
+STATUS_SCHEMA_VERSION = 1
+EvaluationKind = Literal["walk", "kick"]
+
+
+class ConflictingStatusError(ValueError):
+    """Raised when targeting an output directory whose status.json conflicts with the requested run."""
+
+
+class CorruptStatusError(RuntimeError):
+    """Raised when an existing status.json cannot be parsed or fails schema validation."""
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def file_sha256(path: Path) -> str:
+    """Compute SHA-256 hex digest of a file."""
+    hasher = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            hasher.update(chunk)
+    return hasher.hexdigest()
+
+
+def atomic_write_via_temp(target_path: Path, writer: Callable[[Path], None]) -> Path:
+    """Atomically replace `target_path` by writing to a sibling temporary file, fsyncing, and renaming."""
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{target_path.name}.",
+        suffix=".tmp",
+        dir=str(target_path.parent),
+    )
+    os.close(fd)
+    tmp_path = Path(tmp_name)
+    try:
+        writer(tmp_path)
+        with open(tmp_path, "rb") as f:
+            os.fsync(f.fileno())
+        os.replace(tmp_path, target_path)
+    except BaseException:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+        raise
+    return target_path
+
+
+def atomic_write_text(target_path: Path, text: str) -> Path:
+    """Atomically write UTF-8 text to `target_path`."""
+
+    def _write(tmp: Path) -> None:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+
+    return atomic_write_via_temp(target_path, _write)
+
+
+def atomic_write_json(target_path: Path, payload: Any) -> Path:
+    """Atomically write formatted JSON to `target_path`."""
+    serialized = json.dumps(payload, indent=2) + "\n"
+    return atomic_write_text(target_path, serialized)
+
+
+def load_status_file(output_dir: Path) -> dict[str, Any]:
+    """Load and validate an existing status.json file from `output_dir`."""
+    status_path = output_dir / STATUS_FILENAME
+    if not status_path.is_file():
+        raise FileNotFoundError(f"Status file not found: {status_path}")
+    try:
+        raw = json.loads(status_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise CorruptStatusError(f"Existing status file {status_path} is unreadable or corrupt: {exc}") from exc
+
+    if not isinstance(raw, dict):
+        raise CorruptStatusError(f"Status file {status_path} must contain a JSON object.")
+
+    version = raw.get("schema_version")
+    if version != STATUS_SCHEMA_VERSION:
+        raise CorruptStatusError(
+            f"Status file {status_path} has unsupported schema_version {version!r} (expected {STATUS_SCHEMA_VERSION})."
+        )
+
+    for required_key in ("kind", "state", "base_parameters", "requested_scenarios", "completed"):
+        if required_key not in raw:
+            raise CorruptStatusError(f"Status file {status_path} is missing required field '{required_key}'.")
+
+    if raw["kind"] not in ("walk", "kick"):
+        raise CorruptStatusError(f"Status file {status_path} has unknown kind {raw['kind']!r}.")
+    if not isinstance(raw["base_parameters"], dict):
+        raise CorruptStatusError(f"Status file {status_path} field 'base_parameters' must be an object.")
+    if not isinstance(raw["requested_scenarios"], list):
+        raise CorruptStatusError(f"Status file {status_path} field 'requested_scenarios' must be a list.")
+    if not isinstance(raw["completed"], dict):
+        raise CorruptStatusError(f"Status file {status_path} field 'completed' must be an object.")
+    return raw
+
+
+def _values_equal(a: Any, b: Any, tol: float = 1e-9) -> bool:
+    if isinstance(a, bool) or isinstance(b, bool):
+        return type(a) is type(b) and a == b
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+        return math.isclose(float(a), float(b), rel_tol=tol, abs_tol=tol)
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(_values_equal(x, y, tol) for x, y in zip(a, b))
+    if isinstance(a, dict) and isinstance(b, dict):
+        return set(a.keys()) == set(b.keys()) and all(_values_equal(a[k], b[k], tol) for k in a)
+    return bool(a == b)
+
+
+def diff_base_parameters(existing: dict[str, Any], requested: dict[str, Any], prefix: str = "") -> list[str]:
+    """Return human-readable descriptions of every mismatch between two base_parameters dicts."""
+    diffs: list[str] = []
+    all_keys = sorted(set(existing.keys()) | set(requested.keys()))
+    for key in all_keys:
+        field_name = f"{prefix}.{key}" if prefix else key
+        if key not in existing:
+            diffs.append(f"{field_name}: missing in existing status, requested={requested[key]!r}")
+        elif key not in requested:
+            diffs.append(f"{field_name}: existing={existing[key]!r}, missing in requested parameters")
+        else:
+            ev, rv = existing[key], requested[key]
+            if isinstance(ev, dict) and isinstance(rv, dict):
+                diffs.extend(diff_base_parameters(ev, rv, prefix=field_name))
+            elif not _values_equal(ev, rv):
+                diffs.append(f"{field_name}: existing={ev!r} vs requested={rv!r}")
+    return diffs
+
+
+def _stance_to_dict(stance: StanceSpec) -> dict[str, Any]:
+    return {
+        "name": stance.name,
+        "settle_duration": float(stance.settle_duration),
+        "settle_cmd_vel": [float(v) for v in stance.settle_cmd_vel],
+        "settle_stop_signal": bool(stance.settle_stop_signal),
+        "hold_duration": float(stance.hold_duration),
+        "joint_positions_rad": (
+            None
+            if stance.joint_positions_rad is None
+            else {k: float(v) for k, v in sorted(stance.joint_positions_rad.items())}
+        ),
+    }
+
+
+def stance_from_dict(data: dict[str, Any]) -> StanceSpec:
+    cmd = data["settle_cmd_vel"]
+    jpos = data.get("joint_positions_rad")
+    return StanceSpec(
+        name=str(data["name"]),
+        settle_duration=float(data["settle_duration"]),
+        settle_cmd_vel=(float(cmd[0]), float(cmd[1]), float(cmd[2])),
+        settle_stop_signal=bool(data.get("settle_stop_signal", False)),
+        hold_duration=float(data.get("hold_duration", 0.0)),
+        joint_positions_rad=None if jpos is None else {str(k): float(v) for k, v in jpos.items()},
+    )
+
+
+def _fall_criteria_to_dict(fc: FallCriteria) -> dict[str, Any]:
+    return {
+        "max_tilt_deg": float(fc.max_tilt_deg),
+        "min_base_height": float(fc.min_base_height),
+        "detect_non_foot_contact": bool(fc.detect_non_foot_contact),
+    }
+
+
+def fall_criteria_from_dict(data: dict[str, Any]) -> FallCriteria:
+    return FallCriteria(
+        max_tilt_deg=float(data["max_tilt_deg"]),
+        min_base_height=float(data["min_base_height"]),
+        detect_non_foot_contact=bool(data["detect_non_foot_contact"]),
+    )
+
+
+def _noise_config_to_dict(nc: NoiseConfig) -> dict[str, Any]:
+    return {
+        "gyro_gaussian_stddev": float(nc.gyro_gaussian_stddev),
+        "orientation_gaussian_stddev": float(nc.orientation_gaussian_stddev),
+        "seed": int(nc.seed),
+    }
+
+
+def noise_config_from_dict(data: dict[str, Any]) -> NoiseConfig:
+    return NoiseConfig(
+        gyro_gaussian_stddev=float(data["gyro_gaussian_stddev"]),
+        orientation_gaussian_stddev=float(data["orientation_gaussian_stddev"]),
+        seed=int(data["seed"]),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Walk serialization & resumable status store
+# ---------------------------------------------------------------------------
+
+
+def walk_base_parameters(
+    policy_config: WalkPolicyConfig,
+    robot_xml_path: Path,
+    stance: StanceSpec,
+    fall_criteria: FallCriteria,
+    noise_config: NoiseConfig,
+    sweep_config: SweepConfig,
+) -> dict[str, Any]:
+    """Build the canonical base_parameters dictionary for a walk evaluation run."""
+    return {
+        "policy_type": policy_config.policy_type,
+        "config_path": str(policy_config.config_path.resolve()),
+        "model_path": str(policy_config.model_path.resolve()),
+        "model_sha256": file_sha256(policy_config.model_path),
+        "robot_xml_path": str(robot_xml_path.resolve()),
+        "stance": _stance_to_dict(stance),
+        "fall_criteria": _fall_criteria_to_dict(fall_criteria),
+        "noise_config": _noise_config_to_dict(noise_config),
+        "eval_duration": float(sweep_config.eval_duration),
+        "warmup_duration": float(sweep_config.warmup_duration),
+        "trials_per_point": int(sweep_config.trials_per_point),
+        "base_seed": int(sweep_config.base_seed),
+        "clip_command": bool(sweep_config.clip_command),
+    }
+
+
+def ray_direction_key(ray: RaySpec) -> str:
+    """Canonical direction key for detecting conflicting search specs on the same ray direction."""
+    dx, dy, dz = ray.direction
+    return f"{round(dx, 6):.6f},{round(dy, 6):.6f},{round(dz, 6):.6f}"
+
+
+def ray_canonical_key(ray: RaySpec) -> str:
+    """Canonical key uniquely identifying a RaySpec including its search bounds and resolution."""
+    return (
+        f"dir={ray_direction_key(ray)}|max={round(ray.max_bound, 6):.6f}"
+        f"|step={round(ray.coarse_step, 6):.6f}|tol={round(ray.tolerance, 6):.6f}|u={ray.units}"
+    )
+
+
+def ray_spec_to_dict(ray: RaySpec) -> dict[str, Any]:
+    return {
+        "name": ray.name,
+        "direction": [float(v) for v in ray.direction],
+        "max_bound": float(ray.max_bound),
+        "coarse_step": float(ray.coarse_step),
+        "tolerance": float(ray.tolerance),
+        "units": ray.units,
+    }
+
+
+def ray_spec_from_dict(data: dict[str, Any]) -> RaySpec:
+    d = data["direction"]
+    return RaySpec(
+        name=str(data["name"]),
+        direction=(float(d[0]), float(d[1]), float(d[2])),
+        max_bound=float(data["max_bound"]),
+        coarse_step=float(data["coarse_step"]),
+        tolerance=float(data["tolerance"]),
+        units=cast(RayUnits, str(data["units"])),
+    )
+
+
+def _opt_vec3_from_json(val: Any) -> tuple[float, float, float] | None:
+    if val is None:
+        return None
+    return (float(val[0]), float(val[1]), float(val[2]))
+
+
+def trial_summary_to_dict(s: TrialSummary) -> dict[str, Any]:
+    return {
+        "magnitude": float(s.magnitude),
+        "cmd_vel": [float(v) for v in s.cmd_vel],
+        "survived": bool(s.survived),
+        "survival_rate": float(s.survival_rate),
+        "num_trials": int(s.num_trials),
+        "actual_vel": None if s.actual_vel is None else [float(v) for v in s.actual_vel],
+        "actual_vel_std": None if s.actual_vel_std is None else [float(v) for v in s.actual_vel_std],
+        "projected_actual_speed": None if s.projected_actual_speed is None else float(s.projected_actual_speed),
+        "tracking_error": None if s.tracking_error is None else [float(v) for v in s.tracking_error],
+        "max_tilt_deg": float(s.max_tilt_deg),
+        "min_base_z": float(s.min_base_z),
+        "mean_base_z": float(s.mean_base_z),
+        "fall_reasons": list(s.fall_reasons),
+        "min_time_to_fall": None if s.min_time_to_fall is None else float(s.min_time_to_fall),
+    }
+
+
+def trial_summary_from_dict(data: dict[str, Any]) -> TrialSummary:
+    cmd = data["cmd_vel"]
+    return TrialSummary(
+        magnitude=float(data["magnitude"]),
+        cmd_vel=(float(cmd[0]), float(cmd[1]), float(cmd[2])),
+        survived=bool(data["survived"]),
+        survival_rate=float(data["survival_rate"]),
+        num_trials=int(data["num_trials"]),
+        actual_vel=_opt_vec3_from_json(data.get("actual_vel")),
+        actual_vel_std=_opt_vec3_from_json(data.get("actual_vel_std")),
+        projected_actual_speed=(
+            None if data.get("projected_actual_speed") is None else float(data["projected_actual_speed"])
+        ),
+        tracking_error=_opt_vec3_from_json(data.get("tracking_error")),
+        max_tilt_deg=float(data["max_tilt_deg"]),
+        min_base_z=float(data["min_base_z"]),
+        mean_base_z=float(data["mean_base_z"]),
+        fall_reasons=tuple(str(r) for r in data.get("fall_reasons", [])),
+        min_time_to_fall=None if data.get("min_time_to_fall") is None else float(data["min_time_to_fall"]),
+    )
+
+
+def ray_result_to_dict(r: RayResult) -> dict[str, Any]:
+    return {
+        "ray": ray_spec_to_dict(r.ray),
+        "samples": [trial_summary_to_dict(s) for s in r.samples],
+        "max_stable_magnitude": float(r.max_stable_magnitude),
+        "max_stable_cmd_vel": [float(v) for v in r.max_stable_cmd_vel],
+        "hit_max_bound": bool(r.hit_max_bound),
+        "actual_vel_at_max_stable": (
+            None if r.actual_vel_at_max_stable is None else [float(v) for v in r.actual_vel_at_max_stable]
+        ),
+        "projected_speed_at_max_stable": (
+            None if r.projected_speed_at_max_stable is None else float(r.projected_speed_at_max_stable)
+        ),
+        "peak_achieved_speed": None if r.peak_achieved_speed is None else float(r.peak_achieved_speed),
+        "cmd_magnitude_at_peak_achieved": (
+            None if r.cmd_magnitude_at_peak_achieved is None else float(r.cmd_magnitude_at_peak_achieved)
+        ),
+        "cmd_vel_at_peak_achieved": (
+            None if r.cmd_vel_at_peak_achieved is None else [float(v) for v in r.cmd_vel_at_peak_achieved]
+        ),
+        "actual_vel_at_peak_achieved": (
+            None if r.actual_vel_at_peak_achieved is None else [float(v) for v in r.actual_vel_at_peak_achieved]
+        ),
+        "first_fall_magnitude": None if r.first_fall_magnitude is None else float(r.first_fall_magnitude),
+        "first_fall_reason": r.first_fall_reason,
+        "first_fall_time": None if r.first_fall_time is None else float(r.first_fall_time),
+    }
+
+
+def ray_result_from_dict(data: dict[str, Any]) -> RayResult:
+    max_cmd = data["max_stable_cmd_vel"]
+    return RayResult(
+        ray=ray_spec_from_dict(data["ray"]),
+        samples=tuple(trial_summary_from_dict(s) for s in data["samples"]),
+        max_stable_magnitude=float(data["max_stable_magnitude"]),
+        max_stable_cmd_vel=(float(max_cmd[0]), float(max_cmd[1]), float(max_cmd[2])),
+        hit_max_bound=bool(data["hit_max_bound"]),
+        actual_vel_at_max_stable=_opt_vec3_from_json(data.get("actual_vel_at_max_stable")),
+        projected_speed_at_max_stable=(
+            None if data.get("projected_speed_at_max_stable") is None else float(data["projected_speed_at_max_stable"])
+        ),
+        peak_achieved_speed=None if data.get("peak_achieved_speed") is None else float(data["peak_achieved_speed"]),
+        cmd_magnitude_at_peak_achieved=(
+            None
+            if data.get("cmd_magnitude_at_peak_achieved") is None
+            else float(data["cmd_magnitude_at_peak_achieved"])
+        ),
+        cmd_vel_at_peak_achieved=_opt_vec3_from_json(data.get("cmd_vel_at_peak_achieved")),
+        actual_vel_at_peak_achieved=_opt_vec3_from_json(data.get("actual_vel_at_peak_achieved")),
+        first_fall_magnitude=None if data.get("first_fall_magnitude") is None else float(data["first_fall_magnitude"]),
+        first_fall_reason=data.get("first_fall_reason"),
+        first_fall_time=None if data.get("first_fall_time") is None else float(data["first_fall_time"]),
+    )
+
+
+class WalkStatusStore:
+    """Manages atomic status.json lifecycle, compatibility checks, and incremental updates for walk runs."""
+
+    def __init__(
+        self,
+        output_dir: Path,
+        base_parameters: dict[str, Any],
+        requested_rays: list[RaySpec],
+    ) -> None:
+        self.output_dir = output_dir.expanduser().resolve()
+        self.status_path = self.output_dir / STATUS_FILENAME
+        self.base_parameters = base_parameters
+        self.created_at = _utc_now_iso()
+        self.settled_base_z: float | None = None
+        self.settled_tilt_deg: float | None = None
+        self.elapsed_wall_sec: float = 0.0
+
+        self.rays: list[RaySpec] = []
+        self.completed: dict[str, RayResult] = {}
+
+        if self.status_path.is_file():
+            existing = load_status_file(self.output_dir)
+            if existing["kind"] != "walk":
+                raise ConflictingStatusError(
+                    f"Target folder {self.output_dir} contains a '{existing['kind']}' status.json; "
+                    f"refusing to target it with a 'walk' evaluation."
+                )
+            diffs = diff_base_parameters(existing["base_parameters"], base_parameters)
+            if diffs:
+                details = "\n  - ".join(diffs)
+                raise ConflictingStatusError(
+                    f"Target folder {self.output_dir} has a conflicting status.json:\n  - {details}"
+                )
+            self.created_at = str(existing.get("created_at", self.created_at))
+            self.elapsed_wall_sec = float(existing.get("elapsed_wall_sec", 0.0))
+            snap_info = existing.get("stance_snapshot_summary")
+            if isinstance(snap_info, dict):
+                if snap_info.get("settled_base_z") is not None:
+                    self.settled_base_z = float(snap_info["settled_base_z"])
+                if snap_info.get("settled_tilt_deg") is not None:
+                    self.settled_tilt_deg = float(snap_info["settled_tilt_deg"])
+
+            for raw_ray in existing["requested_scenarios"]:
+                self.rays.append(ray_spec_from_dict(raw_ray))
+            for key, raw_res in existing["completed"].items():
+                self.completed[str(key)] = ray_result_from_dict(raw_res)
+
+        self._merge_rays(requested_rays)
+        self.write(state="running")
+
+    def _merge_rays(self, incoming: list[RaySpec]) -> None:
+        by_canonical = {ray_canonical_key(r): r for r in self.rays}
+        by_dir = {ray_direction_key(r): r for r in self.rays}
+        by_name = {r.name: r for r in self.rays}
+
+        for ray in incoming:
+            ckey = ray_canonical_key(ray)
+            if ckey in by_canonical:
+                continue
+            dkey = ray_direction_key(ray)
+            if dkey in by_dir:
+                prev = by_dir[dkey]
+                raise ConflictingStatusError(
+                    f"Ray '{ray.name}' (direction {ray.direction}) conflicts with existing ray '{prev.name}' "
+                    f"in {self.status_path}: existing=(max={prev.max_bound}, step={prev.coarse_step}, "
+                    f"tol={prev.tolerance}) vs requested=(max={ray.max_bound}, step={ray.coarse_step}, "
+                    f"tol={ray.tolerance})."
+                )
+            if ray.name in by_name:
+                prev = by_name[ray.name]
+                raise ConflictingStatusError(
+                    f"Ray name '{ray.name}' already exists with direction {prev.direction} "
+                    f"(requested direction {ray.direction}) in {self.status_path}."
+                )
+            self.rays.append(ray)
+            by_canonical[ckey] = ray
+            by_dir[dkey] = ray
+            by_name[ray.name] = ray
+
+    @property
+    def pending_rays(self) -> list[RaySpec]:
+        return [r for r in self.rays if ray_canonical_key(r) not in self.completed]
+
+    @property
+    def ordered_completed_results(self) -> list[RayResult]:
+        return [self.completed[ray_canonical_key(r)] for r in self.rays if ray_canonical_key(r) in self.completed]
+
+    def record_stance_summary(self, settled_base_z: float, settled_tilt_deg: float) -> None:
+        self.settled_base_z = float(settled_base_z)
+        self.settled_tilt_deg = float(settled_tilt_deg)
+        self.write(state="running")
+
+    def record_ray_result(self, result: RayResult, elapsed_wall_sec: float) -> None:
+        self.completed[ray_canonical_key(result.ray)] = result
+        self.elapsed_wall_sec = float(elapsed_wall_sec)
+        self.write(state="running")
+
+    def mark_completed(self, elapsed_wall_sec: float) -> None:
+        self.elapsed_wall_sec = float(elapsed_wall_sec)
+        self.write(state="completed")
+
+    def write(self, *, state: Literal["running", "completed"]) -> Path:
+        payload: dict[str, Any] = {
+            "schema_version": STATUS_SCHEMA_VERSION,
+            "kind": "walk",
+            "state": state,
+            "created_at": self.created_at,
+            "updated_at": _utc_now_iso(),
+            "base_parameters": self.base_parameters,
+            "stance_snapshot_summary": {
+                "settled_base_z": self.settled_base_z,
+                "settled_tilt_deg": self.settled_tilt_deg,
+            },
+            "requested_scenarios": [ray_spec_to_dict(r) for r in self.rays],
+            "completed_count": len(self.completed),
+            "total_count": len(self.rays),
+            "elapsed_wall_sec": self.elapsed_wall_sec,
+            "completed": {k: ray_result_to_dict(v) for k, v in self.completed.items()},
+        }
+        return atomic_write_json(self.status_path, payload)
+
+
+# ---------------------------------------------------------------------------
+# Kick serialization & resumable status store
+# ---------------------------------------------------------------------------
+
+
+def kick_base_parameters(
+    kick_config: KickPolicyConfig,
+    robot_xml_path: Path,
+    stance: StanceSpec,
+    settle_walk_config: WalkPolicyConfig | None,
+    fall_criteria: FallCriteria,
+    noise_config: NoiseConfig,
+    sweep_config: KickSweepConfig,
+) -> dict[str, Any]:
+    """Build the canonical base_parameters dictionary for a kick evaluation run."""
+    return {
+        "policy_type": kick_config.policy_type,
+        "config_path": str(kick_config.config_path.resolve()),
+        "model_path": str(kick_config.model_path.resolve()),
+        "model_sha256": file_sha256(kick_config.model_path),
+        "robot_xml_path": str(robot_xml_path.resolve()),
+        "stance": _stance_to_dict(stance),
+        "settle_walk_config_path": (
+            None if settle_walk_config is None else str(settle_walk_config.config_path.resolve())
+        ),
+        "settle_walk_model_path": (
+            None if settle_walk_config is None else str(settle_walk_config.model_path.resolve())
+        ),
+        "settle_walk_model_sha256": (
+            None if settle_walk_config is None else file_sha256(settle_walk_config.model_path)
+        ),
+        "fall_criteria": _fall_criteria_to_dict(fall_criteria),
+        "noise_config": _noise_config_to_dict(noise_config),
+        "max_duration": float(sweep_config.max_duration),
+        "post_kick_duration": float(sweep_config.post_kick_duration),
+        "kick_speed_threshold": float(sweep_config.kick_speed_threshold),
+        "trials_per_scenario": int(sweep_config.trials_per_scenario),
+        "base_seed": int(sweep_config.base_seed),
+    }
+
+
+def kick_physics_key(ball_pos_rel: tuple[float, float], kick_angle_deg: float, kick_strength: float) -> str:
+    """Canonical physics key for a kick scenario (independent of reporting group)."""
+    return (
+        f"bx={round(ball_pos_rel[0], 6):.6f}|by={round(ball_pos_rel[1], 6):.6f}"
+        f"|ang={round(kick_angle_deg, 6):.6f}|str={round(kick_strength, 6):.6f}"
+    )
+
+
+def kick_scenario_key(scenario: KickScenario) -> str:
+    """Canonical key including reporting group so requested_scenarios deduplicates per group."""
+    return (
+        f"g={scenario.group}|{kick_physics_key(scenario.ball_pos_rel, scenario.kick_angle_deg, scenario.kick_strength)}"
+    )
+
+
+def kick_scenario_to_dict(sc: KickScenario) -> dict[str, Any]:
+    return {
+        "group": sc.group,
+        "ball_pos_rel": [float(sc.ball_pos_rel[0]), float(sc.ball_pos_rel[1])],
+        "kick_angle_deg": float(sc.kick_angle_deg),
+        "kick_strength": float(sc.kick_strength),
+    }
+
+
+def kick_scenario_from_dict(data: dict[str, Any]) -> KickScenario:
+    bp = data["ball_pos_rel"]
+    return KickScenario(
+        group=str(data["group"]),
+        ball_pos_rel=(float(bp[0]), float(bp[1])),
+        kick_angle_deg=float(data["kick_angle_deg"]),
+        kick_strength=float(data["kick_strength"]),
+    )
+
+
+def kick_summary_to_dict(s: KickScenarioSummary) -> dict[str, Any]:
+    return {
+        "scenario": kick_scenario_to_dict(s.scenario),
+        "num_trials": int(s.num_trials),
+        "survived": bool(s.survived),
+        "survival_rate": float(s.survival_rate),
+        "contact_rate": float(s.contact_rate),
+        "kick_succeeded": bool(s.kick_succeeded),
+        "kick_success_rate": float(s.kick_success_rate),
+        "mean_time_to_contact": None if s.mean_time_to_contact is None else float(s.mean_time_to_contact),
+        "mean_peak_ball_speed": float(s.mean_peak_ball_speed),
+        "std_peak_ball_speed": float(s.std_peak_ball_speed),
+        "mean_peak_ball_speed_3d": float(s.mean_peak_ball_speed_3d),
+        "mean_speed_error": None if s.mean_speed_error is None else float(s.mean_speed_error),
+        "mean_launch_angle_deg": None if s.mean_launch_angle_deg is None else float(s.mean_launch_angle_deg),
+        "mean_angle_error_deg": None if s.mean_angle_error_deg is None else float(s.mean_angle_error_deg),
+        "mean_abs_angle_error_deg": (None if s.mean_abs_angle_error_deg is None else float(s.mean_abs_angle_error_deg)),
+        "mean_ball_displacement": float(s.mean_ball_displacement),
+        "mean_max_ball_height": float(s.mean_max_ball_height),
+        "max_tilt_deg": float(s.max_tilt_deg),
+        "min_base_z": float(s.min_base_z),
+        "fall_reasons": list(s.fall_reasons),
+        "min_time_to_fall": None if s.min_time_to_fall is None else float(s.min_time_to_fall),
+    }
+
+
+def kick_summary_from_dict(data: dict[str, Any]) -> KickScenarioSummary:
+    return KickScenarioSummary(
+        scenario=kick_scenario_from_dict(data["scenario"]),
+        num_trials=int(data["num_trials"]),
+        survived=bool(data["survived"]),
+        survival_rate=float(data["survival_rate"]),
+        contact_rate=float(data["contact_rate"]),
+        kick_succeeded=bool(data["kick_succeeded"]),
+        kick_success_rate=float(data["kick_success_rate"]),
+        mean_time_to_contact=None if data.get("mean_time_to_contact") is None else float(data["mean_time_to_contact"]),
+        mean_peak_ball_speed=float(data["mean_peak_ball_speed"]),
+        std_peak_ball_speed=float(data["std_peak_ball_speed"]),
+        mean_peak_ball_speed_3d=float(data["mean_peak_ball_speed_3d"]),
+        mean_speed_error=None if data.get("mean_speed_error") is None else float(data["mean_speed_error"]),
+        mean_launch_angle_deg=(
+            None if data.get("mean_launch_angle_deg") is None else float(data["mean_launch_angle_deg"])
+        ),
+        mean_angle_error_deg=(
+            None if data.get("mean_angle_error_deg") is None else float(data["mean_angle_error_deg"])
+        ),
+        mean_abs_angle_error_deg=(
+            None if data.get("mean_abs_angle_error_deg") is None else float(data["mean_abs_angle_error_deg"])
+        ),
+        mean_ball_displacement=float(data["mean_ball_displacement"]),
+        mean_max_ball_height=float(data["mean_max_ball_height"]),
+        max_tilt_deg=float(data["max_tilt_deg"]),
+        min_base_z=float(data["min_base_z"]),
+        fall_reasons=tuple(str(r) for r in data.get("fall_reasons", [])),
+        min_time_to_fall=None if data.get("min_time_to_fall") is None else float(data["min_time_to_fall"]),
+    )
+
+
+def _rebind_kick_summary(summary: KickScenarioSummary, scenario: KickScenario) -> KickScenarioSummary:
+    """Return a copy of `summary` associated with `scenario` (same physics, possibly different reporting group)."""
+    if summary.scenario == scenario:
+        return summary
+    return KickScenarioSummary(
+        scenario=scenario,
+        num_trials=summary.num_trials,
+        survived=summary.survived,
+        survival_rate=summary.survival_rate,
+        contact_rate=summary.contact_rate,
+        kick_succeeded=summary.kick_succeeded,
+        kick_success_rate=summary.kick_success_rate,
+        mean_time_to_contact=summary.mean_time_to_contact,
+        mean_peak_ball_speed=summary.mean_peak_ball_speed,
+        std_peak_ball_speed=summary.std_peak_ball_speed,
+        mean_peak_ball_speed_3d=summary.mean_peak_ball_speed_3d,
+        mean_speed_error=summary.mean_speed_error,
+        mean_launch_angle_deg=summary.mean_launch_angle_deg,
+        mean_angle_error_deg=summary.mean_angle_error_deg,
+        mean_abs_angle_error_deg=summary.mean_abs_angle_error_deg,
+        mean_ball_displacement=summary.mean_ball_displacement,
+        mean_max_ball_height=summary.mean_max_ball_height,
+        max_tilt_deg=summary.max_tilt_deg,
+        min_base_z=summary.min_base_z,
+        fall_reasons=summary.fall_reasons,
+        min_time_to_fall=summary.min_time_to_fall,
+    )
+
+
+class KickStatusStore:
+    """Manages atomic status.json lifecycle, compatibility checks, and incremental updates for kick runs."""
+
+    def __init__(
+        self,
+        output_dir: Path,
+        base_parameters: dict[str, Any],
+        requested_scenarios: list[KickScenario],
+    ) -> None:
+        self.output_dir = output_dir.expanduser().resolve()
+        self.status_path = self.output_dir / STATUS_FILENAME
+        self.base_parameters = base_parameters
+        self.created_at = _utc_now_iso()
+        self.settled_base_z: float | None = None
+        self.settled_tilt_deg: float | None = None
+        self.settle_walk_model: str | None = None
+        self.elapsed_wall_sec: float = 0.0
+
+        self.scenarios: list[KickScenario] = []
+        # Keyed by kick_physics_key so identical physics conditions across groups share one simulation.
+        self.completed: dict[str, KickScenarioSummary] = {}
+
+        if self.status_path.is_file():
+            existing = load_status_file(self.output_dir)
+            if existing["kind"] != "kick":
+                raise ConflictingStatusError(
+                    f"Target folder {self.output_dir} contains a '{existing['kind']}' status.json; "
+                    f"refusing to target it with a 'kick' evaluation."
+                )
+            diffs = diff_base_parameters(existing["base_parameters"], base_parameters)
+            if diffs:
+                details = "\n  - ".join(diffs)
+                raise ConflictingStatusError(
+                    f"Target folder {self.output_dir} has a conflicting status.json:\n  - {details}"
+                )
+            self.created_at = str(existing.get("created_at", self.created_at))
+            self.elapsed_wall_sec = float(existing.get("elapsed_wall_sec", 0.0))
+            snap_info = existing.get("stance_snapshot_summary")
+            if isinstance(snap_info, dict):
+                if snap_info.get("settled_base_z") is not None:
+                    self.settled_base_z = float(snap_info["settled_base_z"])
+                if snap_info.get("settled_tilt_deg") is not None:
+                    self.settled_tilt_deg = float(snap_info["settled_tilt_deg"])
+                if snap_info.get("settle_walk_model") is not None:
+                    self.settle_walk_model = str(snap_info["settle_walk_model"])
+
+            for raw_sc in existing["requested_scenarios"]:
+                self.scenarios.append(kick_scenario_from_dict(raw_sc))
+            for key, raw_res in existing["completed"].items():
+                self.completed[str(key)] = kick_summary_from_dict(raw_res)
+
+        self._merge_scenarios(requested_scenarios)
+        self.write(state="running")
+
+    def _merge_scenarios(self, incoming: list[KickScenario]) -> None:
+        seen = {kick_scenario_key(sc) for sc in self.scenarios}
+        for sc in incoming:
+            skey = kick_scenario_key(sc)
+            if skey not in seen:
+                self.scenarios.append(sc)
+                seen.add(skey)
+
+    @property
+    def pending_unique_scenarios(self) -> list[KickScenario]:
+        """Pending scenarios deduplicated by physics key so identical trials are not simulated twice."""
+        pending: list[KickScenario] = []
+        seen_phys: set[str] = set()
+        for sc in self.scenarios:
+            pkey = kick_physics_key(sc.ball_pos_rel, sc.kick_angle_deg, sc.kick_strength)
+            if pkey in self.completed or pkey in seen_phys:
+                continue
+            pending.append(sc)
+            seen_phys.add(pkey)
+        return pending
+
+    @property
+    def ordered_completed_summaries(self) -> list[KickScenarioSummary]:
+        out: list[KickScenarioSummary] = []
+        for sc in self.scenarios:
+            pkey = kick_physics_key(sc.ball_pos_rel, sc.kick_angle_deg, sc.kick_strength)
+            if pkey in self.completed:
+                out.append(_rebind_kick_summary(self.completed[pkey], sc))
+        return out
+
+    def record_stance_summary(
+        self, settled_base_z: float, settled_tilt_deg: float, settle_walk_model: str | None
+    ) -> None:
+        self.settled_base_z = float(settled_base_z)
+        self.settled_tilt_deg = float(settled_tilt_deg)
+        self.settle_walk_model = settle_walk_model
+        self.write(state="running")
+
+    def record_scenario_summary(self, summary: KickScenarioSummary, elapsed_wall_sec: float) -> None:
+        sc = summary.scenario
+        pkey = kick_physics_key(sc.ball_pos_rel, sc.kick_angle_deg, sc.kick_strength)
+        self.completed[pkey] = summary
+        self.elapsed_wall_sec = float(elapsed_wall_sec)
+        self.write(state="running")
+
+    def mark_completed(self, elapsed_wall_sec: float) -> None:
+        self.elapsed_wall_sec = float(elapsed_wall_sec)
+        self.write(state="completed")
+
+    def write(self, *, state: Literal["running", "completed"]) -> Path:
+        unique_total = len(
+            {kick_physics_key(sc.ball_pos_rel, sc.kick_angle_deg, sc.kick_strength) for sc in self.scenarios}
+        )
+        payload: dict[str, Any] = {
+            "schema_version": STATUS_SCHEMA_VERSION,
+            "kind": "kick",
+            "state": state,
+            "created_at": self.created_at,
+            "updated_at": _utc_now_iso(),
+            "base_parameters": self.base_parameters,
+            "stance_snapshot_summary": {
+                "settled_base_z": self.settled_base_z,
+                "settled_tilt_deg": self.settled_tilt_deg,
+                "settle_walk_model": self.settle_walk_model,
+            },
+            "requested_scenarios": [kick_scenario_to_dict(sc) for sc in self.scenarios],
+            "completed_unique_count": len(self.completed),
+            "total_unique_count": unique_total,
+            "total_scenarios_count": len(self.scenarios),
+            "elapsed_wall_sec": self.elapsed_wall_sec,
+            "completed": {k: kick_summary_to_dict(v) for k, v in self.completed.items()},
+        }
+        return atomic_write_json(self.status_path, payload)
