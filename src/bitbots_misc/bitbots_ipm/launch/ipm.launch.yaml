@@ -1,0 +1,33 @@
+# Inverse perspective mapping: the line mask of the vision as point cloud on the ground (for the localization) and the
+# soccer vision detections in 3D (balls, goal posts, robots, ...). The 3D detections are shown by the visualization.
+args:
+  sim: {default: "false", description: Use simulation time}
+  full_image: {default: "false", description: Also project the full camera image (debugging and showcasing)}
+env:
+  BB_USE_SIM_TIME: $(arg sim)
+actions:
+  - node:
+      name: ipm_line_mask
+      python: ipm_image_node.ipm
+      remap:
+        camera_info: /zed/zed_node/rgb/camera_info
+        input: /line_mask_in_image
+        projected_point_cloud: /line_mask_relative_pc
+      params:
+        - {output_frame: base_footprint, scale: 0.2, type: mask, use_distortion: true}
+  - node:
+      name: soccer_ipm
+      python: soccer_ipm.soccer_ipm
+      remap:
+        camera_info: /zed/zed_node/rgb/camera_info
+      params: [$(find bitbots_ipm)/config/soccer_ipm.yaml]
+  - node:
+      name: ipm_image
+      python: ipm_image_node.ipm
+      if: $(arg full_image)
+      remap:
+        camera_info: /zed/zed_node/rgb/camera_info
+        input: /zed/zed_node/rgb/image_rect_color
+        projected_point_cloud: /projected_camera_image
+      params:
+        - {output_frame: base_footprint, scale: 1.0, type: rgb_image, use_distortion: true}

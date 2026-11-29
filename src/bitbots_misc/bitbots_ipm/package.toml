@@ -1,0 +1,3 @@
+[package]
+name = "bitbots_ipm"
+description = "Configuration and launch file of the inverse perspective mapping of the Bit-Bots (vision detections to 3D)"

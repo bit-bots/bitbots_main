@@ -1,0 +1,13 @@
+[project]
+name = "ipm_image_node"
+version = "1.0.0"
+description = "Projects masks or images onto the ground plane as point clouds"
+requires-python = ">=3.12"
+dependencies = ["bitbots_core", "ipm_library", "numpy", "opencv"]
+
+[project.scripts]
+ipm_image = "ipm_image_node.ipm:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"

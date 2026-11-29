@@ -1,0 +1,13 @@
+[project]
+name = "soccer_ipm"
+version = "1.0.0"
+description = "Inverse perspective mapping of the soccer vision messages (2D to 3D)"
+requires-python = ">=3.12"
+dependencies = ["bitbots_core", "ipm_library", "numpy"]
+
+[project.scripts]
+soccer_ipm = "soccer_ipm.soccer_ipm:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
