@@ -30,7 +30,8 @@ const LATCHED_TOPICS: &[&str] = &["/tf_static", "/robot_description", "/field/ma
 pub struct RecordArgs {
     /// Topics to record (exact names). Records all topics if empty.
     pub topics: Vec<String>,
-    /// Output file (default: recording_<date>.mcap). With splitting, `_<n>` is appended.
+    /// Output file (default: recording_<date>.mcap; for a directory, existing or ending with `/`, that file in it).
+    /// With splitting, `_<n>` is appended.
     #[arg(short, long)]
     pub output: Option<PathBuf>,
     /// Only record topics matching this regex
@@ -45,6 +46,9 @@ pub struct RecordArgs {
     /// Compression (zstd, lz4, none)
     #[arg(long, default_value = "zstd")]
     pub compression: String,
+    /// Node name given by `bb launch` (the recorder runs as a tool and does not use it)
+    #[arg(long, hide = true)]
+    pub name: Option<String>,
 }
 
 struct FileWriter {
@@ -126,12 +130,21 @@ pub async fn record(node: Node, args: RecordArgs) -> Result<()> {
         "none" => None,
         other => bail!("Unknown compression {other}"),
     };
-    let base = args.output.clone().unwrap_or_else(|| {
+    let default_name = || {
         PathBuf::from(format!(
             "recording_{}.mcap",
             Time::from_nanos(node.clock().now().as_nanos()).as_nanos() / 1_000_000_000
         ))
-    });
+    };
+    let base = match &args.output {
+        // A directory (existing or ending with a slash): a recording with the default name in it
+        Some(dir) if dir.is_dir() || dir.as_os_str().to_string_lossy().ends_with('/') => {
+            std::fs::create_dir_all(dir).with_context(|| format!("Cannot create {}", dir.display()))?;
+            dir.join(default_name())
+        }
+        Some(file) => file.clone(),
+        None => default_name(),
+    };
     let split = args.split_size_mb.is_some();
     let split_bytes = args.split_size_mb.unwrap_or(u64::MAX).saturating_mul(1 << 20);
 

@@ -11,6 +11,7 @@ version = "0.1.0"
 
 [tasks]
 sim = {cmd = "bb launch bitbots_bringup sim_motion.launch.yaml", description = "Starts the MuJoCo simulation with the motion stack (core stack). Drive with: python src/bitbots_misc/bitbots_teleop/scripts/teleop_keyboard.py"}
+sim-teamplayer = {cmd = "bb launch bitbots_bringup sim_teamplayer.launch.yaml", description = "Starts the MuJoCo simulation with the complete teamplayer stack (localization, behavior, ...)."}
 motion = {cmd = "bb launch bitbots_bringup motion_standalone.launch.yaml", description = "Starts the motion stack with the hardware interface on the robot (moves the motors!)."}
 viz = {cmd = "python -m bitbots_viz", description = "Starts only the viser based 3D visualization on http://localhost:8080 (replaces RViz2, also part of `web`)."}
 web = {cmd = "bb launch bitbots_bringup tools.launch.yaml", description = "Starts the web based introspection on http://localhost:8090 (replaces rqt) with the 3D visualization (viz:=false without it)."}

@@ -1,0 +1,32 @@
+# MuJoCo simulation with the complete teamplayer stack
+args:
+  web: {default: "true", description: Use the web based simulation viewer (headless) instead of the native one}
+  behavior: {default: "true", description: Start the behavior}
+  behavior_dsd_file: {default: main.dsd, description: Behavior file of the DSD}
+  game_controller: {default: "true", description: Start the game controller client}
+  localization: {default: "true", description: Start the localization (otherwise a static map frame at odom)}
+  path_planning: {default: "true", description: Start the path planning}
+  teamcom: {default: "false", description: Start the team communication}
+  world_model: {default: "true", description: Start the ball and robot filters}
+  viz: {default: "false", description: Start the 3D visualization (also embedded in bb-web)}
+env:
+  BB_USE_SIM_TIME: "true"
+actions:
+  - include:
+      file: $(find bitbots_mujoco_sim)/launch/simulator.launch.yaml
+      args: {web: $(arg web)}
+  - include:
+      file: $(find bitbots_bringup)/launch/teamplayer.launch.yaml
+      args:
+        sim: "true"
+        behavior: $(arg behavior)
+        behavior_dsd_file: $(arg behavior_dsd_file)
+        game_controller: $(arg game_controller)
+        localization: $(arg localization)
+        path_planning: $(arg path_planning)
+        teamcom: $(arg teamcom)
+        world_model: $(arg world_model)
+  - node:
+      name: bitbots_viz
+      python: bitbots_viz
+      if: $(arg viz)

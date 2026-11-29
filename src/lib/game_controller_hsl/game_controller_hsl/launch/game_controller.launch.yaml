@@ -1,8 +1,8 @@
 # Game controller client. Without team_id/bot_id the ids of the parameter blackboard are used.
 args:
   sim: {default: "false", description: Use simulation time}
-  team_id: {default: "-1", description: Team number (negative: from the parameter blackboard)}
-  bot_id: {default: "-1", description: Player number (negative: from the parameter blackboard)}
+  team_id: {default: "-1", description: "Team number (negative: from the parameter blackboard)"}
+  bot_id: {default: "-1", description: "Player number (negative: from the parameter blackboard)"}
 env:
   BB_USE_SIM_TIME: $(arg sim)
 actions:

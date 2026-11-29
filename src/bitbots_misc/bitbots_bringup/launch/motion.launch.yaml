@@ -1,4 +1,5 @@
-# Motion stack: hardware interface (unless simulated), base footprint, odometry, animation server, RL motion, HCM
+# Motion stack: hardware interface (unless simulated), base footprint, odometry, animation server, head mover, RL
+# motion, HCM
 args:
   sim: {default: "false", description: Run in simulation (no hardware interface, simulation time)}
   viz: {default: "false", description: Visualization only (disables the hardware checks of the HCM)}
@@ -18,6 +19,9 @@ actions:
       args: {sim: $(arg sim)}
   - include:
       file: $(find bitbots_animation_server)/launch/animation.launch.yaml
+      args: {sim: $(arg sim)}
+  - include:
+      file: $(find bitbots_head_mover)/launch/head_mover.launch.yaml
       args: {sim: $(arg sim)}
   - include:
       file: $(find bitbots_rl_motion)/launch/rl_motion.launch.yaml

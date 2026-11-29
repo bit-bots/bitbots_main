@@ -1,0 +1,45 @@
+# High level software: game controller, team communication, world model, localization, path planning, behavior.
+# Not ported yet (see docs/migration.md): vision, ipm, player state, whistle detector, audio, workspace status.
+args:
+  sim: {default: "false", description: Use simulation time}
+  behavior: {default: "true", description: Start the behavior}
+  behavior_dsd_file: {default: main.dsd, description: Behavior file of the DSD}
+  game_controller: {default: "true", description: Start the game controller client}
+  localization: {default: "true", description: Start the localization (otherwise a static map frame at odom)}
+  path_planning: {default: "true", description: Start the path planning}
+  teamcom: {default: "false", description: Start the team communication}
+  world_model: {default: "true", description: Start the ball and robot filters}
+env:
+  BB_USE_SIM_TIME: $(arg sim)
+actions:
+  - include:
+      file: $(find game_controller_hsl)/launch/game_controller.launch.yaml
+      args: {sim: $(arg sim)}
+      if: $(arg game_controller)
+  - include:
+      file: $(find bitbots_team_communication)/launch/team_comm.launch.yaml
+      args: {sim: $(arg sim)}
+      if: $(arg teamcom)
+  - include:
+      file: $(find bitbots_ball_filter)/launch/ball_filter.launch.yaml
+      args: {sim: $(arg sim)}
+      if: $(arg world_model)
+  - include:
+      file: $(find bitbots_robot_filter)/launch/robot_filter.launch.yaml
+      args: {sim: $(arg sim)}
+      if: $(arg world_model)
+  - include:
+      file: $(find bitbots_localization)/launch/localization.launch.yaml
+      args: {sim: $(arg sim)}
+      if: $(arg localization)
+  - include:
+      file: $(find bitbots_bringup)/launch/static_map.launch.yaml
+      if: $(not $(arg localization))
+  - include:
+      file: $(find bitbots_path_planning)/launch/path_planning.launch.yaml
+      args: {sim: $(arg sim)}
+      if: $(arg path_planning)
+  - include:
+      file: $(find bitbots_body_behavior)/launch/behavior.launch.yaml
+      args: {sim: $(arg sim), dsd_file: $(arg behavior_dsd_file)}
+      if: $(arg behavior)

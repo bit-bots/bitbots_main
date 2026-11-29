@@ -1,0 +1,6 @@
+# Static map frame at the odometry origin (instead of the localization)
+actions:
+  - node:
+      name: map_odom
+      python: bitbots_utils.static_transform_publisher
+      args: [--frame-id, map, --child-frame-id, odom]

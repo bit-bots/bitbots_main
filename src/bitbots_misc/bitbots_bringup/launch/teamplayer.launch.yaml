@@ -1,0 +1,46 @@
+# Everything a robot needs to play: parameter blackboard, diagnostics, robot description, motion stack and the high
+# level software. On the robot: `pixi run -e robot bb launch bitbots_bringup teamplayer.launch.yaml`
+args:
+  sim: {default: "false", description: Use simulation time}
+  fieldname: {default: $(if $(arg sim) hsl_kid labor), description: Field to load the parameters for}
+  motion: {default: "true", description: Start the motion stack}
+  behavior: {default: "true", description: Start the behavior}
+  behavior_dsd_file: {default: main.dsd, description: Behavior file of the DSD}
+  game_controller: {default: "true", description: Start the game controller client}
+  localization: {default: "true", description: Start the localization (otherwise a static map frame at odom)}
+  path_planning: {default: "true", description: Start the path planning}
+  teamcom: {default: "true", description: Start the team communication}
+  world_model: {default: "true", description: Start the ball and robot filters}
+  record: {default: "false", description: Record the topics for the analysis of games (see record.launch.yaml)}
+  tts: {default: "false", description: Text to speech (not ported yet, ignored)}
+env:
+  BB_USE_SIM_TIME: $(arg sim)
+actions:
+  - include:
+      file: $(find bitbots_parameter_blackboard)/launch/parameter_blackboard.launch.yaml
+      args: {sim: $(arg sim), fieldname: $(arg fieldname)}
+  - include:
+      file: $(find bitbots_diagnostic)/launch/aggregator.launch.yaml
+      args: {sim: $(arg sim)}
+  - include:
+      file: $(find bitbots_robot_description)/launch/load_robot_description.launch.yaml
+      args: {sim: $(arg sim)}
+  - include:
+      file: $(find bitbots_bringup)/launch/motion.launch.yaml
+      args: {sim: $(arg sim)}
+      if: $(arg motion)
+  - include:
+      file: $(find bitbots_bringup)/launch/highlevel.launch.yaml
+      args:
+        sim: $(arg sim)
+        behavior: $(arg behavior)
+        behavior_dsd_file: $(arg behavior_dsd_file)
+        game_controller: $(arg game_controller)
+        localization: $(arg localization)
+        path_planning: $(arg path_planning)
+        teamcom: $(arg teamcom)
+        world_model: $(arg world_model)
+  - include:
+      file: $(find bitbots_bringup)/launch/record.launch.yaml
+      args: {sim: $(arg sim)}
+      if: $(arg record)
