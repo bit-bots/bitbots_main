@@ -645,3 +645,177 @@ class TestSoftwareController:
         assert (102, signal.SIGTERM) in sent_signals
         assert (103, signal.SIGKILL) in sent_signals
         assert sessions_alive == {"unrelated"}
+
+
+class TestJoystickServiceLoop:
+    def test_reconnects_after_disconnect_without_spurious_trigger(self):
+        clock = FakeClock(0.0)
+        detector = js.ComboDetector(js.ButtonMapping(), hold_seconds=2.0)
+        controller = MagicMock()
+
+        class ScriptedReader:
+            device_spec = "auto"
+
+            def __init__(self) -> None:
+                self.connected = False
+                self.connect_attempts = 0
+                self.step_idx = 0
+                self.rumbles: list[tuple[int, int, int]] = []
+
+            def connect(self) -> bool:
+                self.connect_attempts += 1
+                if self.connect_attempts == 1:
+                    return False  # Initially unavailable
+                self.connected = True
+                return True
+
+            def close(self) -> None:
+                self.connected = False
+
+            def rumble(self, duration_ms: int, strong_magnitude: int, weak_magnitude: int) -> bool:
+                self.rumbles.append((duration_ms, strong_magnitude, weak_magnitude))
+                return True
+
+            def read_events(self, _timeout: float):
+                self.step_idx += 1
+                if self.step_idx == 1:
+                    # Press Select + Start + LB
+                    return [
+                        (1, 1, js.JS_EVENT_BUTTON, 6),
+                        (2, 1, js.JS_EVENT_BUTTON, 7),
+                        (3, 1, js.JS_EVENT_BUTTON, 4),
+                        (4, 12345, js.JS_EVENT_AXIS, 0),  # Axis event ignored
+                    ]
+                if self.step_idx == 2:
+                    # Disconnect mid-hold!
+                    clock.advance(1.0)
+                    raise js.JoystickDisconnectedError("unplugged")
+                if self.step_idx == 3:
+                    # Reconnected: no buttons pressed, plenty of time elapsed -> must NOT trigger!
+                    clock.advance(5.0)
+                    return []
+                if self.step_idx == 4:
+                    # Now press and hold Select + Start + LB cleanly
+                    return [
+                        (10, 1, js.JS_EVENT_BUTTON, 6),
+                        (11, 1, js.JS_EVENT_BUTTON, 7),
+                        (12, 1, js.JS_EVENT_BUTTON, 4),
+                    ]
+                if self.step_idx == 5:
+                    clock.advance(2.1)
+                    return []
+                if self.step_idx == 6:
+                    # Switch to Select + Start + RB (Stop)
+                    return [
+                        (20, 0, js.JS_EVENT_BUTTON, 4),
+                        (21, 1, js.JS_EVENT_BUTTON, 5),
+                    ]
+                clock.advance(2.1)
+                return []
+
+        reader = ScriptedReader()
+        service = js.JoystickService(
+            reader=reader,  # type: ignore[arg-type]
+            detector=detector,
+            controller=controller,
+            reconnect_interval=0.5,
+            poll_interval=0.1,
+            clock=clock,
+            sleep=clock.advance,
+        )
+
+        # Step 1: initial connect fails
+        service.step()
+        assert not reader.connected
+        # Step 2: connects, presses Start combo -> light hold-start rumble
+        service.step()
+        assert reader.connected
+        controller.start_joystick_software.assert_not_called()
+        assert reader.rumbles == [js.RUMBLE_HOLD_START]
+        # Step 3: disconnects mid-hold
+        service.step()
+        assert not reader.connected
+        assert detector.pressed_buttons == set()
+        # Step 4: reconnects after long time -> must NOT spuriously trigger start or rumble
+        service.step()
+        controller.start_joystick_software.assert_not_called()
+        assert reader.rumbles == [js.RUMBLE_HOLD_START]
+        # Step 5: presses Start combo -> light hold-start rumble
+        service.step()
+        controller.start_joystick_software.assert_not_called()
+        assert reader.rumbles == [js.RUMBLE_HOLD_START, js.RUMBLE_HOLD_START]
+        # Step 6: hold completes -> strong trigger rumble & triggers start
+        service.step()
+        controller.start_joystick_software.assert_called_once()
+        assert reader.rumbles == [js.RUMBLE_HOLD_START, js.RUMBLE_HOLD_START, js.RUMBLE_TRIGGERED]
+        # Step 7: switch to Stop combo -> light hold-start rumble
+        service.step()
+        controller.stop_all_software.assert_not_called()
+        assert reader.rumbles == [
+            js.RUMBLE_HOLD_START,
+            js.RUMBLE_HOLD_START,
+            js.RUMBLE_TRIGGERED,
+            js.RUMBLE_HOLD_START,
+        ]
+        # Step 8: hold completes -> strong trigger rumble & triggers stop
+        service.step()
+        controller.stop_all_software.assert_called_once()
+        assert reader.rumbles == [
+            js.RUMBLE_HOLD_START,
+            js.RUMBLE_HOLD_START,
+            js.RUMBLE_TRIGGERED,
+            js.RUMBLE_HOLD_START,
+            js.RUMBLE_TRIGGERED,
+        ]
+
+    def test_action_exception_does_not_crash_service(self):
+        clock = FakeClock(0.0)
+        detector = js.ComboDetector(js.ButtonMapping(), hold_seconds=1.0)
+        controller = MagicMock()
+        controller.start_joystick_software.side_effect = RuntimeError("unexpected failure")
+
+        reader = MagicMock()
+        reader.device_spec = "auto"
+        reader.connected = True
+        reader.read_events.side_effect = [
+            [(1, 1, js.JS_EVENT_BUTTON, 6), (2, 1, js.JS_EVENT_BUTTON, 7), (3, 1, js.JS_EVENT_BUTTON, 4)],
+            [],
+        ]
+
+        service = js.JoystickService(
+            reader=reader,
+            detector=detector,
+            controller=controller,
+            clock=clock,
+            sleep=clock.advance,
+        )
+        service.step()
+        clock.advance(1.5)
+        service.step()  # Should log exception and return normally, not raise.
+        controller.start_joystick_software.assert_called_once()
+
+
+class TestCliValidation:
+    def test_rejects_duplicate_buttons(self, tmp_path):
+        (tmp_path / "pixi.toml").write_text("")
+        rc = js.main(["--workspace", str(tmp_path), "--btn-lb", "6", "--btn-select", "6"])
+        assert rc == 2
+
+    def test_rejects_missing_pixi_toml(self, tmp_path):
+        rc = js.main(["--workspace", str(tmp_path)])
+        assert rc == 2
+
+    def test_rejects_non_positive_hold_seconds(self, tmp_path):
+        (tmp_path / "pixi.toml").write_text("")
+        rc = js.main(["--workspace", str(tmp_path), "--hold-seconds", "0"])
+        assert rc == 2
+
+    def test_rejects_negative_expected_buttons(self, tmp_path):
+        (tmp_path / "pixi.toml").write_text("")
+        rc = js.main(["--workspace", str(tmp_path), "--expected-buttons", "-1"])
+        assert rc == 2
+
+    def test_rejects_button_index_exceeding_expected_buttons(self, tmp_path):
+        (tmp_path / "pixi.toml").write_text("")
+        rc = js.main(["--workspace", str(tmp_path), "--expected-buttons", "7"])
+        assert rc == 2

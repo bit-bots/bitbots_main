@@ -15,6 +15,7 @@ Default button combinations (Xbox layout, matching ``bitbots_teleop``):
 
 from __future__ import annotations
 
+import argparse
 import errno
 import fcntl
 import glob
@@ -69,6 +70,8 @@ DEFAULT_BTN_START = 7
 DEFAULT_EXPECTED_BUTTONS = 11
 
 DEFAULT_HOLD_SECONDS = 3.0
+DEFAULT_RECONNECT_INTERVAL = 1.0
+DEFAULT_POLL_INTERVAL = 0.1
 DEFAULT_STAT_CHECK_INTERVAL = 1.0
 DEFAULT_GRACEFUL_STOP_TIMEOUT = 5.0
 DEFAULT_TERM_STOP_TIMEOUT = 3.0
@@ -913,3 +916,298 @@ class SoftwareController:
 
         LOGGER.info("All robot software stopped cleanly")
         return True
+
+
+class JoystickService:
+    """Main event loop connecting joystick monitoring to software start/stop actions."""
+
+    def __init__(
+        self,
+        reader: JoystickReader,
+        detector: ComboDetector,
+        controller: SoftwareController,
+        reconnect_interval: float = DEFAULT_RECONNECT_INTERVAL,
+        poll_interval: float = DEFAULT_POLL_INTERVAL,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        if reconnect_interval <= 0.0:
+            raise ValueError(f"reconnect_interval must be positive, got {reconnect_interval}")
+        if poll_interval <= 0.0:
+            raise ValueError(f"poll_interval must be positive, got {poll_interval}")
+        self.reader = reader
+        self.detector = detector
+        self.controller = controller
+        self.reconnect_interval = reconnect_interval
+        self.poll_interval = poll_interval
+        self._clock = clock
+        self._sleep = sleep
+        self._stop_requested = False
+
+    def request_stop(self) -> None:
+        """Signal the service loop to exit cleanly."""
+        self._stop_requested = True
+
+    def _sleep_interruptible(self, duration_s: float) -> None:
+        deadline = self._clock() + duration_s
+        while not self._stop_requested:
+            remaining = deadline - self._clock()
+            if remaining <= 0.0:
+                break
+            self._sleep(min(self.poll_interval, remaining))
+
+    def _handle_action(self, action: Action) -> None:
+        try:
+            if action is Action.START_JOYSTICK:
+                self.controller.start_joystick_software()
+            elif action is Action.STOP_ALL:
+                self.controller.stop_all_software()
+        except Exception:
+            LOGGER.exception("Unhandled error while executing action %s", action.value)
+
+    def step(self) -> None:
+        """Execute a single iteration of the monitor loop."""
+        if not self.reader.connected:
+            if not self.reader.connect():
+                self._sleep_interruptible(self.reconnect_interval)
+                return
+            self.detector.reset()
+
+        now = self._clock()
+        remaining = self.detector.time_until_trigger(now)
+        timeout = self.poll_interval if remaining is None else min(self.poll_interval, remaining)
+
+        try:
+            events = self.reader.read_events(timeout)
+        except JoystickDisconnectedError as exc:
+            LOGGER.warning("Joystick disconnected (%s); resetting button state and waiting to reconnect", exc)
+            self.reader.close()
+            self.detector.reset()
+            self._sleep_interruptible(self.reconnect_interval)
+            return
+
+        for _, value, event_type, number in events:
+            if (event_type & ~JS_EVENT_INIT) == JS_EVENT_BUTTON:
+                self.detector.update_button(number, value != 0)
+
+        prev_pending = self.detector.pending_action
+        action = self.detector.evaluate(self._clock())
+        if action is not None:
+            self.reader.rumble(*RUMBLE_TRIGGERED)
+            self._handle_action(action)
+        elif self.detector.pending_action is not None and self.detector.pending_action != prev_pending:
+            self.reader.rumble(*RUMBLE_HOLD_START)
+
+    def run(self) -> None:
+        """Run the service until ``request_stop()`` is called."""
+        LOGGER.info(
+            "Starting joystick monitor service (device=%s, hold=%.1fs, start=Select(%d)+Start(%d)+LB(%d), "
+            "stop=Select(%d)+Start(%d)+RB(%d), workspace=%s)",
+            self.reader.device_spec,
+            self.detector.hold_seconds,
+            self.detector.buttons.select,
+            self.detector.buttons.start,
+            self.detector.buttons.lb,
+            self.detector.buttons.select,
+            self.detector.buttons.start,
+            self.detector.buttons.rb,
+            self.controller.workspace,
+        )
+        try:
+            while not self._stop_requested:
+                self.step()
+        finally:
+            self.reader.close()
+            self.detector.reset()
+            LOGGER.info("Joystick monitor service stopped")
+
+
+def _default_workspace() -> Path:
+    return Path(__file__).resolve().parents[1]
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description=(
+            "Monitor a Linux joystick (/dev/input/js*) for Select+Start+LB (start joystick software) "
+            "and Select+Start+RB (stop all robot software) held for several seconds."
+        )
+    )
+    parser.add_argument(
+        "--device",
+        default="auto",
+        help="Joystick device path (e.g. /dev/input/js0) or 'auto' to pick the lowest available /dev/input/js* (default: auto).",
+    )
+    parser.add_argument(
+        "--hold-seconds",
+        type=float,
+        default=DEFAULT_HOLD_SECONDS,
+        help=f"Seconds the button combo must be held continuously (default: {DEFAULT_HOLD_SECONDS}).",
+    )
+    parser.add_argument(
+        "--reconnect-interval",
+        type=float,
+        default=DEFAULT_RECONNECT_INTERVAL,
+        help=f"Seconds between reconnection attempts when disconnected (default: {DEFAULT_RECONNECT_INTERVAL}).",
+    )
+    parser.add_argument(
+        "--workspace",
+        type=Path,
+        default=_default_workspace(),
+        help="Path to the bitbots_main workspace (default: parent of scripts/).",
+    )
+    parser.add_argument(
+        "--pixi",
+        default=None,
+        help="Path to the pixi executable (default: auto-detected via PATH or ~/.pixi/bin/pixi).",
+    )
+    parser.add_argument(
+        "--pixi-env",
+        default=DEFAULT_PIXI_ENV,
+        help=f"Pixi environment name used to launch ROS 2 (default: {DEFAULT_PIXI_ENV}).",
+    )
+    parser.add_argument(
+        "--tmux-session",
+        default=DEFAULT_TMUX_SESSION,
+        help=f"Name of the tmux session created for joystick software (default: {DEFAULT_TMUX_SESSION}).",
+    )
+    parser.add_argument(
+        "--stop-tmux-sessions",
+        nargs="+",
+        default=list(DEFAULT_STOP_TMUX_SESSIONS),
+        help=f"Managed tmux session names stopped on Stop combo and checked on Start (default: {' '.join(DEFAULT_STOP_TMUX_SESSIONS)}).",
+    )
+    parser.add_argument(
+        "--controller-type",
+        default=None,
+        help="Optional controller profile passed as type:=<value> to bitbots_teleop/robot_teleop.launch.",
+    )
+    parser.add_argument(
+        "--btn-select",
+        type=int,
+        default=DEFAULT_BTN_SELECT,
+        help=f"Select button index (default: {DEFAULT_BTN_SELECT}).",
+    )
+    parser.add_argument(
+        "--btn-start", type=int, default=DEFAULT_BTN_START, help=f"Start button index (default: {DEFAULT_BTN_START})."
+    )
+    parser.add_argument(
+        "--btn-lb", type=int, default=DEFAULT_BTN_LB, help=f"LB button index (default: {DEFAULT_BTN_LB})."
+    )
+    parser.add_argument(
+        "--btn-rb", type=int, default=DEFAULT_BTN_RB, help=f"RB button index (default: {DEFAULT_BTN_RB})."
+    )
+    parser.add_argument(
+        "--expected-buttons",
+        type=int,
+        default=DEFAULT_EXPECTED_BUTTONS,
+        help=(
+            f"Expected total number of controller buttons queried via JSIOCGBUTTONS to reject wrong controller modes "
+            f"(default: {DEFAULT_EXPECTED_BUTTONS}; set to 0 to disable)."
+        ),
+    )
+    parser.add_argument(
+        "--no-rumble",
+        action="store_true",
+        help="Disable controller rumble feedback on combo hold start and trigger.",
+    )
+    parser.add_argument(
+        "--graceful-timeout",
+        type=float,
+        default=DEFAULT_GRACEFUL_STOP_TIMEOUT,
+        help=f"Seconds to wait after SIGINT before sending SIGTERM (default: {DEFAULT_GRACEFUL_STOP_TIMEOUT}).",
+    )
+    parser.add_argument(
+        "--term-timeout",
+        type=float,
+        default=DEFAULT_TERM_STOP_TIMEOUT,
+        help=f"Seconds to wait after SIGTERM before sending SIGKILL (default: {DEFAULT_TERM_STOP_TIMEOUT}).",
+    )
+    parser.add_argument(
+        "--log-level",
+        default="INFO",
+        choices=("DEBUG", "INFO", "WARNING", "ERROR"),
+        help="Logging verbosity (default: INFO).",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    logging.basicConfig(
+        level=getattr(logging, args.log_level),
+        format="%(levelname)s [%(name)s]: %(message)s",
+    )
+
+    try:
+        buttons = ButtonMapping(
+            select=args.btn_select,
+            start=args.btn_start,
+            lb=args.btn_lb,
+            rb=args.btn_rb,
+        )
+        detector = ComboDetector(buttons=buttons, hold_seconds=args.hold_seconds)
+    except ValueError as exc:
+        LOGGER.error("Invalid configuration: %s", exc)
+        return 2
+
+    if args.expected_buttons < 0:
+        LOGGER.error("--expected-buttons must be non-negative (use 0 to disable)")
+        return 2
+    expected_buttons: int | None = args.expected_buttons if args.expected_buttons > 0 else None
+    if expected_buttons is not None and max(buttons.select, buttons.start, buttons.lb, buttons.rb) >= expected_buttons:
+        LOGGER.error(
+            "Configured button indices %s exceed --expected-buttons (%d)",
+            (buttons.select, buttons.start, buttons.lb, buttons.rb),
+            expected_buttons,
+        )
+        return 2
+
+    if args.graceful_timeout < 0.0 or args.term_timeout < 0.0:
+        LOGGER.error("Stop timeouts must be non-negative")
+        return 2
+
+    workspace = args.workspace.resolve()
+    if not (workspace / "pixi.toml").is_file():
+        LOGGER.error("Workspace %s does not contain pixi.toml", workspace)
+        return 2
+
+    reader = JoystickReader(
+        device_spec=args.device,
+        expected_buttons=expected_buttons,
+        enable_rumble=not args.no_rumble,
+    )
+    controller = SoftwareController(
+        workspace=workspace,
+        pixi_bin=args.pixi,
+        pixi_env=args.pixi_env,
+        tmux_session=args.tmux_session,
+        stop_tmux_sessions=tuple(args.stop_tmux_sessions),
+        controller_type=args.controller_type,
+        graceful_timeout=args.graceful_timeout,
+        term_timeout=args.term_timeout,
+    )
+    try:
+        service = JoystickService(
+            reader=reader,
+            detector=detector,
+            controller=controller,
+            reconnect_interval=args.reconnect_interval,
+        )
+    except ValueError as exc:
+        LOGGER.error("Invalid configuration: %s", exc)
+        return 2
+
+    def _on_signal(signum: int, _frame: object) -> None:
+        LOGGER.info("Received signal %s; shutting down", signal.Signals(signum).name)
+        service.request_stop()
+
+    signal.signal(signal.SIGINT, _on_signal)
+    signal.signal(signal.SIGTERM, _on_signal)
+
+    service.run()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
