@@ -9,7 +9,8 @@ import os
 import shutil
 import subprocess
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal, cast
@@ -20,6 +21,16 @@ from bitbots_rl_motion.evaluation.kick_sweep import (
     KickScenarioSummary,
     KickSweepConfig,
 )
+from bitbots_rl_motion.evaluation.kick_vision_simulator import (
+    HeadModeName,
+    VisionStackConfig,
+    resolve_default_extrinsic_config_path,
+    resolve_default_ipm_config_path,
+    resolve_default_odometry_config_path,
+    resolve_default_vision_config_path,
+    resolve_kid_field_xml_path,
+)
+from bitbots_rl_motion.evaluation.kick_vision_sweep import VisionKickScenarioSummary
 from bitbots_rl_motion.evaluation.policy import WalkPolicyConfig
 from bitbots_rl_motion.evaluation.simulator import FallCriteria, NoiseConfig, StanceSpec
 from bitbots_rl_motion.evaluation.sweep import (
@@ -32,7 +43,7 @@ from bitbots_rl_motion.evaluation.sweep import (
 
 STATUS_FILENAME = "status.json"
 STATUS_SCHEMA_VERSION = 1
-EvaluationKind = Literal["walk", "kick"]
+EvaluationKind = Literal["walk", "kick", "kick_vision"]
 
 
 class ConflictingStatusError(ValueError):
@@ -56,8 +67,13 @@ def file_sha256(path: Path) -> str:
     return hasher.hexdigest()
 
 
-def atomic_write_via_temp(target_path: Path, writer: Callable[[Path], None]) -> Path:
-    """Atomically replace `target_path` by writing to a sibling temporary file, fsyncing, and renaming."""
+@contextmanager
+def atomic_temp_path(target_path: Path) -> Iterator[Path]:
+    """Yield a sibling temporary path and atomically fsync + replace `target_path` on clean exit.
+
+    Prefer this context manager over closure-based callbacks so runtime type-checkers (e.g. beartype)
+    do not retain per-call closure objects across repeated writes.
+    """
     target_path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(
         prefix=f".{target_path.name}.",
@@ -67,7 +83,7 @@ def atomic_write_via_temp(target_path: Path, writer: Callable[[Path], None]) -> 
     os.close(fd)
     tmp_path = Path(tmp_name)
     try:
-        writer(tmp_path)
+        yield tmp_path
         with open(tmp_path, "rb") as f:
             os.fsync(f.fileno())
         os.replace(tmp_path, target_path)
@@ -78,25 +94,32 @@ def atomic_write_via_temp(target_path: Path, writer: Callable[[Path], None]) -> 
             except OSError:
                 pass
         raise
+
+
+def atomic_write_via_temp(target_path: Path, writer: Callable[[Path], None]) -> Path:
+    """Atomically replace `target_path` by writing to a sibling temporary file, fsyncing, and renaming."""
+    with atomic_temp_path(target_path) as tmp_path:
+        writer(tmp_path)
     return target_path
 
 
 def atomic_write_text(target_path: Path, text: str) -> Path:
     """Atomically write UTF-8 text to `target_path`."""
-
-    def _write(tmp: Path) -> None:
-        with open(tmp, "w", encoding="utf-8") as f:
+    with atomic_temp_path(target_path) as tmp_path:
+        with open(tmp_path, "w", encoding="utf-8") as f:
             f.write(text)
             f.flush()
-            os.fsync(f.fileno())
-
-    return atomic_write_via_temp(target_path, _write)
+    return target_path
 
 
 def atomic_write_json(target_path: Path, payload: Any) -> Path:
-    """Atomically write formatted JSON to `target_path`."""
-    serialized = json.dumps(payload, indent=2) + "\n"
-    return atomic_write_text(target_path, serialized)
+    """Atomically stream formatted JSON directly to `target_path` without buffering a giant string."""
+    with atomic_temp_path(target_path) as tmp_path:
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=2)
+            f.write("\n")
+            f.flush()
+    return target_path
 
 
 def send_desktop_notification(
@@ -143,7 +166,7 @@ def load_status_file(output_dir: Path) -> dict[str, Any]:
         if required_key not in raw:
             raise CorruptStatusError(f"Status file {status_path} is missing required field '{required_key}'.")
 
-    if raw["kind"] not in ("walk", "kick"):
+    if raw["kind"] not in ("walk", "kick", "kick_vision"):
         raise CorruptStatusError(f"Status file {status_path} has unknown kind {raw['kind']!r}.")
     if not isinstance(raw["base_parameters"], dict):
         raise CorruptStatusError(f"Status file {status_path} field 'base_parameters' must be an object.")
@@ -655,10 +678,17 @@ def kick_summary_to_dict(s: KickScenarioSummary) -> dict[str, Any]:
         "min_base_z": float(s.min_base_z),
         "fall_reasons": list(s.fall_reasons),
         "min_time_to_fall": None if s.min_time_to_fall is None else float(s.min_time_to_fall),
+        "mean_ball_rest_pos_rel": (
+            None if s.mean_ball_rest_pos_rel is None else [float(v) for v in s.mean_ball_rest_pos_rel]
+        ),
+        "std_ball_rest_pos_m": float(s.std_ball_rest_pos_m),
+        "mean_ball_rest_displacement": float(s.mean_ball_rest_displacement),
+        "std_ball_rest_displacement": float(s.std_ball_rest_displacement),
     }
 
 
 def kick_summary_from_dict(data: dict[str, Any]) -> KickScenarioSummary:
+    raw_rest = data.get("mean_ball_rest_pos_rel")
     return KickScenarioSummary(
         scenario=kick_scenario_from_dict(data["scenario"]),
         num_trials=int(data["num_trials"]),
@@ -687,6 +717,10 @@ def kick_summary_from_dict(data: dict[str, Any]) -> KickScenarioSummary:
         min_base_z=float(data["min_base_z"]),
         fall_reasons=tuple(str(r) for r in data.get("fall_reasons", [])),
         min_time_to_fall=None if data.get("min_time_to_fall") is None else float(data["min_time_to_fall"]),
+        mean_ball_rest_pos_rel=None if raw_rest is None else (float(raw_rest[0]), float(raw_rest[1])),
+        std_ball_rest_pos_m=float(data.get("std_ball_rest_pos_m", 0.0)),
+        mean_ball_rest_displacement=float(data.get("mean_ball_rest_displacement", data["mean_ball_displacement"])),
+        std_ball_rest_displacement=float(data.get("std_ball_rest_displacement", 0.0)),
     )
 
 
@@ -716,6 +750,10 @@ def _rebind_kick_summary(summary: KickScenarioSummary, scenario: KickScenario) -
         min_base_z=summary.min_base_z,
         fall_reasons=summary.fall_reasons,
         min_time_to_fall=summary.min_time_to_fall,
+        mean_ball_rest_pos_rel=summary.mean_ball_rest_pos_rel,
+        std_ball_rest_pos_m=summary.std_ball_rest_pos_m,
+        mean_ball_rest_displacement=summary.mean_ball_rest_displacement,
+        std_ball_rest_displacement=summary.std_ball_rest_displacement,
     )
 
 
@@ -811,12 +849,15 @@ class KickStatusStore:
         self.settle_walk_model = settle_walk_model
         self.write(state="running")
 
-    def record_scenario_summary(self, summary: KickScenarioSummary, elapsed_wall_sec: float) -> None:
+    def record_scenario_summary(
+        self, summary: KickScenarioSummary, elapsed_wall_sec: float, *, flush: bool = True
+    ) -> None:
         sc = summary.scenario
         pkey = kick_physics_key(sc.ball_pos_rel, sc.kick_angle_deg, sc.kick_strength)
         self.completed[pkey] = summary
         self.elapsed_wall_sec = float(elapsed_wall_sec)
-        self.write(state="running")
+        if flush:
+            self.write(state="running")
 
     def mark_completed(self, elapsed_wall_sec: float) -> None:
         self.elapsed_wall_sec = float(elapsed_wall_sec)
@@ -844,5 +885,370 @@ class KickStatusStore:
             "total_scenarios_count": len(self.scenarios),
             "elapsed_wall_sec": self.elapsed_wall_sec,
             "completed": {k: kick_summary_to_dict(v) for k, v in self.completed.items()},
+        }
+        return atomic_write_json(self.status_path, payload)
+
+
+# ---------------------------------------------------------------------------
+# Full-system kick (vision + IPM + ball_filter) serialization & status store
+# ---------------------------------------------------------------------------
+
+
+def vision_stack_config_to_dict(
+    vision_config: VisionStackConfig,
+    world_xml_path: Path | None = None,
+) -> dict[str, Any]:
+    """Serialize all perception/physics-affecting fields of `VisionStackConfig` canonically."""
+    resolved_world = (
+        (world_xml_path or vision_config.world_xml_path or resolve_kid_field_xml_path()).expanduser().resolve()
+    )
+    resolved_vision = (vision_config.vision_config_path or resolve_default_vision_config_path()).expanduser().resolve()
+    resolved_ipm = (vision_config.ipm_config_path or resolve_default_ipm_config_path()).expanduser().resolve()
+    resolved_extrinsic = (
+        (vision_config.extrinsic_config_path or resolve_default_extrinsic_config_path()).expanduser().resolve()
+    )
+    resolved_odom = (
+        (vision_config.odometry_config_path or resolve_default_odometry_config_path()).expanduser().resolve()
+    )
+    return {
+        "world_xml_path": str(resolved_world),
+        "vision_config_path": str(resolved_vision),
+        "ipm_config_path": str(resolved_ipm),
+        "extrinsic_config_path": str(resolved_extrinsic),
+        "odometry_config_path": str(resolved_odom),
+        "ball_diameter": None if vision_config.ball_diameter is None else float(vision_config.ball_diameter),
+        "ball_conf_threshold": (
+            None if vision_config.ball_conf_threshold is None else float(vision_config.ball_conf_threshold)
+        ),
+        "camera_period_steps": int(vision_config.camera_period_steps),
+        "pre_kick_frames": int(vision_config.pre_kick_frames),
+        "head_mode": str(vision_config.head_mode),
+        "head_yaw_rad": float(vision_config.head_yaw_rad),
+        "head_pitch_rad": float(vision_config.head_pitch_rad),
+        "head_max_speed_rad_s": float(vision_config.head_max_speed_rad_s),
+        "abort_on_ball_loss": bool(vision_config.abort_on_ball_loss),
+        "robot_spawn_pose": [float(v) for v in vision_config.robot_spawn_pose],
+    }
+
+
+def vision_stack_config_from_dict(data: dict[str, Any]) -> VisionStackConfig:
+    """Deserialize a `VisionStackConfig` from `base_parameters['vision_config']`."""
+    spawn = data.get("robot_spawn_pose", [0.0, 0.0, 0.0])
+    return VisionStackConfig(
+        world_xml_path=Path(data["world_xml_path"]) if data.get("world_xml_path") is not None else None,
+        vision_config_path=Path(data["vision_config_path"]) if data.get("vision_config_path") is not None else None,
+        ipm_config_path=Path(data["ipm_config_path"]) if data.get("ipm_config_path") is not None else None,
+        extrinsic_config_path=(
+            Path(data["extrinsic_config_path"]) if data.get("extrinsic_config_path") is not None else None
+        ),
+        odometry_config_path=(
+            Path(data["odometry_config_path"]) if data.get("odometry_config_path") is not None else None
+        ),
+        ball_diameter=None if data.get("ball_diameter") is None else float(data["ball_diameter"]),
+        ball_conf_threshold=None if data.get("ball_conf_threshold") is None else float(data["ball_conf_threshold"]),
+        camera_period_steps=int(data.get("camera_period_steps", 3)),
+        pre_kick_frames=int(data.get("pre_kick_frames", 5)),
+        head_mode=cast(HeadModeName, str(data.get("head_mode", "track_ball"))),
+        head_yaw_rad=float(data.get("head_yaw_rad", 0.0)),
+        head_pitch_rad=float(data.get("head_pitch_rad", 0.85)),
+        head_max_speed_rad_s=float(data.get("head_max_speed_rad_s", 3.0)),
+        abort_on_ball_loss=bool(data.get("abort_on_ball_loss", True)),
+        robot_spawn_pose=(float(spawn[0]), float(spawn[1]), float(spawn[2])),
+    )
+
+
+def kick_vision_base_parameters(
+    kick_config: KickPolicyConfig,
+    robot_xml_path: Path,
+    world_xml_path: Path,
+    vision_config: VisionStackConfig,
+    stance: StanceSpec,
+    settle_walk_config: WalkPolicyConfig | None,
+    fall_criteria: FallCriteria,
+    noise_config: NoiseConfig,
+    sweep_config: KickSweepConfig,
+) -> dict[str, Any]:
+    """Build the canonical base_parameters dictionary for a full-system kick evaluation run."""
+    params = kick_base_parameters(
+        kick_config=kick_config,
+        robot_xml_path=robot_xml_path,
+        stance=stance,
+        settle_walk_config=settle_walk_config,
+        fall_criteria=fall_criteria,
+        noise_config=noise_config,
+        sweep_config=sweep_config,
+    )
+    params["vision_config"] = vision_stack_config_to_dict(vision_config, world_xml_path=world_xml_path)
+    return params
+
+
+def vision_kick_summary_to_dict(s: VisionKickScenarioSummary) -> dict[str, Any]:
+    return {
+        "scenario": kick_scenario_to_dict(s.scenario),
+        "num_trials": int(s.num_trials),
+        "survived": bool(s.survived),
+        "survival_rate": float(s.survival_rate),
+        "contact_rate": float(s.contact_rate),
+        "kick_succeeded": bool(s.kick_succeeded),
+        "kick_success_rate": float(s.kick_success_rate),
+        "mean_time_to_contact": None if s.mean_time_to_contact is None else float(s.mean_time_to_contact),
+        "mean_peak_ball_speed": float(s.mean_peak_ball_speed),
+        "std_peak_ball_speed": float(s.std_peak_ball_speed),
+        "mean_peak_ball_speed_3d": float(s.mean_peak_ball_speed_3d),
+        "mean_speed_error": None if s.mean_speed_error is None else float(s.mean_speed_error),
+        "mean_launch_angle_deg": None if s.mean_launch_angle_deg is None else float(s.mean_launch_angle_deg),
+        "mean_angle_error_deg": None if s.mean_angle_error_deg is None else float(s.mean_angle_error_deg),
+        "mean_abs_angle_error_deg": (None if s.mean_abs_angle_error_deg is None else float(s.mean_abs_angle_error_deg)),
+        "mean_ball_displacement": float(s.mean_ball_displacement),
+        "mean_max_ball_height": float(s.mean_max_ball_height),
+        "max_tilt_deg": float(s.max_tilt_deg),
+        "min_base_z": float(s.min_base_z),
+        "fall_reasons": list(s.fall_reasons),
+        "min_time_to_fall": None if s.min_time_to_fall is None else float(s.min_time_to_fall),
+        "acquisition_rate": float(s.acquisition_rate),
+        "ball_loss_rate": float(s.ball_loss_rate),
+        "abort_reasons": list(s.abort_reasons),
+        "mean_vision_detection_rate": float(s.mean_vision_detection_rate),
+        "mean_ipm_projection_rate": float(s.mean_ipm_projection_rate),
+        "total_vision_frames": int(s.total_vision_frames),
+        "mean_pre_kick_error_m": None if s.mean_pre_kick_error_m is None else float(s.mean_pre_kick_error_m),
+        "mean_ipm_error_m": None if s.mean_ipm_error_m is None else float(s.mean_ipm_error_m),
+        "max_ipm_error_m": None if s.max_ipm_error_m is None else float(s.max_ipm_error_m),
+        "mean_ipm_bias_x_m": None if s.mean_ipm_bias_x_m is None else float(s.mean_ipm_bias_x_m),
+        "mean_ipm_bias_y_m": None if s.mean_ipm_bias_y_m is None else float(s.mean_ipm_bias_y_m),
+        "mean_filter_error_m": None if s.mean_filter_error_m is None else float(s.mean_filter_error_m),
+        "max_filter_error_m": None if s.max_filter_error_m is None else float(s.max_filter_error_m),
+        "mean_ball_rest_pos_rel": (
+            None if s.mean_ball_rest_pos_rel is None else [float(v) for v in s.mean_ball_rest_pos_rel]
+        ),
+        "std_ball_rest_pos_m": float(s.std_ball_rest_pos_m),
+        "mean_ball_rest_displacement": float(s.mean_ball_rest_displacement),
+        "std_ball_rest_displacement": float(s.std_ball_rest_displacement),
+    }
+
+
+def vision_kick_summary_from_dict(data: dict[str, Any]) -> VisionKickScenarioSummary:
+    raw_rest = data.get("mean_ball_rest_pos_rel")
+    return VisionKickScenarioSummary(
+        scenario=kick_scenario_from_dict(data["scenario"]),
+        num_trials=int(data["num_trials"]),
+        survived=bool(data["survived"]),
+        survival_rate=float(data["survival_rate"]),
+        contact_rate=float(data["contact_rate"]),
+        kick_succeeded=bool(data["kick_succeeded"]),
+        kick_success_rate=float(data["kick_success_rate"]),
+        mean_time_to_contact=None if data.get("mean_time_to_contact") is None else float(data["mean_time_to_contact"]),
+        mean_peak_ball_speed=float(data["mean_peak_ball_speed"]),
+        std_peak_ball_speed=float(data["std_peak_ball_speed"]),
+        mean_peak_ball_speed_3d=float(data["mean_peak_ball_speed_3d"]),
+        mean_speed_error=None if data.get("mean_speed_error") is None else float(data["mean_speed_error"]),
+        mean_launch_angle_deg=(
+            None if data.get("mean_launch_angle_deg") is None else float(data["mean_launch_angle_deg"])
+        ),
+        mean_angle_error_deg=(
+            None if data.get("mean_angle_error_deg") is None else float(data["mean_angle_error_deg"])
+        ),
+        mean_abs_angle_error_deg=(
+            None if data.get("mean_abs_angle_error_deg") is None else float(data["mean_abs_angle_error_deg"])
+        ),
+        mean_ball_displacement=float(data["mean_ball_displacement"]),
+        mean_max_ball_height=float(data["mean_max_ball_height"]),
+        max_tilt_deg=float(data["max_tilt_deg"]),
+        min_base_z=float(data["min_base_z"]),
+        fall_reasons=tuple(str(r) for r in data.get("fall_reasons", [])),
+        min_time_to_fall=None if data.get("min_time_to_fall") is None else float(data["min_time_to_fall"]),
+        acquisition_rate=float(data["acquisition_rate"]),
+        ball_loss_rate=float(data["ball_loss_rate"]),
+        abort_reasons=tuple(str(r) for r in data.get("abort_reasons", [])),
+        mean_vision_detection_rate=float(data["mean_vision_detection_rate"]),
+        mean_ipm_projection_rate=float(data["mean_ipm_projection_rate"]),
+        total_vision_frames=int(data["total_vision_frames"]),
+        mean_pre_kick_error_m=(
+            None if data.get("mean_pre_kick_error_m") is None else float(data["mean_pre_kick_error_m"])
+        ),
+        mean_ipm_error_m=None if data.get("mean_ipm_error_m") is None else float(data["mean_ipm_error_m"]),
+        max_ipm_error_m=None if data.get("max_ipm_error_m") is None else float(data["max_ipm_error_m"]),
+        mean_ipm_bias_x_m=None if data.get("mean_ipm_bias_x_m") is None else float(data["mean_ipm_bias_x_m"]),
+        mean_ipm_bias_y_m=None if data.get("mean_ipm_bias_y_m") is None else float(data["mean_ipm_bias_y_m"]),
+        mean_filter_error_m=None if data.get("mean_filter_error_m") is None else float(data["mean_filter_error_m"]),
+        max_filter_error_m=None if data.get("max_filter_error_m") is None else float(data["max_filter_error_m"]),
+        mean_ball_rest_pos_rel=None if raw_rest is None else (float(raw_rest[0]), float(raw_rest[1])),
+        std_ball_rest_pos_m=float(data.get("std_ball_rest_pos_m", 0.0)),
+        mean_ball_rest_displacement=float(data.get("mean_ball_rest_displacement", data["mean_ball_displacement"])),
+        std_ball_rest_displacement=float(data.get("std_ball_rest_displacement", 0.0)),
+    )
+
+
+def _rebind_vision_kick_summary(
+    summary: VisionKickScenarioSummary,
+    scenario: KickScenario,
+) -> VisionKickScenarioSummary:
+    if summary.scenario == scenario:
+        return summary
+    return VisionKickScenarioSummary(
+        scenario=scenario,
+        num_trials=summary.num_trials,
+        survived=summary.survived,
+        survival_rate=summary.survival_rate,
+        contact_rate=summary.contact_rate,
+        kick_succeeded=summary.kick_succeeded,
+        kick_success_rate=summary.kick_success_rate,
+        mean_time_to_contact=summary.mean_time_to_contact,
+        mean_peak_ball_speed=summary.mean_peak_ball_speed,
+        std_peak_ball_speed=summary.std_peak_ball_speed,
+        mean_peak_ball_speed_3d=summary.mean_peak_ball_speed_3d,
+        mean_speed_error=summary.mean_speed_error,
+        mean_launch_angle_deg=summary.mean_launch_angle_deg,
+        mean_angle_error_deg=summary.mean_angle_error_deg,
+        mean_abs_angle_error_deg=summary.mean_abs_angle_error_deg,
+        mean_ball_displacement=summary.mean_ball_displacement,
+        mean_max_ball_height=summary.mean_max_ball_height,
+        max_tilt_deg=summary.max_tilt_deg,
+        min_base_z=summary.min_base_z,
+        fall_reasons=summary.fall_reasons,
+        min_time_to_fall=summary.min_time_to_fall,
+        acquisition_rate=summary.acquisition_rate,
+        ball_loss_rate=summary.ball_loss_rate,
+        abort_reasons=summary.abort_reasons,
+        mean_vision_detection_rate=summary.mean_vision_detection_rate,
+        mean_ipm_projection_rate=summary.mean_ipm_projection_rate,
+        total_vision_frames=summary.total_vision_frames,
+        mean_pre_kick_error_m=summary.mean_pre_kick_error_m,
+        mean_ipm_error_m=summary.mean_ipm_error_m,
+        max_ipm_error_m=summary.max_ipm_error_m,
+        mean_ipm_bias_x_m=summary.mean_ipm_bias_x_m,
+        mean_ipm_bias_y_m=summary.mean_ipm_bias_y_m,
+        mean_filter_error_m=summary.mean_filter_error_m,
+        max_filter_error_m=summary.max_filter_error_m,
+        mean_ball_rest_pos_rel=summary.mean_ball_rest_pos_rel,
+        std_ball_rest_pos_m=summary.std_ball_rest_pos_m,
+        mean_ball_rest_displacement=summary.mean_ball_rest_displacement,
+        std_ball_rest_displacement=summary.std_ball_rest_displacement,
+    )
+
+
+class KickVisionStatusStore:
+    """Manages atomic status.json lifecycle, compatibility checks, and incremental updates for full-system kick runs."""
+
+    def __init__(
+        self,
+        output_dir: Path,
+        base_parameters: dict[str, Any],
+        requested_scenarios: list[KickScenario],
+    ) -> None:
+        self.output_dir = output_dir.expanduser().resolve()
+        self.status_path = self.output_dir / STATUS_FILENAME
+        self.base_parameters = base_parameters
+        self.created_at = _utc_now_iso()
+        self.settled_base_z: float | None = None
+        self.settled_tilt_deg: float | None = None
+        self.settle_walk_model: str | None = None
+        self.elapsed_wall_sec: float = 0.0
+
+        self.scenarios: list[KickScenario] = []
+        self.completed: dict[str, VisionKickScenarioSummary] = {}
+
+        if self.status_path.is_file():
+            existing = load_status_file(self.output_dir)
+            if existing["kind"] != "kick_vision":
+                raise ConflictingStatusError(
+                    f"Target folder {self.output_dir} contains a '{existing['kind']}' status.json; "
+                    f"refusing to target it with a 'kick_vision' evaluation."
+                )
+            diffs = diff_base_parameters(existing["base_parameters"], base_parameters)
+            if diffs:
+                details = "\n  - ".join(diffs)
+                raise ConflictingStatusError(
+                    f"Target folder {self.output_dir} has a conflicting status.json:\n  - {details}"
+                )
+            self.created_at = str(existing.get("created_at", self.created_at))
+            self.elapsed_wall_sec = float(existing.get("elapsed_wall_sec", 0.0))
+            snap_info = existing.get("stance_snapshot_summary")
+            if isinstance(snap_info, dict):
+                if snap_info.get("settled_base_z") is not None:
+                    self.settled_base_z = float(snap_info["settled_base_z"])
+                if snap_info.get("settled_tilt_deg") is not None:
+                    self.settled_tilt_deg = float(snap_info["settled_tilt_deg"])
+                if snap_info.get("settle_walk_model") is not None:
+                    self.settle_walk_model = str(snap_info["settle_walk_model"])
+
+            for raw_sc in existing["requested_scenarios"]:
+                self.scenarios.append(kick_scenario_from_dict(raw_sc))
+            for key, raw_res in existing["completed"].items():
+                self.completed[str(key)] = vision_kick_summary_from_dict(raw_res)
+
+        self._merge_scenarios(requested_scenarios)
+        self.write(state="running")
+
+    def _merge_scenarios(self, incoming: list[KickScenario]) -> None:
+        seen = {kick_scenario_key(sc) for sc in self.scenarios}
+        for sc in incoming:
+            skey = kick_scenario_key(sc)
+            if skey not in seen:
+                self.scenarios.append(sc)
+                seen.add(skey)
+
+    @property
+    def pending_unique_scenarios(self) -> list[KickScenario]:
+        pending: list[KickScenario] = []
+        seen_phys: set[str] = set()
+        for sc in self.scenarios:
+            pkey = kick_physics_key(sc.ball_pos_rel, sc.kick_angle_deg, sc.kick_strength)
+            if pkey in self.completed or pkey in seen_phys:
+                continue
+            pending.append(sc)
+            seen_phys.add(pkey)
+        return pending
+
+    @property
+    def ordered_completed_summaries(self) -> list[VisionKickScenarioSummary]:
+        out: list[VisionKickScenarioSummary] = []
+        for sc in self.scenarios:
+            pkey = kick_physics_key(sc.ball_pos_rel, sc.kick_angle_deg, sc.kick_strength)
+            if pkey in self.completed:
+                out.append(_rebind_vision_kick_summary(self.completed[pkey], sc))
+        return out
+
+    def record_stance_summary(
+        self, settled_base_z: float, settled_tilt_deg: float, settle_walk_model: str | None
+    ) -> None:
+        self.settled_base_z = float(settled_base_z)
+        self.settled_tilt_deg = float(settled_tilt_deg)
+        self.settle_walk_model = settle_walk_model
+        self.write(state="running")
+
+    def record_scenario_summary(self, summary: VisionKickScenarioSummary, elapsed_wall_sec: float) -> None:
+        sc = summary.scenario
+        pkey = kick_physics_key(sc.ball_pos_rel, sc.kick_angle_deg, sc.kick_strength)
+        self.completed[pkey] = summary
+        self.elapsed_wall_sec = float(elapsed_wall_sec)
+        self.write(state="running")
+
+    def mark_completed(self, elapsed_wall_sec: float) -> None:
+        self.elapsed_wall_sec = float(elapsed_wall_sec)
+        self.write(state="completed")
+
+    def write(self, *, state: Literal["running", "completed"]) -> Path:
+        unique_total = len(
+            {kick_physics_key(sc.ball_pos_rel, sc.kick_angle_deg, sc.kick_strength) for sc in self.scenarios}
+        )
+        payload: dict[str, Any] = {
+            "schema_version": STATUS_SCHEMA_VERSION,
+            "kind": "kick_vision",
+            "state": state,
+            "created_at": self.created_at,
+            "updated_at": _utc_now_iso(),
+            "base_parameters": self.base_parameters,
+            "stance_snapshot_summary": {
+                "settled_base_z": self.settled_base_z,
+                "settled_tilt_deg": self.settled_tilt_deg,
+                "settle_walk_model": self.settle_walk_model,
+            },
+            "requested_scenarios": [kick_scenario_to_dict(sc) for sc in self.scenarios],
+            "completed_unique_count": len(self.completed),
+            "total_unique_count": unique_total,
+            "total_scenarios_count": len(self.scenarios),
+            "elapsed_wall_sec": self.elapsed_wall_sec,
+            "completed": {k: vision_kick_summary_to_dict(v) for k, v in self.completed.items()},
         }
         return atomic_write_json(self.status_path, payload)

@@ -191,8 +191,27 @@ class RolloutResult:
     final_position_xy: tuple[float, float]
 
 
+def strip_visual_only_meshes(spec: mujoco.MjSpec) -> None:
+    """Remove purely visual geoms and unreferenced meshes from a headless physics-only MuJoCo spec.
+
+    Only strips non-colliding geoms (`contype == 0 and conaffinity == 0`) whose parent body already
+    defines explicit inertial properties (`mass > 0`), preserving exact rigid-body dynamics while
+    avoiding gigabytes of unused high-poly STL mesh memory per worker process.
+    """
+    for geom in list(spec.geoms):
+        if geom.contype == 0 and geom.conaffinity == 0:
+            parent = geom.parent
+            if parent is None or parent.mass > 0.0 or parent == spec.worldbody:
+                spec.delete(geom)
+    used_meshes = {geom.meshname for geom in spec.geoms if geom.meshname}
+    for mesh in list(spec.meshes):
+        if mesh.name not in used_meshes:
+            spec.delete(mesh)
+
+
 def _build_headless_model(robot_xml_path: Path) -> mujoco.MjModel:
     spec = mujoco.MjSpec.from_file(str(robot_xml_path))
+    strip_visual_only_meshes(spec)
     spec.option.iterations = SIM_ITERATIONS
     spec.option.ls_iterations = SIM_LS_ITERATIONS
     spec.option.timestep = SIM_TIMESTEP

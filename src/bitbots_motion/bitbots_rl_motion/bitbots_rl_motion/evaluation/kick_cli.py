@@ -12,6 +12,7 @@ from typing import Any, cast
 from rich.console import Console
 
 from bitbots_rl_motion.evaluation.cli import SIM_DEFAULT_GYRO_NOISE
+from bitbots_rl_motion.evaluation.kick_envelope import KickEnvelope, KickValidityCriteria
 from bitbots_rl_motion.evaluation.kick_policy import (
     SUPPORTED_KICK_POLICY_TYPES,
     KickPolicyConfig,
@@ -19,12 +20,19 @@ from bitbots_rl_motion.evaluation.kick_policy import (
     load_kick_policy_config,
 )
 from bitbots_rl_motion.evaluation.kick_reporting import (
+    print_kick_envelope_summary,
     print_kick_summary,
+    save_kick_envelope,
+    save_kick_envelope_plots,
     save_kick_plots,
 )
 from bitbots_rl_motion.evaluation.kick_sweep import (
     DEFAULT_BALL_X,
     DEFAULT_BALL_Y,
+    DEFAULT_ENVELOPE_BALL_X,
+    DEFAULT_ENVELOPE_BALL_Y,
+    DEFAULT_ENVELOPE_KICK_ANGLES,
+    DEFAULT_ENVELOPE_KICK_STRENGTHS,
     DEFAULT_KICK_ANGLES,
     DEFAULT_KICK_STRENGTHS,
     KickPresetName,
@@ -148,11 +156,12 @@ def build_kick_arg_parser() -> argparse.ArgumentParser:
     sweep_group = parser.add_argument_group("kick sweep")
     sweep_group.add_argument(
         "--preset",
-        choices=("overview", "ball_grid", "angles", "strengths", "grid"),
+        choices=("overview", "ball_grid", "angles", "strengths", "grid", "envelope"),
         default=None,
         help=(
             "Sweep preset: 'overview' (2D ball grid + angle sweep + strength sweep), 'ball_grid', "
-            "'angles', 'strengths', or full Cartesian 'grid' (default: overview unless --resume is given)."
+            "'angles', 'strengths', full Cartesian 'grid', or 'envelope' (4D ball x angle x strength sweep "
+            "for building KickEnvelope / kick_envelope.json) (default: overview unless --resume is given)."
         ),
     )
     sweep_group.add_argument(
@@ -235,6 +244,15 @@ def build_kick_arg_parser() -> argparse.ArgumentParser:
         default=default_workers,
         help=f"Parallel worker processes across scenarios (default: {default_workers}).",
     )
+    sweep_group.add_argument(
+        "--max-worker-rss-mb",
+        type=float,
+        default=2048.0,
+        help=(
+            "Per-worker RSS memory limit in MiB; a worker reaching this limit is restarted cleanly "
+            "between scenarios (<= 0 disables the watchdog; default: 2048)."
+        ),
+    )
 
     fall_group = parser.add_argument_group("fall detection and sensor noise")
     fall_group.add_argument(
@@ -272,6 +290,41 @@ def build_kick_arg_parser() -> argparse.ArgumentParser:
         type=float,
         default=None,
         help="Orientation quaternion Gaussian noise stddev (default: 0.0).",
+    )
+
+    env_group = parser.add_argument_group("kick envelope validity")
+    env_group.add_argument(
+        "--valid-min-survival",
+        type=float,
+        default=1.0,
+        help="Minimum survival rate across trials for a kick scenario to belong to KickEnvelope (default: 1.0).",
+    )
+    env_group.add_argument(
+        "--valid-min-kick-success",
+        type=float,
+        default=1.0,
+        help="Minimum kick success rate across trials to belong to KickEnvelope (default: 1.0).",
+    )
+    env_group.add_argument(
+        "--valid-max-landing-std-atol",
+        type=float,
+        default=0.35,
+        help=(
+            "Absolute tolerance (m) in distance-scaled 2D landing scatter bound "
+            "`atol + rtol * rest_distance` for KickEnvelope (<= 0 disables; default: 0.35)."
+        ),
+    )
+    env_group.add_argument(
+        "--valid-max-landing-std-rtol",
+        type=float,
+        default=0.10,
+        help="Relative tolerance (fraction of rest distance) in landing scatter bound (default: 0.10).",
+    )
+    env_group.add_argument(
+        "--valid-max-angle-error",
+        type=float,
+        default=None,
+        help="Optional maximum |launch angle error| (deg) for KickEnvelope (default: disabled; bias is compensated).",
     )
 
     out_group = parser.add_argument_group("output and resumability")
@@ -453,6 +506,7 @@ def _resolve_kick_run_inputs(
         trials_per_scenario=trials,
         base_seed=seed,
         workers=args.workers,
+        max_worker_rss_mb=(None if args.max_worker_rss_mb <= 0.0 else float(args.max_worker_rss_mb)),
     )
 
     scenarios: list[KickScenario] = []
@@ -467,11 +521,16 @@ def _resolve_kick_run_inputs(
         or args.strengths is not None
     )
     if existing_status is None or has_explicit_scenario_args:
-        ball_xs = parse_float_spec(args.ball_x) if args.ball_x is not None else list(DEFAULT_BALL_X)
-        ball_ys = parse_float_spec(args.ball_y) if args.ball_y is not None else list(DEFAULT_BALL_Y)
-        angles = parse_float_spec(args.angles) if args.angles is not None else list(DEFAULT_KICK_ANGLES)
-        strengths = parse_float_spec(args.strengths) if args.strengths is not None else list(DEFAULT_KICK_STRENGTHS)
         preset_name = cast(KickPresetName, args.preset or "overview")
+        default_xs = DEFAULT_ENVELOPE_BALL_X if preset_name == "envelope" else DEFAULT_BALL_X
+        default_ys = DEFAULT_ENVELOPE_BALL_Y if preset_name == "envelope" else DEFAULT_BALL_Y
+        default_angs = DEFAULT_ENVELOPE_KICK_ANGLES if preset_name == "envelope" else DEFAULT_KICK_ANGLES
+        default_strs = DEFAULT_ENVELOPE_KICK_STRENGTHS if preset_name == "envelope" else DEFAULT_KICK_STRENGTHS
+
+        ball_xs = parse_float_spec(args.ball_x) if args.ball_x is not None else list(default_xs)
+        ball_ys = parse_float_spec(args.ball_y) if args.ball_y is not None else list(default_ys)
+        angles = parse_float_spec(args.angles) if args.angles is not None else list(default_angs)
+        strengths = parse_float_spec(args.strengths) if args.strengths is not None else list(default_strs)
         scenarios.extend(
             build_kick_preset(
                 preset_name,
@@ -514,7 +573,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     def _on_progress(done: int, total: int, summary: KickScenarioSummary) -> None:
         if args.quiet:
             return
-        if done == total or done % max(1, total // 10) == 0:
+        if done == total or done % min(max(1, total // 10), 50) == 0:
             sc = summary.scenario
             status = "OK" if summary.kick_succeeded else ("FELL" if not summary.survived else "NO_KICK")
             console.print(
@@ -557,14 +616,37 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     print_kick_summary(result, console=console)
 
+    # Build KickEnvelope whenever the benchmark covers a 2D (angle x strength) command grid.
+    unique_angles = {round(s.scenario.kick_angle_deg, 6) for s in result.scenarios}
+    unique_strengths = {round(s.scenario.kick_strength, 6) for s in result.scenarios}
+    envelope: KickEnvelope | None = None
+    if len(unique_angles) >= 2 and len(unique_strengths) >= 2:
+        criteria = KickValidityCriteria(
+            min_survival_rate=float(args.valid_min_survival),
+            min_kick_success_rate=float(args.valid_min_kick_success),
+            max_landing_std_atol=(
+                None if args.valid_max_landing_std_atol <= 0.0 else float(args.valid_max_landing_std_atol)
+            ),
+            max_landing_std_rtol=float(args.valid_max_landing_std_rtol),
+            max_angle_error_deg=(None if args.valid_max_angle_error is None else float(args.valid_max_angle_error)),
+        )
+        envelope = KickEnvelope.from_benchmark_result(result, criteria=criteria)
+        if envelope.num_valid_scenarios > 0:
+            print_kick_envelope_summary(envelope, console=console)
+
     if target_dir is not None:
         status_path = target_dir / STATUS_FILENAME
         json_path = target_dir / "results.json"
         summary_csv = target_dir / "summary.csv"
         scenarios_csv = target_dir / "scenarios.csv"
-        console.print(f"\nSaved data to:\n  - {status_path}\n  - {json_path}\n  - {summary_csv}\n  - {scenarios_csv}")
+        saved_paths: list[Path] = [status_path, json_path, summary_csv, scenarios_csv]
+        if envelope is not None:
+            saved_paths.append(save_kick_envelope(envelope, target_dir))
+        console.print("\nSaved data to:\n" + "\n".join(f"  - {p}" for p in saved_paths))
         if not args.no_plots:
             plot_paths = save_kick_plots(result, target_dir)
+            if envelope is not None:
+                plot_paths.extend(save_kick_envelope_plots(envelope, target_dir))
             for p in plot_paths:
                 console.print(f"  - {p}")
 

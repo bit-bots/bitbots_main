@@ -117,9 +117,70 @@ pixi run -e default ros2 run bitbots_rl_motion measure_kick_range \
 
 Run `pixi run -e default ros2 run bitbots_rl_motion measure_kick_range --help` for all stance, sweep, fall-detection, and output options.
 
+## Full-System Kick Evaluation (Vision + IPM + Ball Filter)
+
+While `measure_kick_range` feeds ground-truth ball positions directly to the policy, `measure_kick_system` evaluates the kick end-to-end with the actual ROS 2 perception pipeline running in an isolated local ROS domain:
+
+- Renders `head_camera` images from the textured `kid_field.xml` MuJoCo soccer field.
+- Publishes `/clock`, `/joint_states`, `/imu/data`, camera images, and `CameraInfo` step-locked to the real `robot_state_publisher`, extrinsic calibration transforms, `humanoid_base_footprint`, `bitbots_odometry`, `bitbots_vision` (RF-DETR), `soccer_ipm`, and `bitbots_ball_filter` nodes.
+- Feeds the real filtered ball estimate transformed via TF2 into the kick policy (matching `piplus_amp_kick_node`) and supports configurable head tracking (`--head-mode track_ball|gt_track|fixed`).
+- Records both kick performance and perception diagnostics (acquisition rate, vision detection rate, IPM projection rate, IPM Euclidean error and `(x, y)` bias, filtered ball error, and ball-loss aborts), and plots `vision_ipm_error_map.png` and `vision_error_vs_kick_accuracy.png` alongside the kick plots.
+
+### Example usage
+
+```bash
+# Full-system overview sweep (2D ball grid + angle sweep + strength sweep) with vision, IPM, and ball filter
+pixi run -e default ros2 run bitbots_rl_motion measure_kick_system \
+  --preset overview --sim-noise --trials 3 --notify --output-dir ~/results/amp_kick_system
+
+# Compare head tracking modes or custom vision/IPM configs on a 2D ball grid
+pixi run -e default ros2 run bitbots_rl_motion measure_kick_system \
+  --preset ball_grid --head-mode fixed --output-dir ~/results/amp_kick_system_fixed_head
+
+# Resume an interrupted full-system kick evaluation without repeating base parameters
+pixi run -e default ros2 run bitbots_rl_motion measure_kick_system --resume ~/results/amp_kick_system
+```
+
+Run `pixi run -e default ros2 run bitbots_rl_motion measure_kick_system --help` for all vision, IPM, head-tracking, sweep, and output options.
+
+## Kick Envelope and Inverse Mapping
+
+Both `measure_kick_range` and `measure_kick_system` support `--preset envelope` (a 4D sweep over relative ball `(x, y)`, kick angle, and kick strength) and automatically roll the ball out to its resting location on the pitch after each kick follow-through.
+
+Whenever a run covers multiple angles and strengths with an output directory, the tool writes `kick_envelope.json` alongside `results.json` and generates `kick_envelope_workspace.png` and `kick_envelope_mapping.png`. Downstream consumers (such as behavior) can load `kick_envelope.json` via `bitbots_rl_motion.evaluation.kick_envelope.KickEnvelope` (no ROS or MuJoCo dependencies) to map `(target_xy, ball_xy) -> (kick_strength, kick_angle_deg)` in the robot's heading frame, automatically compensating for systematic angular bias and nonlinear roll-out distance:
+
+```python
+from pathlib import Path
+from bitbots_rl_motion.evaluation.kick_envelope import KickEnvelope
+
+envelope = KickEnvelope.load(Path("~/results/amp_kick_envelope/kick_envelope.json"))
+
+# Strict lookup: returns (kick_strength, kick_angle_deg) or None if unreachable
+cmd = envelope.map_kick(target_xy=(3.5, 0.5), ball_xy=(0.35, -0.05))
+
+# Or clamp out-of-range targets (preserving target direction first, then nearest boundary)
+res = envelope.query(target_xy=(12.0, 0.0), ball_xy=(0.35, -0.05), clamp=True)
+
+# Curried lookup for a fixed relative ball pose
+mapper = envelope.for_ball((0.35, -0.05))
+cmd = mapper((3.5, 0.5))
+```
+
+```bash
+# Fast parallel ground-truth kick envelope sweep
+pixi run -e default ros2 run bitbots_rl_motion measure_kick_range \
+  --preset envelope --sim-noise --trials 3 --notify --output-dir ~/results/amp_kick_envelope
+
+# Full-system vision + IPM kick envelope sweep
+pixi run -e default ros2 run bitbots_rl_motion measure_kick_system \
+  --preset envelope --sim-noise --trials 3 --notify --output-dir ~/results/amp_kick_system_envelope
+```
+
+You can recompute `kick_envelope.json` and its plots from any saved `results.json` with adjusted `KickValidityCriteria` without re-running simulations via `reanalyze_kick_results(...)`.
+
 ### Resumability and Adding Scenarios
 
-Both `measure_walk_range` and `measure_kick_range` support resumable, crash-safe output directories when `--output-dir` or `--resume` is used:
+`measure_walk_range`, `measure_kick_range`, and `measure_kick_system` all support resumable, crash-safe output directories when `--output-dir` or `--resume` is used:
 
 - On startup, a `status.json` file is written atomically containing all base parameters (policy, model checksum, stance, fall criteria, noise, rollout timing) and the list of requested rays/scenarios.
 - As each ray or scenario finishes, `status.json`, `results.json`, and the CSV files are updated atomically (temp-file + `fsync` + `os.replace`) so an interruption never leaves corrupt files on disk.

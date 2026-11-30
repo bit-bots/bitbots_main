@@ -243,6 +243,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=default_workers,
         help=f"Parallel worker processes across rays (default: {default_workers}).",
     )
+    sweep_group.add_argument(
+        "--max-worker-rss-mb",
+        type=float,
+        default=2048.0,
+        help=(
+            "Per-worker RSS memory limit in MiB; a worker reaching this limit is restarted cleanly "
+            "between rays (<= 0 disables the watchdog; default: 2048)."
+        ),
+    )
 
     fall_group = parser.add_argument_group("fall detection and sensor noise")
     fall_group.add_argument(
@@ -482,6 +491,7 @@ def _resolve_walk_run_inputs(
         workers=args.workers,
         clip_command=clip_command,
         validity_criteria=validity_criteria,
+        max_worker_rss_mb=(None if args.max_worker_rss_mb <= 0.0 else float(args.max_worker_rss_mb)),
     )
 
     theta_values = parse_float_spec(args.theta_values) if args.theta_values is not None else None

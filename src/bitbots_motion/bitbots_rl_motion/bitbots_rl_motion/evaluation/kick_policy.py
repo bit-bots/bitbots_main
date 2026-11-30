@@ -56,6 +56,8 @@ class AmpKickParams:
     position_limits_upper: np.ndarray
     soft_limit_factor: float
     action_limit: float
+    ball_timeout: float = 0.5
+    ball_max_covariance: float = 2.0
 
 
 @dataclass(frozen=True)
@@ -157,6 +159,8 @@ def _load_amp_kick_params(params: dict, joints_cfg: dict, n_joints: int, config_
     )
     soft_limit_factor = float(joints_cfg.get("soft_limit_factor", 1.0))
     action_limit = float(joints_cfg.get("action_limit", 1e6))
+    ball_timeout = float(ball_cfg.get("timeout", 0.5))
+    ball_max_covariance = float(ball_cfg.get("max_covariance", 2.0))
 
     return AmpKickParams(
         history_length=history_length,
@@ -170,6 +174,8 @@ def _load_amp_kick_params(params: dict, joints_cfg: dict, n_joints: int, config_
         position_limits_upper=limits_upper,
         soft_limit_factor=soft_limit_factor,
         action_limit=action_limit,
+        ball_timeout=ball_timeout,
+        ball_max_covariance=ball_max_covariance,
     )
 
 

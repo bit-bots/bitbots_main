@@ -9,17 +9,23 @@ from typing import Any
 
 import numpy as np
 from matplotlib.backends.backend_agg import FigureCanvasAgg
+from matplotlib.collections import PolyCollection
 from matplotlib.figure import Figure
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
+from bitbots_rl_motion.evaluation.kick_envelope import (
+    KICK_ENVELOPE_FILENAME,
+    KickEnvelope,
+    KickValidityCriteria,
+)
 from bitbots_rl_motion.evaluation.kick_sweep import (
     KickBenchmarkResult,
     KickGroupSummary,
     KickScenarioSummary,
 )
-from bitbots_rl_motion.evaluation.state import atomic_write_json, atomic_write_via_temp
+from bitbots_rl_motion.evaluation.state import atomic_temp_path, atomic_write_json, atomic_write_via_temp
 
 
 def _fmt_pct(rate: float) -> str:
@@ -187,6 +193,12 @@ def kick_result_to_dict(result: KickBenchmarkResult) -> dict[str, Any]:
                 "min_base_z": s.min_base_z,
                 "fall_reasons": list(s.fall_reasons),
                 "min_time_to_fall": s.min_time_to_fall,
+                "mean_ball_rest_pos_rel": (
+                    None if s.mean_ball_rest_pos_rel is None else list(s.mean_ball_rest_pos_rel)
+                ),
+                "std_ball_rest_pos_m": s.std_ball_rest_pos_m,
+                "mean_ball_rest_displacement": s.mean_ball_rest_displacement,
+                "std_ball_rest_displacement": s.std_ball_rest_displacement,
             }
             for s in result.scenarios
         ],
@@ -204,7 +216,7 @@ def save_kick_csvs(result: KickBenchmarkResult, output_dir: Path) -> tuple[Path,
     summary_path = output_dir / "summary.csv"
     scenarios_path = output_dir / "scenarios.csv"
 
-    def _write_summary(tmp_path: Path) -> None:
+    with atomic_temp_path(summary_path) as tmp_path:
         with open(tmp_path, "w", newline="", encoding="utf-8") as f:
             writer = csv.writer(f)
             writer.writerow(
@@ -235,7 +247,7 @@ def save_kick_csvs(result: KickBenchmarkResult, output_dir: Path) -> tuple[Path,
                     ]
                 )
 
-    def _write_scenarios(tmp_path: Path) -> None:
+    with atomic_temp_path(scenarios_path) as tmp_path:
         with open(tmp_path, "w", newline="", encoding="utf-8") as f:
             writer = csv.writer(f)
             writer.writerow(
@@ -265,10 +277,17 @@ def save_kick_csvs(result: KickBenchmarkResult, output_dir: Path) -> tuple[Path,
                     "min_base_z",
                     "fall_reasons",
                     "min_time_to_fall",
+                    "mean_ball_rest_x",
+                    "mean_ball_rest_y",
+                    "std_ball_rest_pos_m",
+                    "mean_ball_rest_displacement",
+                    "std_ball_rest_displacement",
                 ]
             )
             for s in result.scenarios:
                 sc = s.scenario
+                rx = None if s.mean_ball_rest_pos_rel is None else s.mean_ball_rest_pos_rel[0]
+                ry = None if s.mean_ball_rest_pos_rel is None else s.mean_ball_rest_pos_rel[1]
                 writer.writerow(
                     [
                         sc.group,
@@ -296,11 +315,14 @@ def save_kick_csvs(result: KickBenchmarkResult, output_dir: Path) -> tuple[Path,
                         s.min_base_z,
                         ";".join(s.fall_reasons),
                         s.min_time_to_fall,
+                        rx,
+                        ry,
+                        s.std_ball_rest_pos_m,
+                        s.mean_ball_rest_displacement,
+                        s.std_ball_rest_displacement,
                     ]
                 )
 
-    atomic_write_via_temp(summary_path, _write_summary)
-    atomic_write_via_temp(scenarios_path, _write_scenarios)
     return summary_path, scenarios_path
 
 
@@ -631,3 +653,278 @@ def save_kick_plots(result: KickBenchmarkResult, output_dir: Path) -> list[Path]
         generated.append(strength_plot)
 
     return generated
+
+
+def save_kick_envelope(envelope: KickEnvelope, output_dir: Path) -> Path:
+    """Atomically save `kick_envelope.json` into `output_dir`."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    return envelope.save(output_dir / KICK_ENVELOPE_FILENAME)
+
+
+def print_kick_envelope_summary(envelope: KickEnvelope, console: Console | None = None) -> None:
+    """Print a concise terminal summary of a `KickEnvelope` and its inverse-mapping coverage."""
+    out = console or Console()
+    areas = [envelope.reachable_area_m2(bp) for bp in envelope.valid_ball_positions]
+    kickable_count = sum(1 for a in areas if a > 0.0)
+    rt = envelope.evaluate_roundtrip_accuracy()
+    c = envelope.criteria
+    valid_pct = (
+        100.0 * envelope.num_valid_scenarios / envelope.num_total_scenarios if envelope.num_total_scenarios else 0.0
+    )
+    std_desc = (
+        "off"
+        if c.max_landing_std_atol is None
+        else f"{c.max_landing_std_atol:.2f} m + {100.0 * c.max_landing_std_rtol:.0f}%*dist"
+    )
+    lines = [
+        f"[bold]Grid:[/bold] {len(envelope.ball_xs)}×{len(envelope.ball_ys)} ball positions, "
+        f"{len(envelope.angles_deg)} angles, {len(envelope.strengths)} strengths "
+        f"({envelope.num_valid_scenarios}/{envelope.num_total_scenarios} valid = {valid_pct:.1f}%)",
+        f"[bold]Kickable ball positions:[/bold] {kickable_count}/{len(envelope.slices)} "
+        f"(mean reachable area={float(np.mean(areas)):.1f} m²)"
+        if areas
+        else f"[bold]Kickable ball positions:[/bold] 0/{len(envelope.slices)}",
+        f"[bold]Validity criteria:[/bold] surv>={c.min_survival_rate:.2f}, succ>={c.min_kick_success_rate:.2f}, "
+        f"acq>={c.min_acquisition_rate:.2f}, max_std={std_desc}, "
+        f"max_ang_err={_fmt_opt(c.max_angle_error_deg, '.1f', '°')}",
+        f"[bold]Inverse roundtrip:[/bold] recovered {rt['recovered_points']}/{rt['total_valid_points']} "
+        f"({100.0 * float(rt['recovery_rate'] or 0.0):.1f}%), "
+        f"mean pos err={_fmt_opt(rt['mean_position_error_m'], '.3f', ' m')}, "
+        f"mean ang err={_fmt_opt(rt['mean_angle_error_deg'], '.2f', '°')}",
+    ]
+    out.print(Panel("\n".join(lines), title="Kick Envelope & Inverse Mapper", expand=False))
+
+
+def _plot_kick_envelope_workspace(envelope: KickEnvelope, output_path: Path) -> Path | None:
+    """Plot a spatial grid of reachable landing zones for each measured `(ball_x, ball_y)` position."""
+    if not envelope.ball_xs or not envelope.ball_ys or len(envelope.angles_deg) < 2 or len(envelope.strengths) < 2:
+        return None
+    if envelope.num_valid_scenarios == 0:
+        return None
+
+    # Layout rows = ball_y descending (+y left at top), cols = ball_x ascending (+x forward to right).
+    xs = list(envelope.ball_xs)
+    ys = list(reversed(envelope.ball_ys))
+    # Cap subplot grid to keep figures legible if user sweeps a very dense ball grid.
+    if len(xs) > 6:
+        idx = np.linspace(0, len(xs) - 1, 6, dtype=int)
+        xs = [xs[int(i)] for i in idx]
+    if len(ys) > 6:
+        idx = np.linspace(0, len(ys) - 1, 6, dtype=int)
+        ys = [ys[int(i)] for i in idx]
+
+    nrows, ncols = len(ys), len(xs)
+    fig = Figure(figsize=(3.3 * ncols + 1.0, 3.1 * nrows + 0.9), dpi=150)
+    FigureCanvasAgg(fig)
+    axes_raw = fig.subplots(nrows, ncols, squeeze=False)
+
+    # Determine shared x/y limits across all rendered panels for easy comparison.
+    all_x: list[float] = [0.0]
+    all_y: list[float] = [0.0]
+    meshes: dict[tuple[float, float], tuple[np.ndarray, np.ndarray, np.ndarray] | None] = {}
+    for by in ys:
+        for bx in xs:
+            tris = envelope.reachable_triangles((bx, by))
+            meshes[(bx, by)] = tris
+            if tris is not None:
+                all_x.extend(tris[0][..., 0].ravel().tolist())
+                all_y.extend(tris[0][..., 1].ravel().tolist())
+
+    pad = 0.5
+    xlim = (min(all_x) - pad, max(all_x) + pad)
+    ylim = (min(all_y) - pad, max(all_y) + pad)
+    s_min = float(min(envelope.strengths))
+    s_max = float(max(envelope.strengths))
+    last_poly: Any = None
+
+    for ri, by in enumerate(ys):
+        for ci, bx in enumerate(xs):
+            ax = axes_raw[ri][ci]
+            tris = meshes[(bx, by)]
+            if tris is not None:
+                tri_xy, tri_str, _ = tris
+                # Swap axes to show +x forward pointing UP or keep standard (+x right, +y up).
+                # Keep standard robot frame (+x forward = right, +y left = up) consistent with walk plots.
+                poly = PolyCollection(
+                    list(tri_xy),
+                    array=np.mean(tri_str, axis=1),
+                    cmap="viridis",
+                    clim=(s_min, s_max),
+                    edgecolors="none",
+                    alpha=0.85,
+                )
+                ax.add_collection(poly)
+                last_poly = poly
+            else:
+                ax.text(0.5, 0.5, "No valid kicks", transform=ax.transAxes, ha="center", va="center", color="#999999")
+
+            ax.scatter(
+                [0.0],
+                [0.0],
+                marker="^",
+                color="#111111",
+                s=35,
+                zorder=5,
+                label="Robot" if ri == 0 and ci == 0 else None,
+            )
+            ax.scatter(
+                [bx],
+                [by],
+                marker="o",
+                color="#d62728",
+                s=30,
+                zorder=6,
+                label="Ball start" if ri == 0 and ci == 0 else None,
+            )
+            ax.set_xlim(*xlim)
+            ax.set_ylim(*ylim)
+            ax.set_aspect("equal", adjustable="box")
+            ax.grid(True, linestyle=":", alpha=0.4)
+            ax.set_title(f"ball=({bx:.2f}, {by:+.2f}) m", fontsize=8.5)
+            if ri == nrows - 1:
+                ax.set_xlabel("Target X (m)", fontsize=8)
+            if ci == 0:
+                ax.set_ylabel("Target Y (m)", fontsize=8)
+            ax.tick_params(labelsize=7)
+
+    if last_poly is not None:
+        cbar = fig.colorbar(last_poly, ax=axes_raw.ravel().tolist(), fraction=0.025, pad=0.02)
+        cbar.set_label("Required Kick Strength (m/s)")
+
+    model_label = Path(str(envelope.metadata.get("model_path", "kick_policy"))).name
+    fig.suptitle(f"Reachable Ball Resting Envelope per Relative Ball Pose — {model_label}", fontsize=12)
+    atomic_write_via_temp(output_path, lambda tmp: fig.savefig(tmp, dpi=150, format="png", bbox_inches="tight"))
+    return output_path
+
+
+def _plot_kick_envelope_mapping(envelope: KickEnvelope, output_path: Path) -> Path | None:
+    """Plot 3-panel envelope summary: ball workspace area, central polar fan, and distance-vs-strength map."""
+    if envelope.num_valid_scenarios == 0:
+        return None
+
+    fig = Figure(figsize=(15.5, 4.8), dpi=150)
+    FigureCanvasAgg(fig)
+    ax_ws, ax_fan, ax_cal = fig.subplots(1, 3)
+
+    # Panel 1: Valid ball workspace colored by reachable landing area (m^2)
+    xs = list(envelope.ball_xs)
+    ys = list(envelope.ball_ys)
+    if len(xs) >= 2 and len(ys) >= 2:
+        area_grid = np.full((len(ys), len(xs)), np.nan, dtype=np.float64)
+        for ri, by in enumerate(ys):
+            for ci, bx in enumerate(xs):
+                area = envelope.reachable_area_m2((bx, by))
+                if area > 0.0:
+                    area_grid[ri, ci] = area
+        dx = float(np.median(np.diff(xs)))
+        dy = float(np.median(np.diff(ys)))
+        extent = (xs[0] - 0.5 * dx, xs[-1] + 0.5 * dx, ys[0] - 0.5 * dy, ys[-1] + 0.5 * dy)
+        im = ax_ws.imshow(
+            area_grid, origin="lower", extent=extent, aspect="auto", cmap="viridis", interpolation="nearest"
+        )
+        fig.colorbar(im, ax=ax_ws, fraction=0.046, pad=0.04, label="Reachable Area (m²)")
+        ax_ws.set_xticks(xs)
+        ax_ws.set_yticks(ys)
+    else:
+        bxs = [sl.ball_pos_rel[0] for sl in envelope.slices]
+        bys = [sl.ball_pos_rel[1] for sl in envelope.slices]
+        areas = [envelope.reachable_area_m2(sl.ball_pos_rel) for sl in envelope.slices]
+        sc = ax_ws.scatter(bxs, bys, c=areas, cmap="viridis", s=120)
+        fig.colorbar(sc, ax=ax_ws, fraction=0.046, pad=0.04, label="Reachable Area (m²)")
+    ax_ws.set_title("Kickable Ball Workspace")
+    ax_ws.set_xlabel("Relative Ball X — Forward (m)")
+    ax_ws.set_ylabel("Relative Ball Y — Left (m)")
+    ax_ws.grid(True, linestyle=":", alpha=0.4)
+
+    # Panel 2: Reachable landing fan at the central kickable ball position
+    best_slice = max(envelope.slices, key=lambda sl: (envelope.reachable_area_m2(sl.ball_pos_rel), sl.valid_count))
+    bp = best_slice.ball_pos_rel
+    tris = envelope.reachable_triangles(bp)
+    if tris is not None:
+        tri_xy, tri_str, _ = tris
+        poly = PolyCollection(
+            list(tri_xy),
+            array=np.mean(tri_str, axis=1),
+            cmap="viridis",
+            edgecolors="white",
+            linewidths=0.25,
+            alpha=0.85,
+        )
+        ax_fan.add_collection(poly)
+        fig.colorbar(poly, ax=ax_fan, fraction=0.046, pad=0.04, label="Strength (m/s)")
+    valid_pts = [p for p in best_slice.points if p.valid and p.rest_pos_rel is not None]
+    if valid_pts:
+        ax_fan.scatter(
+            [p.rest_pos_rel[0] for p in valid_pts if p.rest_pos_rel is not None],
+            [p.rest_pos_rel[1] for p in valid_pts if p.rest_pos_rel is not None],
+            s=14,
+            color="#111111",
+            alpha=0.65,
+            zorder=4,
+            label="Measured rest pos",
+        )
+    ax_fan.scatter([0.0], [0.0], marker="^", color="#111111", s=55, zorder=5, label="Robot")
+    ax_fan.scatter([bp[0]], [bp[1]], marker="o", color="#d62728", s=45, zorder=6, label="Ball start")
+    ax_fan.autoscale()
+    ax_fan.set_aspect("equal", adjustable="box")
+    ax_fan.set_title(f"Landing Map at ball=({bp[0]:.2f}, {bp[1]:+.2f}) m")
+    ax_fan.set_xlabel("Target Resting X (m)")
+    ax_fan.set_ylabel("Target Resting Y (m)")
+    ax_fan.grid(True, linestyle=":", alpha=0.4)
+    ax_fan.legend(fontsize=7, loc="best")
+
+    # Panel 3: Empirical Strength -> Resting Distance curve across all valid points (colored by |angle|)
+    all_str: list[float] = []
+    all_dist: list[float] = []
+    all_abs_ang: list[float] = []
+    for sl in envelope.slices:
+        for pt in sl.points:
+            if pt.valid and pt.rest_displacement is not None:
+                all_str.append(pt.kick_strength)
+                all_dist.append(pt.rest_displacement)
+                all_abs_ang.append(abs(pt.kick_angle_deg))
+    if all_str:
+        sc3 = ax_cal.scatter(all_str, all_dist, c=all_abs_ang, cmap="plasma", alpha=0.65, s=18)
+        fig.colorbar(sc3, ax=ax_cal, fraction=0.046, pad=0.04, label="|Command Angle| (deg)")
+    ax_cal.set_title("Commanded Strength vs Ball Resting Distance")
+    ax_cal.set_xlabel("Commanded Kick Strength (m/s)")
+    ax_cal.set_ylabel("Achieved Resting Distance (m)")
+    ax_cal.grid(True, linestyle=":", alpha=0.4)
+
+    model_label = Path(str(envelope.metadata.get("model_path", "kick_policy"))).name
+    fig.suptitle(f"Kick Envelope Diagnostics — {model_label}", fontsize=12)
+    fig.tight_layout()
+    atomic_write_via_temp(output_path, lambda tmp: fig.savefig(tmp, dpi=150, format="png"))
+    return output_path
+
+
+def save_kick_envelope_plots(envelope: KickEnvelope, output_dir: Path) -> list[Path]:
+    """Generate and save kick envelope visualization figures into `output_dir`."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    saved: list[Path] = []
+    for plot_fn, filename in (
+        (_plot_kick_envelope_workspace, "kick_envelope_workspace.png"),
+        (_plot_kick_envelope_mapping, "kick_envelope_mapping.png"),
+    ):
+        path = plot_fn(envelope, output_dir / filename)
+        if path is not None:
+            saved.append(path)
+    return saved
+
+
+def reanalyze_kick_results(
+    results_json_path: Path,
+    output_dir: Path,
+    *,
+    criteria: KickValidityCriteria | None = None,
+    generate_plots: bool = True,
+) -> tuple[KickEnvelope, list[Path]]:
+    """Rebuild `kick_envelope.json` and envelope plots from an existing `results.json` without re-simulating."""
+    envelope = KickEnvelope.from_results_json(results_json_path, criteria=criteria)
+    output_dir = output_dir.expanduser().resolve()
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    written: list[Path] = [save_kick_envelope(envelope, output_dir)]
+    if generate_plots:
+        written.extend(save_kick_envelope_plots(envelope, output_dir))
+    return envelope, written

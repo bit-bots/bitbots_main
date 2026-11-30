@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import math
-import multiprocessing as mp
 from collections.abc import Callable, Sequence
-from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, Protocol, runtime_checkable
@@ -22,6 +20,10 @@ from bitbots_rl_motion.evaluation.simulator import (
     SimulationSnapshot,
     StanceSpec,
     resolve_robot_xml_path,
+)
+from bitbots_rl_motion.evaluation.worker_pool import (
+    DEFAULT_MAX_WORKER_RSS_MB,
+    run_tasks_with_memory_watchdog,
 )
 
 PresetName = Literal["axes", "planar", "planar_only", "turning_walk", "all", "envelope"]
@@ -125,6 +127,7 @@ class SweepConfig:
     workers: int = 1
     clip_command: bool = False
     validity_criteria: ValidityCriteria = field(default_factory=ValidityCriteria)
+    max_worker_rss_mb: float | None = DEFAULT_MAX_WORKER_RSS_MB
 
     def __post_init__(self) -> None:
         if self.eval_duration <= 0.0:
@@ -137,6 +140,8 @@ class SweepConfig:
             raise ValueError(f"trials_per_point must be >= 1, got {self.trials_per_point}.")
         if self.workers < 1:
             raise ValueError(f"workers must be >= 1, got {self.workers}.")
+        if self.max_worker_rss_mb is not None and self.max_worker_rss_mb <= 0.0:
+            raise ValueError(f"max_worker_rss_mb must be > 0 or None, got {self.max_worker_rss_mb}.")
 
 
 @dataclass(frozen=True)
@@ -749,7 +754,10 @@ def run_walk_range_benchmark(
         if progress_callback is not None:
             progress_callback(completed_count, total_rays, res)
 
-    if sweep_cfg.workers <= 1 or len(pending_rays) == 1:
+    use_watchdog_pool = (sweep_cfg.workers > 1 and len(pending_rays) > 1) or (
+        sweep_cfg.max_worker_rss_mb is not None and len(pending_rays) > 20
+    )
+    if not use_watchdog_pool:
         for ray in pending_rays:
             res = sweep_ray(
                 sim,
@@ -760,25 +768,25 @@ def run_walk_range_benchmark(
             )
             _on_ray_done(res)
     else:
-        max_workers = min(sweep_cfg.workers, len(pending_rays))
-        ctx = mp.get_context("spawn")
-        with ProcessPoolExecutor(
-            max_workers=max_workers,
-            mp_context=ctx,
+        robot_xml_for_workers = sim.robot_xml_path
+        del sim
+        run_tasks_with_memory_watchdog(
+            pending_rays,
+            _run_ray_in_worker,
             initializer=_init_worker,
             initargs=(
                 policy_config,
-                sim.robot_xml_path,
+                robot_xml_for_workers,
                 fall_cfg,
                 noise_cfg,
                 snapshot,
                 origin_rollouts,
                 sweep_cfg,
             ),
-        ) as pool:
-            futures = [pool.submit(_run_ray_in_worker, ray) for ray in pending_rays]
-            for fut in as_completed(futures):
-                _on_ray_done(fut.result())
+            max_workers=sweep_cfg.workers,
+            max_worker_rss_mb=sweep_cfg.max_worker_rss_mb,
+            on_result=_on_ray_done,
+        )
 
     elapsed_total = prior_elapsed + (time.perf_counter() - t_start)
     if store is not None:

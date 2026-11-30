@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import math
-import multiprocessing as mp
 import time
 from collections.abc import Callable, Sequence
-from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Protocol, runtime_checkable
@@ -26,13 +24,23 @@ from bitbots_rl_motion.evaluation.simulator import (
     StanceSpec,
     resolve_robot_xml_path,
 )
+from bitbots_rl_motion.evaluation.worker_pool import (
+    DEFAULT_MAX_WORKER_RSS_MB,
+    run_tasks_with_memory_watchdog,
+)
 
-KickPresetName = Literal["overview", "ball_grid", "angles", "strengths", "grid"]
+KickPresetName = Literal["overview", "ball_grid", "angles", "strengths", "grid", "envelope"]
 
 DEFAULT_BALL_X = (0.20, 0.35, 0.50, 0.65, 0.80)
 DEFAULT_BALL_Y = (-0.30, -0.15, 0.0, 0.15, 0.30)
 DEFAULT_KICK_ANGLES = (-150.0, -120.0, -90.0, -60.0, -30.0, 0.0, 30.0, 60.0, 90.0, 120.0, 150.0, 180.0)
 DEFAULT_KICK_STRENGTHS = (1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0)
+
+# Dense 4D grid covering ball workspace (12.5 cm step) x 360-deg directions (15 deg step) x gameplay kick strengths.
+DEFAULT_ENVELOPE_BALL_X = (0.15, 0.275, 0.40, 0.525, 0.65, 0.775, 0.90)
+DEFAULT_ENVELOPE_BALL_Y = (-0.375, -0.25, -0.125, 0.0, 0.125, 0.25, 0.375)
+DEFAULT_ENVELOPE_KICK_ANGLES = tuple(float(a) for a in range(-165, 181, 15))
+DEFAULT_ENVELOPE_KICK_STRENGTHS = (0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 4.5, 5.0, 6.0)
 
 
 @runtime_checkable
@@ -73,6 +81,7 @@ class KickSweepConfig:
     trials_per_scenario: int = 1
     base_seed: int = 0
     workers: int = 1
+    max_worker_rss_mb: float | None = DEFAULT_MAX_WORKER_RSS_MB
 
     def __post_init__(self) -> None:
         if self.max_duration <= 0.0:
@@ -85,6 +94,8 @@ class KickSweepConfig:
             raise ValueError(f"trials_per_scenario must be >= 1, got {self.trials_per_scenario}.")
         if self.workers < 1:
             raise ValueError(f"workers must be >= 1, got {self.workers}.")
+        if self.max_worker_rss_mb is not None and self.max_worker_rss_mb <= 0.0:
+            raise ValueError(f"max_worker_rss_mb must be > 0 or None, got {self.max_worker_rss_mb}.")
 
 
 @dataclass(frozen=True)
@@ -112,6 +123,10 @@ class KickScenarioSummary:
     min_base_z: float
     fall_reasons: tuple[str, ...]
     min_time_to_fall: float | None
+    mean_ball_rest_pos_rel: tuple[float, float] | None = None
+    std_ball_rest_pos_m: float = 0.0
+    mean_ball_rest_displacement: float = 0.0
+    std_ball_rest_displacement: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -229,6 +244,15 @@ def build_kick_preset(
             for strength in strengths
         ]
 
+    if preset == "envelope":
+        return [
+            KickScenario("envelope", (bx, by), ang, strength)
+            for bx in xs
+            for by in ys
+            for ang in angles
+            for strength in strengths
+        ]
+
     raise ValueError(f"Unknown kick preset '{preset}'.")
 
 
@@ -256,6 +280,18 @@ def aggregate_kick_trials(scenario: KickScenario, rollouts: list[KickRolloutResu
     fall_reasons = tuple(sorted({r.fall_reason for r in failed_runs if r.fall_reason is not None}))
     fall_times = [r.time_to_fall for r in failed_runs if r.time_to_fall is not None]
 
+    rest_source = success_runs or contact_runs or rollouts
+    rest_pts = np.array(
+        [r.ball_rest_pos_rel if r.ball_rest_pos_rel is not None else r.ball_end_pos_rel for r in rest_source],
+        dtype=np.float64,
+    )
+    mean_rest_xy = (float(np.mean(rest_pts[:, 0])), float(np.mean(rest_pts[:, 1])))
+    diffs = rest_pts - np.array([mean_rest_xy[0], mean_rest_xy[1]], dtype=np.float64)
+    std_rest_pos_m = float(math.sqrt(float(np.mean(np.sum(diffs * diffs, axis=1)))))
+    rest_disps = [
+        r.ball_rest_displacement if r.ball_rest_displacement is not None else r.ball_displacement for r in rest_source
+    ]
+
     return KickScenarioSummary(
         scenario=scenario,
         num_trials=n,
@@ -278,6 +314,10 @@ def aggregate_kick_trials(scenario: KickScenario, rollouts: list[KickRolloutResu
         min_base_z=float(min(r.min_base_z for r in rollouts)),
         fall_reasons=fall_reasons,
         min_time_to_fall=min(fall_times) if fall_times else None,
+        mean_ball_rest_pos_rel=mean_rest_xy,
+        std_ball_rest_pos_m=std_rest_pos_m,
+        mean_ball_rest_displacement=float(np.mean(rest_disps)),
+        std_ball_rest_displacement=float(np.std(rest_disps)),
     )
 
 
@@ -492,44 +532,75 @@ def run_kick_benchmark(
 
     results: list[KickScenarioSummary] = []
     completed_count = total_unique - len(pending_scenarios)
+    # For large sweeps (>50 pending), batch disk checkpoints every ~5s (and always flush in `finally`)
+    # to avoid rewriting multi-megabyte JSON/CSV files thousands of times while keeping interruption loss <=5s.
+    batch_checkpoints = len(pending_scenarios) > 50
+    checkpoint_interval_sec = 5.0
+    last_flush_time = time.perf_counter()
+    unflushed_count = 0
+
+    def _flush_store(elapsed_now: float) -> None:
+        nonlocal last_flush_time, unflushed_count
+        if store is None:
+            return
+        store.write(state="running")
+        _persist_incremental(
+            snapshot.settle_walk_model, snapshot.settled_base_z, snapshot.settled_tilt_deg, elapsed_now
+        )
+        last_flush_time = time.perf_counter()
+        unflushed_count = 0
 
     def _on_scenario_done(res: KickScenarioSummary) -> None:
-        nonlocal completed_count
+        nonlocal completed_count, unflushed_count
         completed_count += 1
         elapsed_now = prior_elapsed + (time.perf_counter() - t_start)
         if store is not None:
-            store.record_scenario_summary(res, elapsed_now)
-            _persist_incremental(
-                snapshot.settle_walk_model, snapshot.settled_base_z, snapshot.settled_tilt_deg, elapsed_now
-            )
+            if not batch_checkpoints:
+                store.record_scenario_summary(res, elapsed_now, flush=True)
+                _persist_incremental(
+                    snapshot.settle_walk_model, snapshot.settled_base_z, snapshot.settled_tilt_deg, elapsed_now
+                )
+            else:
+                store.record_scenario_summary(res, elapsed_now, flush=False)
+                unflushed_count += 1
+                if unflushed_count >= 50 or (time.perf_counter() - last_flush_time) >= checkpoint_interval_sec:
+                    _flush_store(elapsed_now)
         else:
             results.append(res)
         if progress_callback is not None:
             progress_callback(completed_count, total_unique, res)
 
-    if sweep_cfg.workers <= 1 or len(pending_scenarios) == 1:
-        for scenario in pending_scenarios:
-            res = evaluate_kick_scenario(sim, snapshot, scenario, sweep_cfg)
-            _on_scenario_done(res)
-    else:
-        max_workers = min(sweep_cfg.workers, len(pending_scenarios))
-        ctx = mp.get_context("spawn")
-        with ProcessPoolExecutor(
-            max_workers=max_workers,
-            mp_context=ctx,
-            initializer=_init_kick_worker,
-            initargs=(
-                kick_config,
-                sim.robot_xml_path,
-                fall_cfg,
-                noise_cfg,
-                snapshot,
-                sweep_cfg,
-            ),
-        ) as pool:
-            futures = [pool.submit(_run_kick_scenario_in_worker, sc) for sc in pending_scenarios]
-            for fut in as_completed(futures):
-                _on_scenario_done(fut.result())
+    use_watchdog_pool = (sweep_cfg.workers > 1 and len(pending_scenarios) > 1) or (
+        sweep_cfg.max_worker_rss_mb is not None and len(pending_scenarios) > 20
+    )
+    try:
+        if not use_watchdog_pool:
+            for scenario in pending_scenarios:
+                res = evaluate_kick_scenario(sim, snapshot, scenario, sweep_cfg)
+                _on_scenario_done(res)
+        else:
+            robot_xml_for_workers = sim.robot_xml_path
+            # Release the parent simulator before spawning workers so parent RSS stays minimal.
+            del sim
+            run_tasks_with_memory_watchdog(
+                pending_scenarios,
+                _run_kick_scenario_in_worker,
+                initializer=_init_kick_worker,
+                initargs=(
+                    kick_config,
+                    robot_xml_for_workers,
+                    fall_cfg,
+                    noise_cfg,
+                    snapshot,
+                    sweep_cfg,
+                ),
+                max_workers=sweep_cfg.workers,
+                max_worker_rss_mb=sweep_cfg.max_worker_rss_mb,
+                on_result=_on_scenario_done,
+            )
+    finally:
+        if store is not None and unflushed_count > 0:
+            _flush_store(prior_elapsed + (time.perf_counter() - t_start))
 
     elapsed_total = prior_elapsed + (time.perf_counter() - t_start)
     if store is not None:

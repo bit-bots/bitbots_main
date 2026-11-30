@@ -26,7 +26,7 @@ from bitbots_rl_motion.evaluation.envelope import (
     WalkEnvelope,
     fit_teleop_envelope,
 )
-from bitbots_rl_motion.evaluation.state import atomic_write_json, atomic_write_via_temp
+from bitbots_rl_motion.evaluation.state import atomic_temp_path, atomic_write_json, atomic_write_via_temp
 from bitbots_rl_motion.evaluation.sweep import BenchmarkResult, RayResult
 
 
@@ -366,7 +366,7 @@ def save_csvs(result: BenchmarkResult, output_dir: Path) -> tuple[Path, Path]:
     summary_path = output_dir / "summary.csv"
     samples_path = output_dir / "samples.csv"
 
-    def _write_summary(tmp_path: Path) -> None:
+    with atomic_temp_path(summary_path) as tmp_path:
         with open(tmp_path, "w", newline="", encoding="utf-8") as f:
             writer = csv.writer(f)
             writer.writerow(
@@ -437,7 +437,7 @@ def save_csvs(result: BenchmarkResult, output_dir: Path) -> tuple[Path, Path]:
                     ]
                 )
 
-    def _write_samples(tmp_path: Path) -> None:
+    with atomic_temp_path(samples_path) as tmp_path:
         with open(tmp_path, "w", newline="", encoding="utf-8") as f:
             writer = csv.writer(f)
             writer.writerow(
@@ -491,8 +491,6 @@ def save_csvs(result: BenchmarkResult, output_dir: Path) -> tuple[Path, Path]:
                         ]
                     )
 
-    atomic_write_via_temp(summary_path, _write_summary)
-    atomic_write_via_temp(samples_path, _write_samples)
     return summary_path, samples_path
 
 

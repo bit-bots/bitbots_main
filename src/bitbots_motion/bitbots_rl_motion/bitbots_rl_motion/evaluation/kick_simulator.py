@@ -27,6 +27,7 @@ from bitbots_rl_motion.evaluation.simulator import (
     load_animation_joint_positions_rad,
     resolve_robot_xml_path,
     resolve_walkready_animation_path,
+    strip_visual_only_meshes,
 )
 
 # Ball physical parameters mirrored from bitbots_mujoco_sim/xml/kid_field.xml.
@@ -40,6 +41,83 @@ BALL_PARK_XY = (100.0, 100.0)
 
 # Minimum horizontal ball speed (m/s) to record a meaningful launch direction.
 MIN_LAUNCH_SPEED_FOR_ANGLE = 0.2
+
+# Default stopping criteria for rolling the ball out to its resting location after kick follow-through.
+BALL_STOP_SPEED = 0.05
+MAX_BALL_ROLLOUT_SEC = 15.0
+
+
+class BallRolloutSim:
+    """Lightweight ball-only MuJoCo simulator used to roll a kicked ball out to rest after follow-through."""
+
+    def __init__(self) -> None:
+        spec = mujoco.MjSpec()
+        spec.option.iterations = SIM_ITERATIONS
+        spec.option.ls_iterations = SIM_LS_ITERATIONS
+        spec.option.timestep = SIM_TIMESTEP
+        spec.option.density = SIM_DENSITY
+        spec.option.viscosity = SIM_VISCOSITY
+        # Use an elliptic friction cone so free rolling deceleration is isotropic rather than curving toward world +/-45 deg.
+        spec.option.cone = mujoco.mjtCone.mjCONE_ELLIPTIC
+        spec.option.disableflags |= mujoco.mjtDisableBit.mjDSBL_EULERDAMP
+
+        ground = spec.worldbody.add_geom()
+        ground.name = "rollout_ground"
+        ground.type = mujoco.mjtGeom.mjGEOM_PLANE
+        ground.size = [0.0, 0.0, 1.0]
+
+        ball_body = spec.worldbody.add_body(name="ball", pos=[0.0, 0.0, BALL_RADIUS])
+        ball_body.add_freejoint(name="ball-root")
+        ball_geom = ball_body.add_geom()
+        ball_geom.name = "ball"
+        ball_geom.type = mujoco.mjtGeom.mjGEOM_SPHERE
+        ball_geom.size = [BALL_RADIUS, 0.0, 0.0]
+        ball_geom.mass = BALL_MASS
+        ball_geom.friction = list(BALL_FRICTION)
+        ball_geom.condim = BALL_CONDIM
+        ball_geom.priority = BALL_PRIORITY
+        ball_geom.solref = list(BALL_SOLREF)
+
+        self.model = spec.compile()
+        self.data = mujoco.MjData(self.model)
+
+    def roll_to_rest(
+        self,
+        ball_qpos: np.ndarray,
+        ball_qvel: np.ndarray,
+        *,
+        stop_speed: float = BALL_STOP_SPEED,
+        max_rollout_sec: float = MAX_BALL_ROLLOUT_SEC,
+    ) -> tuple[float, float, float]:
+        """Simulate free ball rolling/bouncing from `(ball_qpos, ball_qvel)` until rest.
+
+        Returns `(rest_world_x, rest_world_y, rollout_duration_sec)`.
+        """
+        if not (np.all(np.isfinite(ball_qpos)) and np.all(np.isfinite(ball_qvel))):
+            return float(ball_qpos[0]), float(ball_qpos[1]), 0.0
+
+        speed = float(np.linalg.norm(ball_qvel[:3]))
+        if speed < stop_speed and float(ball_qpos[2]) <= BALL_RADIUS + 0.01:
+            return float(ball_qpos[0]), float(ball_qpos[1]), 0.0
+
+        mujoco.mj_resetData(self.model, self.data)
+        self.data.qpos[:7] = ball_qpos[:7]
+        self.data.qvel[:6] = ball_qvel[:6]
+        mujoco.mj_forward(self.model, self.data)
+
+        dt = float(self.model.opt.timestep)
+        max_steps = max(1, round(max_rollout_sec / dt))
+        steps = 0
+        while steps < max_steps:
+            mujoco.mj_step(self.model, self.data)
+            steps += 1
+            if not (np.all(np.isfinite(self.data.qpos[:3])) and np.all(np.isfinite(self.data.qvel[:3]))):
+                break
+            cur_speed = float(np.linalg.norm(self.data.qvel[:3]))
+            if cur_speed < stop_speed and float(self.data.qpos[2]) <= BALL_RADIUS + 0.01:
+                break
+
+        return float(self.data.qpos[0]), float(self.data.qpos[1]), steps * dt
 
 
 def _wrap_rad(angle: float) -> float:
@@ -104,10 +182,13 @@ class KickRolloutResult:
     max_tilt_deg: float
     min_base_z: float
     duration_sec: float
+    ball_rest_pos_rel: tuple[float, float] | None = None
+    ball_rest_displacement: float | None = None
 
 
 def _build_headless_kick_model(robot_xml_path: Path) -> mujoco.MjModel:
     spec = mujoco.MjSpec.from_file(str(robot_xml_path))
+    strip_visual_only_meshes(spec)
     spec.option.iterations = SIM_ITERATIONS
     spec.option.ls_iterations = SIM_LS_ITERATIONS
     spec.option.timestep = SIM_TIMESTEP
@@ -157,6 +238,7 @@ class HeadlessKickSim:
 
         self.model = _build_headless_kick_model(self.robot_xml_path)
         self.data = mujoco.MjData(self.model)
+        self._ball_rollout = BallRolloutSim()
         self.policy = KickPolicyRunner(kick_config, intra_op_threads=intra_op_threads)
 
         # Save default XML actuator gains so switching between walk-settle and kick gains is exact.
@@ -606,6 +688,20 @@ class HeadlessKickSim:
         rel_end_dy = ball_end_wy - ry0
         ball_end_pos_rel = (cos0 * rel_end_dx + sin0 * rel_end_dy, -sin0 * rel_end_dx + cos0 * rel_end_dy)
 
+        # Roll the ball out to its resting location on the pitch after follow-through.
+        if ball_contacted:
+            rest_wx, rest_wy, _ = self._ball_rollout.roll_to_rest(
+                self.data.qpos[self._ball_qpos_adr : self._ball_qpos_adr + 7],
+                self.data.qvel[self._ball_qvel_adr : self._ball_qvel_adr + 6],
+            )
+            ball_rest_displacement = float(math.hypot(rest_wx - ball_wx0, rest_wy - ball_wy0))
+            rel_rest_dx = rest_wx - rx0
+            rel_rest_dy = rest_wy - ry0
+            ball_rest_pos_rel = (cos0 * rel_rest_dx + sin0 * rel_rest_dy, -sin0 * rel_rest_dx + cos0 * rel_rest_dy)
+        else:
+            ball_rest_pos_rel = ball_end_pos_rel
+            ball_rest_displacement = ball_displacement
+
         speed_error = (peak_ball_speed - kick_strength) if ball_contacted else None
         angle_error_deg = _wrap_deg(launch_angle_deg - kick_angle_deg) if launch_angle_deg is not None else None
 
@@ -630,4 +726,6 @@ class HeadlessKickSim:
             max_tilt_deg=max_tilt_deg,
             min_base_z=min_base_z,
             duration_sec=elapsed,
+            ball_rest_pos_rel=ball_rest_pos_rel,
+            ball_rest_displacement=ball_rest_displacement,
         )
