@@ -392,6 +392,43 @@ def test_fit_teleop_envelope_recovers_turn_coupled_ellipse() -> None:
     )
 
 
+def test_fit_teleop_envelope_handles_out_of_range_theta_and_zero_radius_rays() -> None:
+    angles = tuple(i * (2.0 * math.pi / 8) for i in range(8))
+    slices = [
+        # Out-of-range slices (origin invalid)
+        ThetaSlice(theta=-4.0, origin_valid=False, angles_rad=angles, radii=(0.0,) * 8),
+        # Asymmetric negative slice beyond +theta_max
+        ThetaSlice(theta=-3.0, origin_valid=True, angles_rad=angles, radii=(0.4,) * 8),
+        ThetaSlice(theta=-2.5, origin_valid=True, angles_rad=angles, radii=(0.5,) * 8),
+        ThetaSlice(theta=-2.0, origin_valid=True, angles_rad=angles, radii=(0.6,) * 8),
+        ThetaSlice(theta=-1.5, origin_valid=True, angles_rad=angles, radii=(0.7,) * 8),
+        ThetaSlice(theta=0.0, origin_valid=True, angles_rad=angles, radii=(1.0,) * 8),
+        ThetaSlice(theta=1.5, origin_valid=True, angles_rad=angles, radii=(0.7,) * 8),
+        # One ray fails immediately at mag=0.05 -> radius 0.0 at theta=+2.0
+        ThetaSlice(theta=2.0, origin_valid=True, angles_rad=angles, radii=(0.6, 0.6, 0.6, 0.6, 0.6, 0.0, 0.6, 0.6)),
+        ThetaSlice(theta=2.5, origin_valid=True, angles_rad=angles, radii=(0.5,) * 8),
+        ThetaSlice(theta=4.0, origin_valid=False, angles_rad=angles, radii=(0.0,) * 8),
+    ]
+    env = WalkEnvelope(theta_min=-3.3, theta_max=2.7, slices=slices)
+
+    fit = fit_teleop_envelope(env)
+    # Best fit stays within symmetric valid yaw limit (<= 2.7, so w_max == 2.5)
+    assert fit.best_fit.w_max == pytest.approx(2.5)
+    assert fit.best_fit.vx_max > 0.0
+    assert fit.best_fit.vy_max > 0.0
+    # Inscribed shrinks w_max cleanly instead of crashing with ZeroDivisionError
+    assert fit.inscribed.vx_max > 0.0
+    assert fit.inscribed.vy_max > 0.0
+    assert fit.inscribed.w_max <= 2.0
+    assert fit.inscribed.max_overshoot <= 1e-6
+
+    # Explicitly pinning w_max over a slice with a zero-radius ray must not raise ZeroDivisionError
+    pinned = fit_teleop_envelope(env, w_max=2.5)
+    assert pinned.inscribed.vx_max == 0.0
+    assert pinned.inscribed.vy_max == 0.0
+    assert pinned.best_fit.vx_max > 0.0
+
+
 def test_kick_cli_notify_flag(tmp_path: Path) -> None:
     out_dir = tmp_path / "kick_notify"
     with patch("bitbots_rl_motion.evaluation.kick_cli.send_desktop_notification", return_value=True) as mock_notify:

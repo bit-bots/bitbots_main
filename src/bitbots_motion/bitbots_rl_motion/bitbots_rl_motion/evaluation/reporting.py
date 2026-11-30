@@ -870,17 +870,22 @@ def _plot_teleop_envelope_fit(result: BenchmarkResult, output_path: Path) -> Pat
             ys = [rr.max_valid_cmd_vel[1] for rr in rays_in_slice]
             ax_xy.plot(xs + [xs[0]], ys + [ys[0]], linestyle="--", color=color, linewidth=1.1, alpha=0.45)
 
-        if abs(theta_val) <= inscribed.w_max + 1e-9:
-            scale_in = max(0.0, 1.0 - inscribed.turn_coupling * abs(theta_val) / inscribed.w_max)
-            lw = 2.4 if abs(theta_val) < 1e-6 else 1.5
-            ax_xy.plot(
-                inscribed.vx_max * scale_in * cos_dense,
-                inscribed.vy_max * scale_in * sin_dense,
-                linestyle="-",
-                color=color,
-                linewidth=lw,
-                alpha=0.95,
+        if inscribed.vx_max > 0.0 and inscribed.vy_max > 0.0 and abs(theta_val) <= inscribed.w_max + 1e-9:
+            scale_in = (
+                1.0
+                if inscribed.w_max <= 0.0
+                else max(0.0, 1.0 - inscribed.turn_coupling * abs(theta_val) / inscribed.w_max)
             )
+            if scale_in > 0.0:
+                lw = 2.4 if abs(theta_val) < 1e-6 else 1.5
+                ax_xy.plot(
+                    inscribed.vx_max * scale_in * cos_dense,
+                    inscribed.vy_max * scale_in * sin_dense,
+                    linestyle="-",
+                    color=color,
+                    linewidth=lw,
+                    alpha=0.95,
+                )
 
         for label, target_deg, _, _ in cardinal_angles:
             for rr in rays_in_slice:
@@ -918,44 +923,47 @@ def _plot_teleop_envelope_fit(result: BenchmarkResult, output_path: Path) -> Pat
         if ts:
             ax_vs.plot(ts, vs, style, color=line_color, markersize=3.5, linewidth=1.1, alpha=0.45, label=label)
 
-    theta_dense = np.linspace(-inscribed.w_max, inscribed.w_max, 200)
-    scale_in_curve = np.maximum(0.0, 1.0 - inscribed.turn_coupling * np.abs(theta_dense) / inscribed.w_max)
-    scale_bf_curve = np.maximum(0.0, 1.0 - best_fit.turn_coupling * np.abs(theta_dense) / best_fit.w_max)
+    if inscribed.vx_max > 0.0 and inscribed.vy_max > 0.0 and inscribed.w_max > 0.0:
+        theta_in = np.linspace(-inscribed.w_max, inscribed.w_max, 200)
+        scale_in_curve = np.maximum(0.0, 1.0 - inscribed.turn_coupling * np.abs(theta_in) / inscribed.w_max)
+        ax_vs.plot(
+            theta_in,
+            inscribed.vx_max * scale_in_curve,
+            "-",
+            color="#1f77b4",
+            linewidth=2.3,
+            label=f"Inscribed vx (vx={inscribed.vx_max:.2f}, w={inscribed.w_max:.2f}, c={inscribed.turn_coupling:.2f})",
+        )
+        ax_vs.plot(
+            theta_in,
+            inscribed.vy_max * scale_in_curve,
+            "-",
+            color="#2ca02c",
+            linewidth=2.3,
+            label=f"Inscribed vy (vy={inscribed.vy_max:.2f}, w={inscribed.w_max:.2f}, c={inscribed.turn_coupling:.2f})",
+        )
 
-    ax_vs.plot(
-        theta_dense,
-        inscribed.vx_max * scale_in_curve,
-        "-",
-        color="#1f77b4",
-        linewidth=2.3,
-        label=f"Inscribed vx (vx={inscribed.vx_max:.2f}, c={inscribed.turn_coupling:.2f})",
-    )
-    ax_vs.plot(
-        theta_dense,
-        inscribed.vy_max * scale_in_curve,
-        "-",
-        color="#2ca02c",
-        linewidth=2.3,
-        label=f"Inscribed vy (vy={inscribed.vy_max:.2f}, c={inscribed.turn_coupling:.2f})",
-    )
-    ax_vs.plot(
-        theta_dense,
-        best_fit.vx_max * scale_bf_curve,
-        "-.",
-        color="#1f77b4",
-        linewidth=1.8,
-        alpha=0.85,
-        label=f"Best-fit vx (vx={best_fit.vx_max:.2f}, c={best_fit.turn_coupling:.2f})",
-    )
-    ax_vs.plot(
-        theta_dense,
-        best_fit.vy_max * scale_bf_curve,
-        "-.",
-        color="#2ca02c",
-        linewidth=1.8,
-        alpha=0.85,
-        label=f"Best-fit vy (vy={best_fit.vy_max:.2f}, c={best_fit.turn_coupling:.2f})",
-    )
+    if best_fit.vx_max > 0.0 and best_fit.vy_max > 0.0 and best_fit.w_max > 0.0:
+        theta_bf = np.linspace(-best_fit.w_max, best_fit.w_max, 200)
+        scale_bf_curve = np.maximum(0.0, 1.0 - best_fit.turn_coupling * np.abs(theta_bf) / best_fit.w_max)
+        ax_vs.plot(
+            theta_bf,
+            best_fit.vx_max * scale_bf_curve,
+            "-.",
+            color="#1f77b4",
+            linewidth=1.8,
+            alpha=0.85,
+            label=f"Best-fit vx (vx={best_fit.vx_max:.2f}, w={best_fit.w_max:.2f}, c={best_fit.turn_coupling:.2f})",
+        )
+        ax_vs.plot(
+            theta_bf,
+            best_fit.vy_max * scale_bf_curve,
+            "-.",
+            color="#2ca02c",
+            linewidth=1.8,
+            alpha=0.85,
+            label=f"Best-fit vy (vy={best_fit.vy_max:.2f}, w={best_fit.w_max:.2f}, c={best_fit.turn_coupling:.2f})",
+        )
 
     param_box = (
         f"Inscribed (100% valid):\n"

@@ -631,9 +631,16 @@ def _evaluate_teleop_fit_metrics(
     valid_rad_count = 0
 
     for th, cx, sy, r in zip(thetas, cos_a, sin_a, radii):
-        scale = 1.0 if w_max <= 0.0 else max(0.0, 1.0 - turn_coupling * abs(th) / w_max)
-        denom = math.hypot(cx / vx_max, sy / vy_max)
-        pred = scale / denom if denom > 1e-12 else 0.0
+        if vx_max <= 0.0 or vy_max <= 0.0:
+            pred = 0.0
+        elif w_max <= 0.0:
+            pred = (1.0 / math.hypot(cx / vx_max, sy / vy_max)) if abs(th) <= 1e-9 else 0.0
+        elif abs(th) > w_max + 1e-9:
+            pred = 0.0
+        else:
+            scale = max(0.0, 1.0 - turn_coupling * abs(th) / w_max)
+            denom = math.hypot(cx / vx_max, sy / vy_max)
+            pred = scale / denom if denom > 1e-12 else 0.0
         diff = pred - r
         sq_err_sum += diff * diff
         if diff > max_over:
@@ -689,13 +696,16 @@ def fit_teleop_envelope(
         if not fit_slices:
             raise ValueError(f"No valid slices fall within |theta| <= {resolved_w_max}.")
     else:
-        fit_slices = measured_slices
+        # The teleop ellipse is symmetric in +-theta, so bound w_max to the symmetric valid yaw limit.
+        sym_yaw_limit = min(abs(envelope.theta_min), abs(envelope.theta_max))
+        sym_slices = [s for s in measured_slices if abs(s.theta) <= sym_yaw_limit + 1e-9]
+        fit_slices = sym_slices if sym_slices else measured_slices
         max_slice_theta = max(abs(s.theta) for s in fit_slices)
         if max_slice_theta > 1e-9:
             resolved_w_max = float(max_slice_theta)
         else:
-            # Single-slice (theta=0) envelope: use measured pure yaw limit if available.
-            resolved_w_max = float(max(abs(envelope.theta_min), abs(envelope.theta_max)))
+            # Single-slice (theta=0) envelope: use measured symmetric pure yaw limit if available.
+            resolved_w_max = float(sym_yaw_limit)
 
     thetas: list[float] = []
     cos_a: list[float] = []
@@ -708,66 +718,95 @@ def fit_teleop_envelope(
             sin_a.append(math.sin(ang))
             radii.append(rad)
 
-    has_multiple_thetas = len({round(t, 6) for t in thetas}) >= 2 and resolved_w_max > 1e-9
-    abs_th_norm = [abs(t) / resolved_w_max if resolved_w_max > 1e-9 else 0.0 for t in thetas]
+    ry_candidates = [0.35 + i * (1.85 / 37) for i in range(38)]
 
-    def _shape_values(ry: float, coupling: float) -> list[float]:
-        inv_ry = 1.0 / ry
-        return [
-            max(0.0, 1.0 - coupling * tn) / math.hypot(cx, sy * inv_ry) for tn, cx, sy in zip(abs_th_norm, cos_a, sin_a)
-        ]
+    def _fit_inscribed_for_w(w_cand: float) -> tuple[float, float, float, float]:
+        """Return `(inscribed_vol, vx_max, ry, turn_coupling)` for candidate `w_cand`."""
+        sub_idx = [i for i, t in enumerate(thetas) if abs(t) <= w_cand + 1e-9]
+        if not sub_idx:
+            return (-1.0, 0.0, 1.0, 0.0)
+        sub_thetas = [thetas[i] for i in sub_idx]
+        sub_cos = [cos_a[i] for i in sub_idx]
+        sub_sin = [sin_a[i] for i in sub_idx]
+        sub_radii = [radii[i] for i in sub_idx]
+
+        multi_th = len({round(t, 6) for t in sub_thetas}) >= 2 and w_cand > 1e-9
+        sub_norm = [abs(t) / w_cand if w_cand > 1e-9 else 0.0 for t in sub_thetas]
+        c_list = [i * (1.0 / 50) for i in range(51)] if multi_th else [0.0]
+
+        def _score(ry: float, coupling: float) -> tuple[float, float]:
+            inv_ry = 1.0 / ry
+            sh = [
+                max(0.0, 1.0 - coupling * tn) / math.hypot(cx, sy * inv_ry)
+                for tn, cx, sy in zip(sub_norm, sub_cos, sub_sin)
+            ]
+            vx_bound = math.inf
+            for r, s_val in zip(sub_radii, sh):
+                if s_val > 1e-12:
+                    ratio = r / s_val
+                    if ratio < vx_bound:
+                        vx_bound = ratio
+            if not math.isfinite(vx_bound) or vx_bound <= 0.0:
+                return (-1.0, 0.0)
+            vol = sum((vx_bound * s_val) ** 2 for s_val in sh)
+            return (vol, vx_bound)
+
+        best_score = -1.0
+        best_ry = 1.0
+        best_c = 0.0
+        best_vx = 0.0
+        for ry in ry_candidates:
+            for c in c_list:
+                sc, vx_v = _score(ry, c)
+                if sc > best_score:
+                    best_score = sc
+                    best_ry = ry
+                    best_c = c
+                    best_vx = vx_v
+
+        if best_vx <= 0.0:
+            return (-1.0, 0.0, 1.0, 0.0)
+
+        ry_step = 0.05
+        c_step = 0.02 if multi_th else 0.0
+        for _ in range(6):
+            ry_grid = [max(0.2, min(3.0, best_ry + k * ry_step)) for k in range(-3, 4)]
+            c_grid = [max(0.0, min(1.0, best_c + k * c_step)) for k in range(-3, 4)] if multi_th else [0.0]
+            for ry in ry_grid:
+                for c in c_grid:
+                    sc, vx_v = _score(ry, c)
+                    if sc > best_score:
+                        best_score = sc
+                        best_ry = ry
+                        best_c = c
+                        best_vx = vx_v
+            ry_step *= 0.35
+            c_step *= 0.35
+
+        return (best_score, best_vx, best_ry, best_c)
 
     # --- 1. Strictly inscribed fit: maximize sum((vx * shape_i)^2) s.t. vx * shape_i <= r_i ---
-    def _inscribed_score(ry: float, coupling: float) -> tuple[float, float]:
-        sh = _shape_values(ry, coupling)
-        vx_bound = math.inf
-        for r, s_val in zip(radii, sh):
-            if s_val > 1e-12:
-                ratio = r / s_val
-                if ratio < vx_bound:
-                    vx_bound = ratio
-        if not math.isfinite(vx_bound) or vx_bound <= 0.0:
-            return (-1.0, 0.0)
-        vol = sum((vx_bound * s_val) ** 2 for s_val in sh)
-        return (vol, vx_bound)
+    inscribed_w = resolved_w_max
+    best_in_score, best_in_vx, best_in_ry, best_in_c = _fit_inscribed_for_w(resolved_w_max)
 
-    ry_candidates = [0.35 + i * (1.85 / 37) for i in range(38)]
-    c_candidates = [i * (0.98 / 49) for i in range(50)] if has_multiple_thetas else [0.0]
-
-    best_in_score = -1.0
-    best_in_ry = 1.0
-    best_in_c = 0.0
-    best_in_vx = 0.0
-    for ry in ry_candidates:
-        for c in c_candidates:
-            score, vx_val = _inscribed_score(ry, c)
-            if score > best_in_score:
-                best_in_score = score
-                best_in_ry = ry
-                best_in_c = c
-                best_in_vx = vx_val
-
-    # Multi-scale local coordinate zoom for inscribed fit.
-    ry_step = 0.05
-    c_step = 0.02 if has_multiple_thetas else 0.0
-    for _ in range(6):
-        ry_grid = [max(0.2, min(3.0, best_in_ry + k * ry_step)) for k in range(-3, 4)]
-        c_grid = [max(0.0, min(0.995, best_in_c + k * c_step)) for k in range(-3, 4)] if has_multiple_thetas else [0.0]
-        for ry in ry_grid:
-            for c in c_grid:
-                score, vx_val = _inscribed_score(ry, c)
-                if score > best_in_score:
-                    best_in_score = score
-                    best_in_ry = ry
-                    best_in_c = c
-                    best_in_vx = vx_val
-        ry_step *= 0.35
-        c_step *= 0.35
+    # If an outer slice inside resolved_w_max has a zero-radius ray (blocking any positive
+    # inscribed fit at full w_max) and w_max was not explicitly pinned, shrink inscribed w_max
+    # across the smaller measured |theta| levels to find the largest strictly-inscribed envelope.
+    if best_in_vx <= 0.0 and w_max is None:
+        smaller_ws = sorted({round(abs(t), 6) for t in thetas if abs(t) < resolved_w_max - 1e-9}, reverse=True)
+        for w_cand in smaller_ws:
+            sc, vx_v, ry_v, c_v = _fit_inscribed_for_w(w_cand)
+            if sc > best_in_score and vx_v > 0.0:
+                best_in_score = sc
+                best_in_vx = vx_v
+                best_in_ry = ry_v
+                best_in_c = c_v
+                inscribed_w = w_cand
 
     inscribed_params = _evaluate_teleop_fit_metrics(
         vx_max=best_in_vx,
         vy_max=best_in_vx * best_in_ry,
-        w_max=resolved_w_max,
+        w_max=inscribed_w,
         turn_coupling=best_in_c,
         thetas=thetas,
         cos_a=cos_a,
@@ -776,6 +815,16 @@ def fit_teleop_envelope(
     )
 
     # --- 2. Asymmetric-L2 soft best fit (penalizes overshoot more than undershoot) ---
+    has_multiple_thetas = len({round(t, 6) for t in thetas}) >= 2 and resolved_w_max > 1e-9
+    abs_th_norm = [abs(t) / resolved_w_max if resolved_w_max > 1e-9 else 0.0 for t in thetas]
+    c_candidates = [i * (1.0 / 50) for i in range(51)] if has_multiple_thetas else [0.0]
+
+    def _shape_values(ry: float, coupling: float) -> list[float]:
+        inv_ry = 1.0 / ry
+        return [
+            max(0.0, 1.0 - coupling * tn) / math.hypot(cx, sy * inv_ry) for tn, cx, sy in zip(abs_th_norm, cos_a, sin_a)
+        ]
+
     def _soft_loss(ry: float, coupling: float) -> tuple[float, float]:
         sh = _shape_values(ry, coupling)
         denom0 = sum(s_val * s_val for s_val in sh)
@@ -817,9 +866,7 @@ def fit_teleop_envelope(
     c_step = 0.02 if has_multiple_thetas else 0.0
     for _ in range(6):
         ry_grid = [max(0.2, min(3.0, best_soft_ry + k * ry_step)) for k in range(-3, 4)]
-        c_grid = (
-            [max(0.0, min(0.995, best_soft_c + k * c_step)) for k in range(-3, 4)] if has_multiple_thetas else [0.0]
-        )
+        c_grid = [max(0.0, min(1.0, best_soft_c + k * c_step)) for k in range(-3, 4)] if has_multiple_thetas else [0.0]
         for ry in ry_grid:
             for c in c_grid:
                 loss_val, vx_val = _soft_loss(ry, c)
