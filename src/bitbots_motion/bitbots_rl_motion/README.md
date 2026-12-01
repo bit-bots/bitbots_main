@@ -178,6 +178,23 @@ pixi run -e default ros2 run bitbots_rl_motion measure_kick_system \
 
 You can recompute `kick_envelope.json` and its plots from any saved `results.json` with adjusted `KickValidityCriteria` without re-running simulations via `reanalyze_kick_results(...)`.
 
+### Envelope Accuracy and Headless-to-Vision Transfer Validation
+
+Use `validate_kick_envelope` to sample reproducible off-grid random `(ball_xy, target_xy)` probes strictly inside a saved `kick_envelope.json`, look up the inverse kick command via `KickEnvelope.map_kick(...)`, and measure actual landing accuracy in the headless simulator (`--backend headless`), the full ROS 2 vision + IPM + ball-filter simulator (`--backend vision`), or both on the exact same probes (`--backend both`) to quantify headless-to-vision transferability:
+
+```bash
+# Fast off-grid accuracy check in the headless simulator
+pixi run -e default ros2 run bitbots_rl_motion validate_kick_envelope \
+  ~/results/amp_kick_envelope --backend headless -n 100 --workers 0 -o ~/results/amp_kick_envelope/probe_headless
+
+# Paired headless vs vision transferability validation on the same random probes
+pixi run -e default ros2 run bitbots_rl_motion validate_kick_envelope \
+  ~/results/amp_kick_envelope --backend both -n 50 --max-distance 9.0 --sim-noise --workers 0 \
+  -o ~/results/amp_kick_envelope/probe_transfer
+```
+
+In `--backend vision` / `--backend both`, commands are resolved from the vision-perceived filtered ball pose by default to measure true end-to-end transfer; pass `--command-from-gt-ball` for an ablation that looks up commands from ground-truth ball pose while still feeding perceived ball observations to the kick policy.
+
 ### Resumability and Adding Scenarios
 
 `measure_walk_range`, `measure_kick_range`, and `measure_kick_system` all support resumable, crash-safe output directories when `--output-dir` or `--resume` is used:

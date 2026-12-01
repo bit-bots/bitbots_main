@@ -24,6 +24,7 @@ import subprocess
 import tempfile
 import time
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -242,6 +243,7 @@ class VisionKickRolloutResult:
     max_filter_error_m: float | None
     ball_rest_pos_rel: tuple[float, float] | None = None
     ball_rest_displacement: float | None = None
+    perceived_ball_xy: tuple[float, float] | None = None
 
 
 def _build_field_world_model(world_xml_path: Path, robot_xml_path: Path | None = None) -> mujoco.MjModel:
@@ -1429,6 +1431,7 @@ class VisionKickSim:
         post_kick_duration: float = 1.0,
         kick_speed_threshold: float = 0.5,
         seed: int | None = None,
+        command_resolver: Callable[[tuple[float, float]], tuple[float, float] | None] | None = None,
     ) -> VisionKickRolloutResult:
         """Restore `snapshot`, place ball at `ball_pos_rel`, run full vision+IPM+ball_filter+kick rollout."""
         if not self._started:
@@ -1505,7 +1508,9 @@ class VisionKickSim:
                 last_filt_anchor = fa
                 last_filt_fp = ffp
 
+        initial_perceived_ball_xy: tuple[float, float] | None = None
         if ball_acquired and last_filt_fp is not None:
+            initial_perceived_ball_xy = last_filt_fp
             _, true_fp0 = self._true_ball_frames()
             pre_kick_error_m = math.hypot(last_filt_fp[0] - true_fp0[0], last_filt_fp[1] - true_fp0[1])
 
@@ -1552,7 +1557,54 @@ class VisionKickSim:
                 max_filter_error_m=float(np.max(filter_errors)) if filter_errors else None,
                 ball_rest_pos_rel=(float(ball_pos_rel[0]), float(ball_pos_rel[1])),
                 ball_rest_displacement=0.0,
+                perceived_ball_xy=None,
             )
+
+        if command_resolver is not None and initial_perceived_ball_xy is not None:
+            resolved_cmd = command_resolver(initial_perceived_ball_xy)
+            if resolved_cmd is None:
+                vision_frames, vision_detections, ipm_projections = counters
+                return VisionKickRolloutResult(
+                    ball_pos_rel=(float(ball_pos_rel[0]), float(ball_pos_rel[1])),
+                    kick_angle_deg=float(kick_angle_deg),
+                    kick_strength=float(kick_strength),
+                    survived=True,
+                    fall_reason=None,
+                    time_to_fall=None,
+                    ball_contacted=False,
+                    kick_succeeded=False,
+                    time_to_contact=None,
+                    peak_ball_speed=0.0,
+                    peak_ball_speed_3d=0.0,
+                    speed_error=None,
+                    launch_angle_deg=None,
+                    angle_error_deg=None,
+                    ball_displacement=0.0,
+                    ball_end_pos_rel=(float(ball_pos_rel[0]), float(ball_pos_rel[1])),
+                    max_ball_height=BALL_RADIUS,
+                    max_tilt_deg=init_tilt_deg,
+                    min_base_z=init_base_z,
+                    duration_sec=0.0,
+                    ball_acquired=True,
+                    kick_abort_reason="command_out_of_envelope",
+                    ball_lost_during_kick=False,
+                    vision_frames=vision_frames,
+                    vision_detections=vision_detections,
+                    ipm_projections=ipm_projections,
+                    vision_detection_rate=vision_detections / vision_frames if vision_frames else 0.0,
+                    ipm_projection_rate=ipm_projections / vision_frames if vision_frames else 0.0,
+                    pre_kick_error_m=pre_kick_error_m,
+                    mean_ipm_error_m=float(np.mean(ipm_errors)) if ipm_errors else None,
+                    max_ipm_error_m=float(np.max(ipm_errors)) if ipm_errors else None,
+                    mean_ipm_bias_x_m=float(np.mean(ipm_bias_x)) if ipm_bias_x else None,
+                    mean_ipm_bias_y_m=float(np.mean(ipm_bias_y)) if ipm_bias_y else None,
+                    mean_filter_error_m=float(np.mean(filter_errors)) if filter_errors else None,
+                    max_filter_error_m=float(np.max(filter_errors)) if filter_errors else None,
+                    ball_rest_pos_rel=(float(ball_pos_rel[0]), float(ball_pos_rel[1])),
+                    ball_rest_displacement=0.0,
+                    perceived_ball_xy=initial_perceived_ball_xy,
+                )
+            kick_strength, kick_angle_deg = float(resolved_cmd[0]), float(resolved_cmd[1])
 
         # --- Phase 2: Closed-loop kick rollout driven by perceived ball ---
         self.policy.reset()
@@ -1758,4 +1810,5 @@ class VisionKickSim:
             max_filter_error_m=float(np.max(filter_errors)) if filter_errors else None,
             ball_rest_pos_rel=ball_rest_pos_rel,
             ball_rest_displacement=ball_rest_displacement,
+            perceived_ball_xy=initial_perceived_ball_xy,
         )

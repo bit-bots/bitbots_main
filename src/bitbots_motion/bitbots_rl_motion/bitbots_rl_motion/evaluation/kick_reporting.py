@@ -705,16 +705,13 @@ def _plot_kick_envelope_workspace(envelope: KickEnvelope, output_path: Path) -> 
     # Layout rows = ball_y descending (+y left at top), cols = ball_x ascending (+x forward to right).
     xs = list(envelope.ball_xs)
     ys = list(reversed(envelope.ball_ys))
-    # Cap subplot grid to keep figures legible if user sweeps a very dense ball grid.
-    if len(xs) > 6:
-        idx = np.linspace(0, len(xs) - 1, 6, dtype=int)
-        xs = [xs[int(i)] for i in idx]
-    if len(ys) > 6:
-        idx = np.linspace(0, len(ys) - 1, 6, dtype=int)
-        ys = [ys[int(i)] for i in idx]
 
     nrows, ncols = len(ys), len(xs)
-    fig = Figure(figsize=(3.3 * ncols + 1.0, 3.1 * nrows + 0.9), dpi=150)
+    fig_w = 3.3 * ncols + 1.0
+    fig_h = 3.1 * nrows + 0.9
+    # Keep full 150 DPI for typical grids and only scale DPI down if raster dimensions would become extreme.
+    dpi = min(150, max(50, int(12000.0 / max(fig_w, fig_h))))
+    fig = Figure(figsize=(fig_w, fig_h), dpi=dpi)
     FigureCanvasAgg(fig)
     axes_raw = fig.subplots(nrows, ncols, squeeze=False)
 
@@ -793,7 +790,8 @@ def _plot_kick_envelope_workspace(envelope: KickEnvelope, output_path: Path) -> 
 
     model_label = Path(str(envelope.metadata.get("model_path", "kick_policy"))).name
     fig.suptitle(f"Reachable Ball Resting Envelope per Relative Ball Pose — {model_label}", fontsize=12)
-    atomic_write_via_temp(output_path, lambda tmp: fig.savefig(tmp, dpi=150, format="png", bbox_inches="tight"))
+    with atomic_temp_path(output_path) as tmp:
+        fig.savefig(tmp, dpi=dpi, format="png", bbox_inches="tight")
     return output_path
 
 
