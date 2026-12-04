@@ -31,6 +31,8 @@
         axis_y: 7
       hcm:
         sit_buttons: [4, 5, 3]
+      service:
+        modifier_buttons: [6, 7]
 
     noname:
       walking:
@@ -62,3 +64,5 @@
         axis_y: 7
       hcm:
         sit_buttons: [4, 5, 3]
+      service:
+        modifier_buttons: [6, 7]
