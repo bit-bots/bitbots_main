@@ -9,7 +9,10 @@ class AbstractKickAction(AbstractActionElement):
     blackboard: BodyBlackboard
 
     def on_pop(self):
-        self.blackboard.world_model.forget_ball()
+        # The action is popped when the kick ended, or when the behavior decides to do
+        # something else (e.g. the ball is too far away or lost). Then the kick must stop.
+        # The ball is not forgotten here, so it can still be tracked and approached again.
+        self.blackboard.kick.stop_rl_kick()
         super().on_pop()
 
 
@@ -65,6 +68,48 @@ class RLKickTowardsGoal(AbstractKickAction):
         if self._start_time is None:
             self._start_time = self.blackboard.node.get_clock().now()
             self.blackboard.kick.start_rl_kick(kick_dir_deg_in_map, self._strength)
+
+        if not self.blackboard.kick.is_currently_kicking:
+            self.pop()
+
+
+class RLPlayPass(AbstractKickAction):
+    """Pass to the positioning capsule's receiver using the RL kick interface."""
+
+    def __init__(self, blackboard, dsd, parameters):
+        super().__init__(blackboard, dsd, parameters)
+        self._strength_distance_factor = float(self.blackboard.config["rl_kick"]["strength_distance_factor"])
+        self._started = False
+
+    def perform(self, reevaluate=False):
+        if not self._started:
+            if not self.blackboard.world_model.ball_has_been_seen():
+                self.blackboard.node.get_logger().warn(
+                    "Waiting for a valid ball position to pass", throttle_duration_sec=2.0
+                )
+                return
+            goal = self.blackboard.positioning.get_pass_goal()
+            if goal is None:
+                return
+            ball_x, ball_y = self.blackboard.world_model.get_ball_position_xy()
+            if not all(math.isfinite(value) for value in (*goal, ball_x, ball_y)):
+                self.blackboard.node.get_logger().error(
+                    "Cannot pass: invalid ball or target position", throttle_duration_sec=2.0
+                )
+                return
+            dx, dy = goal[0] - ball_x, goal[1] - ball_y
+            distance = math.hypot(dx, dy)
+            if distance <= 1e-6:
+                self.blackboard.node.get_logger().warn(
+                    "Cannot pass: target coincides with ball", throttle_duration_sec=2.0
+                )
+                return
+
+            # Constant rolling deceleration gives speed squared proportional to distance.
+            strength = math.sqrt(self._strength_distance_factor * distance)
+            direction_deg_map = math.degrees(math.atan2(dy, dx))
+            self._started = self.blackboard.kick.start_rl_kick(direction_deg_map, strength)
+            return
 
         if not self.blackboard.kick.is_currently_kicking:
             self.pop()
