@@ -162,6 +162,35 @@ class TestComboDetector:
         assert detector.pressed_buttons == set()
         assert detector.evaluate(10.0) is None
 
+    def test_release_and_repress_resets_hold_timer_without_intermediate_evaluate(self):
+        detector = js.ComboDetector(js.ButtonMapping(), hold_seconds=2.0)
+        for btn in (6, 7, 4):
+            detector.update_button(btn, True)
+        assert detector.evaluate(0.0) is None
+        assert detector.evaluate(1.9) is None
+
+        # Release and repress LB before evaluate() is called again.
+        detector.update_button(4, False)
+        detector.update_button(4, True)
+        assert detector.evaluate(2.25) is None
+        assert detector.time_until_trigger(2.25) == pytest.approx(2.0)
+        assert detector.evaluate(4.0) is None
+        assert detector.evaluate(4.25) is js.Action.START_JOYSTICK
+
+    def test_release_and_repress_after_trigger_rearms_detector(self):
+        detector = js.ComboDetector(js.ButtonMapping(), hold_seconds=2.0)
+        for btn in (6, 7, 4):
+            detector.update_button(btn, True)
+        assert detector.evaluate(0.0) is None
+        assert detector.evaluate(2.0) is js.Action.START_JOYSTICK
+
+        # Release and repress LB within one batch must rearm the detector.
+        detector.update_button(4, False)
+        detector.update_button(4, True)
+        assert detector.evaluate(2.5) is None
+        assert detector.time_until_trigger(2.5) == pytest.approx(2.0)
+        assert detector.evaluate(4.5) is js.Action.START_JOYSTICK
+
 
 class TestJoystickReader:
     def test_reads_events_including_partial_chunks_and_detects_eof(self):
@@ -919,6 +948,79 @@ class TestJoystickServiceLoop:
         clock.advance(1.5)
         service.step()  # Should log exception and return normally, not raise.
         controller.start_joystick_software.assert_called_once()
+
+    def test_release_and_repress_in_single_batch_resets_hold_and_rearms(self):
+        clock = FakeClock(0.0)
+        detector = js.ComboDetector(js.ButtonMapping(), hold_seconds=2.0)
+        controller = MagicMock()
+        rumbles: list[tuple[int, int, int]] = []
+
+        reader = MagicMock()
+        reader.device_spec = "auto"
+        reader.connected = True
+        reader.rumble.side_effect = lambda d, s, w: rumbles.append((d, s, w)) or True
+        reader.read_events.side_effect = [
+            # Step 1 (t=0.0): press Select + Start + LB
+            [(1, 1, js.JS_EVENT_BUTTON, 6), (2, 1, js.JS_EVENT_BUTTON, 7), (3, 1, js.JS_EVENT_BUTTON, 4)],
+            # Step 2 (t=2.05): release and repress LB within one read batch
+            [(10, 0, js.JS_EVENT_BUTTON, 4), (11, 1, js.JS_EVENT_BUTTON, 4)],
+            # Step 3 (t=3.9): still holding, not yet 2.0s since repress at 2.05
+            [],
+            # Step 4 (t=4.1): 2.05s since repress -> triggers first start
+            [],
+            # Step 5 (t=5.0): release and repress LB in one batch after trigger -> rearms
+            [(20, 0, js.JS_EVENT_BUTTON, 4), (21, 1, js.JS_EVENT_BUTTON, 4)],
+            # Step 6 (t=7.1): 2.1s since rearm -> triggers second start
+            [],
+        ]
+
+        service = js.JoystickService(
+            reader=reader,
+            detector=detector,
+            controller=controller,
+            clock=clock,
+            sleep=clock.advance,
+        )
+
+        # Step 1: start holding at t=0.0
+        service.step()
+        assert controller.start_joystick_software.call_count == 0
+        assert rumbles == [js.RUMBLE_HOLD_START]
+
+        # Step 2: release+repress in one batch at t=2.05 must NOT trigger; restarts hold
+        clock.advance(2.05)
+        service.step()
+        assert controller.start_joystick_software.call_count == 0
+        assert rumbles == [js.RUMBLE_HOLD_START, js.RUMBLE_HOLD_START]
+
+        # Step 3: t=3.9 (< 4.05) still does not trigger
+        clock.now = 3.9
+        service.step()
+        assert controller.start_joystick_software.call_count == 0
+
+        # Step 4: t=4.1 (>= 4.05) triggers start
+        clock.now = 4.1
+        service.step()
+        assert controller.start_joystick_software.call_count == 1
+        assert rumbles == [js.RUMBLE_HOLD_START, js.RUMBLE_HOLD_START, js.RUMBLE_TRIGGERED]
+
+        # Step 5: release+repress in one batch at t=5.0 rearms and starts a fresh hold
+        clock.now = 5.0
+        service.step()
+        assert controller.start_joystick_software.call_count == 1
+        assert rumbles == [js.RUMBLE_HOLD_START, js.RUMBLE_HOLD_START, js.RUMBLE_TRIGGERED, js.RUMBLE_HOLD_START]
+
+        # Step 6: t=7.1 (>= 7.0) triggers start a second time
+        clock.now = 7.1
+        service.step()
+        assert controller.start_joystick_software.call_count == 2
+        assert rumbles == [
+            js.RUMBLE_HOLD_START,
+            js.RUMBLE_HOLD_START,
+            js.RUMBLE_TRIGGERED,
+            js.RUMBLE_HOLD_START,
+            js.RUMBLE_TRIGGERED,
+        ]
 
 
 class TestCliValidation:

@@ -273,17 +273,27 @@ class ComboDetector:
         self._pending_action: Action | None = None
         self._hold_start: float | None = None
         self._triggered: bool = False
+        self._hold_generation: int = 0
 
     @property
     def pending_action(self) -> Action | None:
         return self._pending_action
 
-    def reset(self) -> None:
-        """Clear all tracked button and hold state (e.g. on controller disconnect)."""
-        self.pressed_buttons.clear()
+    @property
+    def hold_generation(self) -> int:
+        return self._hold_generation
+
+    def _clear_hold(self, log_cancel: bool) -> None:
+        if log_cancel and self._pending_action is not None and not self._triggered:
+            LOGGER.info("Cancelled %s hold before %.1fs elapsed", self._pending_action.value, self.hold_seconds)
         self._pending_action = None
         self._hold_start = None
         self._triggered = False
+
+    def reset(self) -> None:
+        """Clear all tracked button and hold state (e.g. on controller disconnect)."""
+        self.pressed_buttons.clear()
+        self._clear_hold(log_cancel=False)
 
     def active_combo(self) -> Action | None:
         """Return the currently held combo, or ``None`` if inactive or ambiguous."""
@@ -300,28 +310,33 @@ class ComboDetector:
         return None
 
     def update_button(self, button: int, pressed: bool) -> None:
-        """Update the pressed state of a single button index."""
+        """Update the pressed state of a single button index.
+
+        Immediately resets any active or already-triggered hold if the
+        transition leaves the tracked combo, so a release-and-repress within a
+        single read batch cannot preserve a stale hold timer or skip rearming.
+        """
         if pressed:
             self.pressed_buttons.add(button)
         else:
             self.pressed_buttons.discard(button)
+
+        if self._pending_action is not None and self.active_combo() != self._pending_action:
+            self._clear_hold(log_cancel=True)
 
     def evaluate(self, now: float) -> Action | None:
         """Advance hold tracking for ``now`` and return an ``Action`` once ready."""
         combo = self.active_combo()
 
         if combo is None:
-            if self._pending_action is not None and not self._triggered:
-                LOGGER.info("Cancelled %s hold before %.1fs elapsed", self._pending_action.value, self.hold_seconds)
-            self._pending_action = None
-            self._hold_start = None
-            self._triggered = False
+            self._clear_hold(log_cancel=True)
             return None
 
         if combo != self._pending_action:
             self._pending_action = combo
             self._hold_start = now
             self._triggered = False
+            self._hold_generation += 1
             LOGGER.info("Detected %s combo; hold for %.1fs to trigger", combo.value, self.hold_seconds)
             return None
 
@@ -1011,16 +1026,16 @@ class JoystickService:
             self._sleep_interruptible(self.reconnect_interval)
             return
 
+        prev_hold_generation = self.detector.hold_generation
         for _, value, event_type, number in events:
             if (event_type & ~JS_EVENT_INIT) == JS_EVENT_BUTTON:
                 self.detector.update_button(number, value != 0)
 
-        prev_pending = self.detector.pending_action
         action = self.detector.evaluate(self._clock())
         if action is not None:
             self.reader.rumble(*RUMBLE_TRIGGERED)
             self._handle_action(action)
-        elif self.detector.pending_action is not None and self.detector.pending_action != prev_pending:
+        elif self.detector.hold_generation != prev_hold_generation:
             self.reader.rumble(*RUMBLE_HOLD_START)
 
     def run(self) -> None:
