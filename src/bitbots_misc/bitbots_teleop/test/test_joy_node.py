@@ -442,6 +442,83 @@ def test_joy_node_hcm_sit_combo_lb_rb_y(rclpy_context):
         node.destroy_node()
 
 
+def test_joy_node_service_modifier_suppresses_teleop_actions(rclpy_context):
+    node, mock_kick_client = _create_node_with_mock_client()
+    try:
+        node.config["walking"]["gain_x"] = 1.0
+        node.config["walking"]["stick_x"] = 1
+        node.config["head"]["gain_yaw"] = 1.0
+        node.config["head"]["gain_pitch"] = -0.75
+        walk_pub = MagicMock()
+        head_pub = MagicMock()
+        head_mode_pub = MagicMock()
+        node.walk_publisher = walk_pub
+        node.head_pub = head_pub
+        node.head_mode_pub = head_mode_pub
+        mock_kick_client.send_goal_async.return_value = _FakeFuture()
+        node._anim_client.send_goal_async.return_value = _FakeFuture()
+        node._sit_client.call_async.return_value = _FakeFuture()
+
+        # Start walking forward so we can verify holding Select+Start zeroes cmd_vel
+        walk_axes = [0.0] * 8
+        walk_axes[1] = 0.5  # forward walk
+        walk_axes[3] = 0.5  # right stick yaw / kick y
+        walk_axes[4] = 1.0  # right stick pitch / kick x
+        walk_axes[6] = -1.0  # D-pad right
+        walk_axes[7] = -1.0  # D-pad down
+        node.joy_cb(_make_joy(axes=walk_axes, buttons=[0] * 11))
+        assert walk_pub.publish.call_count == 1
+        assert walk_pub.publish.call_args[0][0].linear.x == pytest.approx(0.5)
+        head_mode_pub.publish.reset_mock()
+
+        # Put head in DIRECT_CONTROL to also verify head_motor_goals are suppressed
+        node._head_mode_index = list(HeadControlMode).index(HeadControlMode.DIRECT_CONTROL)
+
+        # Hold Select (6) + Start (7) + RB (5) + LB (4) + Y (3) + A (0) + RS (10)
+        # All motion, head, kick, animation, and HCM sit commands must be suppressed
+        service_buttons = [0] * 11
+        for idx in (0, 3, 4, 5, 6, 7, 10):
+            service_buttons[idx] = 1
+        node.joy_cb(_make_joy(axes=walk_axes, buttons=service_buttons))
+        assert walk_pub.publish.call_count == 2
+        stopped_twist = walk_pub.publish.call_args[0][0]
+        assert stopped_twist.linear.x == pytest.approx(0.0)
+        assert stopped_twist.linear.y == pytest.approx(0.0)
+        assert stopped_twist.angular.z == pytest.approx(0.0)
+        assert mock_kick_client.send_goal_async.call_count == 0
+        assert node._anim_client.send_goal_async.call_count == 0
+        assert node._sit_client.call_async.call_count == 0
+        assert head_pub.publish.call_count == 0
+        assert head_mode_pub.publish.call_count == 0
+        assert node.head_control_mode == HeadControlMode.DIRECT_CONTROL
+
+        # Continuing to hold service modifier does not republish walking or trigger actions
+        node._head_mode_index = 0  # back to DONT_MOVE (kick normally enabled)
+        node.joy_cb(_make_joy(axes=walk_axes, buttons=service_buttons))
+        assert walk_pub.publish.call_count == 2
+        assert mock_kick_client.send_goal_async.call_count == 0
+        assert node._anim_client.send_goal_async.call_count == 0
+        assert node._sit_client.call_async.call_count == 0
+
+        # Releasing Select+Start while RB/A/sit buttons are still held must not cause a spurious rising-edge trigger
+        still_held = [0] * 11
+        for idx in (0, 3, 4, 5):
+            still_held[idx] = 1
+        node.joy_cb(_make_joy(axes=walk_axes, buttons=still_held))
+        assert mock_kick_client.send_goal_async.call_count == 0
+        assert node._anim_client.send_goal_async.call_count == 0
+        assert node._sit_client.call_async.call_count == 0
+
+        # After releasing RB and pressing it fresh without Select+Start, kick works again
+        node.joy_cb(_make_joy(axes=walk_axes, buttons=[0] * 11))
+        kick_only = [0] * 11
+        kick_only[5] = 1
+        node.joy_cb(_make_joy(axes=walk_axes, buttons=kick_only))
+        assert mock_kick_client.send_goal_async.call_count == 1
+    finally:
+        node.destroy_node()
+
+
 def test_controller_yaml_loads_for_all_profiles(rclpy_context):
     config_path = Path(__file__).resolve().parents[1] / "config" / "controller.yaml"
     with config_path.open() as f:
@@ -494,5 +571,8 @@ def test_controller_yaml_loads_for_all_profiles(rclpy_context):
             hcm_yaml = ros_params[controller_type]["hcm"]
             JoyNode._validate_hcm_config(hcm_yaml)
             assert set(hcm_yaml.keys()) == {"sit_buttons"}
+            service_yaml = ros_params[controller_type]["service"]
+            JoyNode._validate_service_config(service_yaml)
+            assert set(service_yaml.keys()) == {"modifier_buttons"}
         finally:
             node.destroy_node()

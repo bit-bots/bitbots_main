@@ -53,6 +53,8 @@ The mapping below uses Xbox-style button labels (exact button and axis indices a
      - Plays the ``cheering`` animation (``animation`` action).
    * - **LB + RB + Y**
      - Sends the **HCM sit signal** (calls the ``sit`` service), cancels any active ``rl_kick`` goal, and suppresses kicks/animations.
+   * - **Select + Start**
+     - Reserved modifier combination for ``scripts/joystick_service.py`` (start/stop combos); suppresses walking, head control, kicks, animations, and HCM sit commands while held.
 
 Walking
 =======

@@ -95,6 +95,7 @@ class JoyNode(Node):
             self.declare_parameter(f"{controller_type}.animations.axis_x", 6)
             self.declare_parameter(f"{controller_type}.animations.axis_y", 7)
             self.declare_parameter(f"{controller_type}.hcm.sit_buttons", [4, 5, 3])
+            self.declare_parameter(f"{controller_type}.service.modifier_buttons", [6, 7])
 
         selected_controller_type = self.get_parameter("type").get_parameter_value().string_value
 
@@ -193,6 +194,15 @@ class JoyNode(Node):
             ),
         }
         self._validate_hcm_config(self.config["hcm"])
+
+        self.config["service"] = {
+            "modifier_buttons": list(
+                self.get_parameter(f"{selected_controller_type}.service.modifier_buttons")
+                .get_parameter_value()
+                .integer_array_value
+            ),
+        }
+        self._validate_service_config(self.config["service"])
 
         print(self.config)
 
@@ -407,6 +417,26 @@ class JoyNode(Node):
             if idx < 0:
                 raise ValueError(f"HCM parameter 'sit_buttons' indices must be non-negative, got {idx}")
 
+    @staticmethod
+    def _validate_service_config(service_cfg: dict) -> None:
+        modifier_buttons = service_cfg["modifier_buttons"]
+        if not modifier_buttons:
+            raise ValueError("Service parameter 'modifier_buttons' must contain at least one button index")
+        for idx in modifier_buttons:
+            if idx < 0:
+                raise ValueError(f"Service parameter 'modifier_buttons' indices must be non-negative, got {idx}")
+
+    def _is_service_modifier_pressed(self, msg: Joy) -> bool:
+        modifier_buttons = self.config["service"]["modifier_buttons"]
+        if max(modifier_buttons) >= len(msg.buttons):
+            self.get_logger().error(
+                f"Joy message has {len(msg.buttons)} buttons; cannot read configured service modifier buttons "
+                f"(modifier_buttons={modifier_buttons}).",
+                throttle_duration_sec=5.0,
+            )
+            return False
+        return all(bool(msg.buttons[idx]) for idx in modifier_buttons)
+
     def play_animation(self, name: str) -> bool:
         """Send an asynchronous PlayAnimation goal to the animation action server."""
         if self._anim_in_flight:
@@ -508,7 +538,7 @@ class JoyNode(Node):
         except Exception as e:
             self.get_logger().error(f"Failed to call HCM 'sit' service: {e}")
 
-    def _handle_hcm_sit_combo(self, msg: Joy) -> bool:
+    def _handle_hcm_sit_combo(self, msg: Joy, suppressed: bool = False) -> bool:
         sit_buttons = self.config["hcm"]["sit_buttons"]
         if max(sit_buttons) >= len(msg.buttons):
             self.get_logger().error(
@@ -519,7 +549,7 @@ class JoyNode(Node):
             return False
 
         sit_combo_pressed = all(bool(msg.buttons[idx]) for idx in sit_buttons)
-        if sit_combo_pressed and not self._last_sit_combo_pressed:
+        if not suppressed and sit_combo_pressed and not self._last_sit_combo_pressed:
             self.cancel_active_kick()
             self.send_hcm_sit()
         self._last_sit_combo_pressed = sit_combo_pressed
@@ -534,25 +564,34 @@ class JoyNode(Node):
         return gain * msg.axes[axis]
 
     def joy_cb(self, msg: Joy):
-        # forward and sideward walking with left joystick
-        self.walk_msg.linear.x = float(
-            self.denormalize_joy(self.config["walking"]["gain_x"], self.config["walking"]["stick_x"], msg)
-        )
-        self.walk_msg.linear.y = float(
-            self.denormalize_joy(self.config["walking"]["gain_y"], self.config["walking"]["stick_y"], msg)
-        )
+        # Suppress teleop motion/animation commands while the reserved joystick service modifier combo is held
+        service_modifier_pressed = self._is_service_modifier_pressed(msg)
 
-        # angular walking with shoulder buttons
-        turn = msg.axes[self.config["walking"]["stick_left"]]
-        if self.config["walking"]["duo_turn"]:
-            turn -= msg.axes[self.config["walking"]["stick_right"]]
-            turn /= 2  # renormalize
-        turn *= self.config["walking"]["gain_turn"]
-
-        if turn != 0:
-            self.walk_msg.angular.z = float(turn)
-        else:
+        if service_modifier_pressed:
+            self.walk_msg.linear.x = 0.0
+            self.walk_msg.linear.y = 0.0
+            self.walk_msg.linear.z = 0.0
             self.walk_msg.angular.z = 0.0
+        else:
+            # forward and sideward walking with left joystick
+            self.walk_msg.linear.x = float(
+                self.denormalize_joy(self.config["walking"]["gain_x"], self.config["walking"]["stick_x"], msg)
+            )
+            self.walk_msg.linear.y = float(
+                self.denormalize_joy(self.config["walking"]["gain_y"], self.config["walking"]["stick_y"], msg)
+            )
+
+            # angular walking with shoulder buttons
+            turn = msg.axes[self.config["walking"]["stick_left"]]
+            if self.config["walking"]["duo_turn"]:
+                turn -= msg.axes[self.config["walking"]["stick_right"]]
+                turn /= 2  # renormalize
+            turn *= self.config["walking"]["gain_turn"]
+
+            if turn != 0:
+                self.walk_msg.angular.z = float(turn)
+            else:
+                self.walk_msg.angular.z = 0.0
 
         # Perform full stop (finish step but do not move afterwards)
         full_stop_pressed = msg.buttons[self.config["walking"]["btn_full_stop"]] == 1
@@ -575,27 +614,30 @@ class JoyNode(Node):
         self.last_walk_msg = copy.deepcopy(self.walk_msg)
 
         # Head mode selection (right stick click + D-pad left/right) and direct head control
-        self._update_head_control_mode(msg)
-        self.set_head_mode(self.head_control_mode.head_mode_msg)
+        if service_modifier_pressed:
+            self._last_head_mode_dpad_dir = 0
+        else:
+            self._update_head_control_mode(msg)
+            self.set_head_mode(self.head_control_mode.head_mode_msg)
 
-        if self.head_control_mode == HeadControlMode.DIRECT_CONTROL:
-            stick_yaw_idx = self.config["head"]["stick_yaw"]
-            stick_pitch_idx = self.config["head"]["stick_pitch"]
-            if stick_yaw_idx >= len(msg.axes) or stick_pitch_idx >= len(msg.axes):
-                self.get_logger().error(
-                    f"Joy message has {len(msg.axes)} axes; cannot read configured head axes "
-                    f"(stick_yaw={stick_yaw_idx}, stick_pitch={stick_pitch_idx}).",
-                    throttle_duration_sec=5.0,
-                )
-            else:
-                yaw_goal = float(self.denormalize_joy(self.config["head"]["gain_yaw"], stick_yaw_idx, msg))
-                pitch_goal = float(self.denormalize_joy(self.config["head"]["gain_pitch"], stick_pitch_idx, msg))
+            if self.head_control_mode == HeadControlMode.DIRECT_CONTROL:
+                stick_yaw_idx = self.config["head"]["stick_yaw"]
+                stick_pitch_idx = self.config["head"]["stick_pitch"]
+                if stick_yaw_idx >= len(msg.axes) or stick_pitch_idx >= len(msg.axes):
+                    self.get_logger().error(
+                        f"Joy message has {len(msg.axes)} axes; cannot read configured head axes "
+                        f"(stick_yaw={stick_yaw_idx}, stick_pitch={stick_pitch_idx}).",
+                        throttle_duration_sec=5.0,
+                    )
+                else:
+                    yaw_goal = float(self.denormalize_joy(self.config["head"]["gain_yaw"], stick_yaw_idx, msg))
+                    pitch_goal = float(self.denormalize_joy(self.config["head"]["gain_pitch"], stick_pitch_idx, msg))
 
-                self.head_msg.joint_names = ["head_yaw_joint", "head_pitch_joint"]
-                self.head_msg.positions = [yaw_goal, pitch_goal]
-                self.head_pub.publish(self.head_msg)
+                    self.head_msg.joint_names = ["head_yaw_joint", "head_pitch_joint"]
+                    self.head_msg.positions = [yaw_goal, pitch_goal]
+                    self.head_pub.publish(self.head_msg)
 
-        sit_combo_pressed = self._handle_hcm_sit_combo(msg)
+        sit_combo_pressed = self._handle_hcm_sit_combo(msg, suppressed=service_modifier_pressed)
 
         kick_btn_idx = self.config["kick"]["btn_kick"]
         if kick_btn_idx >= len(msg.buttons):
@@ -606,14 +648,20 @@ class JoyNode(Node):
             )
         else:
             kick_btn_pressed = bool(msg.buttons[kick_btn_idx])
-            if not full_stop_pressed and not sit_combo_pressed and kick_btn_pressed and not self._last_kick_btn_pressed:
+            if (
+                not full_stop_pressed
+                and not sit_combo_pressed
+                and not service_modifier_pressed
+                and kick_btn_pressed
+                and not self._last_kick_btn_pressed
+            ):
                 if self.head_control_mode == HeadControlMode.DIRECT_CONTROL:
                     self.get_logger().info("RL kick is disabled while head is in direct control mode.")
                 else:
                     self.trigger_rl_kick(msg)
             self._last_kick_btn_pressed = kick_btn_pressed
 
-        self._handle_animation_input(msg, suppressed=full_stop_pressed or sit_combo_pressed)
+        self._handle_animation_input(msg, suppressed=full_stop_pressed or sit_combo_pressed or service_modifier_pressed)
 
 
 def main():
