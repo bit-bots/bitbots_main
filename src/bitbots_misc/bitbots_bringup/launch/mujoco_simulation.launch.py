@@ -55,6 +55,10 @@ def generate_domain_bridge_config(robot_domain: int, output_dir: Path) -> Path:
             "clock": {
                 "type": "rosgraph_msgs/msg/Clock",
             },
+            # Referee whistle: main → robot domain
+            "whistle_detected": {
+                "type": "builtin_interfaces/msg/Time",
+            },
         },
     }
 

@@ -289,3 +289,22 @@ def test_simulation_ball_contact_attributes_throw_in_to_opponent(sim_1v1: Simula
     snap = sim_1v1.autoref.snapshot()
     assert snap.set_play == "THROW_IN"
     assert snap.kicking_side == Side.AWAY
+
+
+def test_simulation_publishes_whistle_on_set_to_playing(sim_1v1: Simulation):
+    assert sim_1v1.autoref is not None
+    sim_1v1.autoref.features = Features.SWITCH_TO_PLAYING | Features.PLACE_BALL
+    assert sim_1v1.autoref.start_kick_off()
+    assert sim_1v1.autoref.wait_for_set_play()
+
+    published = []
+    with patch.object(sim_1v1.whistle_publisher, "publish", side_effect=published.append):
+        # Advance time in SET until SWITCH_TO_PLAYING triggers and emits Command.Whistle.
+        for _ in range(100):
+            sim_1v1.step_autoref_event()
+            if sim_1v1.autoref.snapshot().state == "PLAYING":
+                break
+
+    assert sim_1v1.autoref.snapshot().state == "PLAYING"
+    assert len(published) == 1
+    assert published[0] == sim_1v1.time_message

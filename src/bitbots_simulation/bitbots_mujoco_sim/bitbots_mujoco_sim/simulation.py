@@ -9,6 +9,7 @@ import mujoco
 import numpy as np
 import yaml
 from ament_index_python.packages import get_package_share_directory
+from builtin_interfaces.msg import Time as TimeMsg
 from game_controller import Command, PlayerPose, Side
 from mujoco import viewer
 from rclpy.node import Node
@@ -145,6 +146,7 @@ class Simulation(Node):
         self.real_time_factor = 1.0 / 0.94  # add a small buffer to try to achieve the requested RTF
         self.measured_rtf = 1.0
         self.clock_publisher = self.create_publisher(Clock, "clock", 1)
+        self.whistle_publisher = self.create_publisher(TimeMsg, "whistle_detected", 1)
         self.create_subscription(Float32, "real_time_factor", self.real_time_factor_callback, 1)
 
         # The ball is a free-floating body shared by all robots, so its reset lives on the
@@ -822,6 +824,9 @@ class Simulation(Node):
             elif isinstance(command, Command.WalkInComplete):
                 if self._autoref_auto_start and self.autoref is not None and self.autoref.start_kick_off():
                     self.get_logger().info("[Autoref] Walk-in complete; started kick-off")
+            elif isinstance(command, Command.Whistle):
+                self.whistle_publisher.publish(self.time_message)
+                self.get_logger().info("[Autoref] Whistle!")
             else:
                 self.get_logger().warn(f"[Autoref] Unhandled command: {command!r}")
 
