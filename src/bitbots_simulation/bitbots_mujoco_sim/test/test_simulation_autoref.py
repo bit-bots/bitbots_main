@@ -205,10 +205,10 @@ def test_simulation_executes_place_player_on_penalty(sim_1v1: Simulation):
 
     snap = sim_1v1.autoref.snapshot()
     assert any(p.side == Side.HOME and p.player == 1 and p.penalty == "LEAVING_THE_FIELD" for p in snap.penalties)
-    # Autoref places penalized HOME #1 at the edge of the carpet in HOME's half (x < 0), facing inward (-pi/2).
+    # Autoref places penalized HOME #1 just outside the touchline in HOME's half (x < 0), facing inward (-pi/2).
     x, y, yaw = home_robot.get_pose_2d()
     assert x < 0.0
-    assert y == pytest.approx(3.8, abs=0.1)
+    assert y == pytest.approx(3.2, abs=0.1)
     assert yaw == pytest.approx(-math.pi / 2.0, abs=1e-3)
 
 

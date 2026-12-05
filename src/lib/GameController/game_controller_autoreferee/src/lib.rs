@@ -116,8 +116,8 @@ bitflags! {
         /// state changes to Initial or Timeout (and when the automatic referee first sees the game),
         /// except in a penalty shoot-out.
         const PLACE_FOR_WALK_IN = 1 << 15;
-        /// Place players that are penalized (and substitutes that enter the game) at the edge of
-        /// the carpet in their own half.
+        /// Place players that are penalized (and substitutes that enter the game) outside the
+        /// touchline in their own half.
         const PLACE_FOR_PENALTY = 1 << 16;
         /// Place players in a penalty shoot-out.
         const PLACE_FOR_PENALTY_SHOOT_OUT = 1 << 17;
@@ -1040,8 +1040,8 @@ impl Autoreferee {
         }
     }
 
-    /// This function moves a penalized player to an unoccupied position at the edge of the carpet
-    /// next to the touchline. Positions are tried with increasing distance from the height of the
+    /// This function moves a penalized player to an unoccupied position just outside the
+    /// touchline. Positions are tried with increasing distance from the height of the
     /// own penalty mark, but only in the own half and in front of the own goal line.
     fn place_for_penalty(
         &mut self,
@@ -1057,7 +1057,7 @@ impl Autoreferee {
         let field = &self.config.field;
         let distance = self.config.penalty_placement_distance;
         let sign = side_to_sign(side, game.sides);
-        let y = (field.width * 0.5 + field.border_strip_width - pose.radius).copysign(pose.y);
+        let y = (field.width * 0.5 + pose.radius).copysign(pose.y);
         let theta = if y > 0.0 { -PI * 0.5 } else { PI * 0.5 };
 
         // Other players (and players that have just been placed) occupy their spots. Penalized
