@@ -164,14 +164,17 @@ class Simulation(Node):
             if robot_sim.metadata is not None
         }
         self._present_players: set[tuple[Side, int]] = set(self._robots_by_player.keys())
+        self._ball_geom_ids: frozenset[int] = self._build_ball_geom_ids()
+        self._geom_to_player: dict[int, tuple[Side, int]] = self._build_geom_to_player_map()
+        self._pending_ball_contacts: list[tuple[Side, int]] = []
         self.autoref: Autoref | None = None
         self.autoref_broadcaster: GameControllerBroadcaster | None = None
         self._autoref_action_queue: queue.Queue[Callable[[Autoref], None]] = queue.Queue()
         self._last_autoref_packet: bytes | None = None
         self._last_autoref_snapshot: GameStateSnapshot | None = None
         if self.get_parameter("autoref").get_parameter_value().bool_value:
-            if self.ball_joint_id < 0:
-                raise ValueError(f"Autoref requires a '{BALL_JOINT_NAME}' joint in the MuJoCo world")
+            if self.ball_joint_id < 0 or not self._ball_geom_ids:
+                raise ValueError(f"Autoref requires a '{BALL_JOINT_NAME}' joint with collision geoms in the world")
             competition = self.get_parameter("autoref_competition").get_parameter_value().string_value
             self.autoref = Autoref(
                 self.field_dimensions,
@@ -195,6 +198,7 @@ class Simulation(Node):
         ]
         if self.autoref is not None:
             self.early_events.append({"frequency": 1, "handler": self._drain_autoref_actions})
+            self.events.append({"frequency": 1, "handler": self._collect_ball_contacts})
             self.events.append({"frequency": AUTOREF_STEP_FREQUENCY, "handler": self.step_autoref_event})
 
     def _apply_jersey_overrides(self) -> None:
@@ -708,6 +712,56 @@ class Simulation(Node):
         clock_msg.clock = self.time_message
         self.clock_publisher.publish(clock_msg)
 
+    def _build_ball_geom_ids(self) -> frozenset[int]:
+        """Collect all collision geom IDs attached to the ball body."""
+        if self.ball_joint_id < 0:
+            return frozenset()
+        ball_body_id = int(self.model.jnt_bodyid[self.ball_joint_id])
+        geom_start = int(self.model.body_geomadr[ball_body_id])
+        geom_count = int(self.model.body_geomnum[ball_body_id])
+        return frozenset(
+            geom_id
+            for geom_id in range(geom_start, geom_start + geom_count)
+            if self.model.geom_contype[geom_id] != 0 or self.model.geom_conaffinity[geom_id] != 0
+        )
+
+    def _build_geom_to_player_map(self) -> dict[int, tuple[Side, int]]:
+        """Map every robot collision geom ID to its owning (Side, player_number)."""
+        base_body_to_player = {robot_sim.robot.base_body_id: key for key, robot_sim in self._robots_by_player.items()}
+        geom_to_player: dict[int, tuple[Side, int]] = {}
+        for geom_id in range(self.model.ngeom):
+            if self.model.geom_contype[geom_id] == 0 and self.model.geom_conaffinity[geom_id] == 0:
+                continue
+            body_id = int(self.model.geom_bodyid[geom_id])
+            while body_id > 0:
+                player = base_body_to_player.get(body_id)
+                if player is not None:
+                    geom_to_player[geom_id] = player
+                    break
+                body_id = int(self.model.body_parentid[body_id])
+        return geom_to_player
+
+    def _collect_ball_contacts(self) -> None:
+        """Append any players touching the ball in the current MuJoCo contact list in chronological order."""
+        ball_geoms = self._ball_geom_ids
+        geom_to_player = self._geom_to_player
+        step_contacts: set[tuple[Side, int]] = set()
+        for i in range(self.data.ncon):
+            contact = self.data.contact[i]
+            g1 = int(contact.geom1)
+            g2 = int(contact.geom2)
+            if g1 in ball_geoms:
+                player = geom_to_player.get(g2)
+                if player is not None:
+                    step_contacts.add(player)
+            elif g2 in ball_geoms:
+                player = geom_to_player.get(g1)
+                if player is not None:
+                    step_contacts.add(player)
+        for player in sorted(step_contacts, key=lambda p: (0 if p[0] == Side.HOME else 1, p[1])):
+            if not self._pending_ball_contacts or self._pending_ball_contacts[-1] != player:
+                self._pending_ball_contacts.append(player)
+
     def _get_ball_position(self) -> tuple[float, float, float]:
         pos = self.data.qpos[self._ball_qpos_adr : self._ball_qpos_adr + 3]
         return float(pos[0]), float(pos[1]), float(pos[2])
@@ -868,8 +922,15 @@ class Simulation(Node):
     def step_autoref_event(self) -> None:
         if self.autoref is None:
             return
+        contacts = tuple(self._pending_ball_contacts)
+        self._pending_ball_contacts.clear()
         dt = AUTOREF_STEP_FREQUENCY * self.timestep
-        commands = self.autoref.step(dt, self._get_ball_position(), self._get_player_poses())
+        commands = self.autoref.step(
+            dt,
+            self._get_ball_position(),
+            self._get_player_poses(),
+            ball_contacts=contacts,
+        )
         self._execute_autoref_commands(commands)
         state_changed = self._update_autoref_snapshot()
         self._broadcast_autoref_state(force=state_changed)

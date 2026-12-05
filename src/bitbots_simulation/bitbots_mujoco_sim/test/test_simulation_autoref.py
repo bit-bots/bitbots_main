@@ -236,3 +236,56 @@ def test_simulation_walk_in_placement_mirrors_after_switch_half(sim_1v1: Simulat
     expected_yaw2 = math.atan2(math.sin(expected_yaw + math.pi), math.cos(expected_yaw + math.pi))
     assert (x2, y2) == pytest.approx((-expected_x, -expected_y), abs=1e-4)
     assert yaw2 == pytest.approx(expected_yaw2, abs=1e-4)
+
+
+def test_simulation_detects_ball_robot_contact_in_mujoco(sim_1v1: Simulation):
+    assert sim_1v1._ball_geom_ids
+    assert sim_1v1._geom_to_player
+
+    home_robot = sim_1v1.robots[0].robot
+    away_robot = sim_1v1.robots[1].robot
+    home_robot.place_upright(-1.0, 0.0, 0.0)
+    away_robot.place_upright(3.0, 0.0, math.pi)
+
+    # Put the ball right at HOME #1's foot height/location so MuJoCo generates a contact,
+    # then at AWAY #1's foot on the next step and verify chronological order is preserved.
+    home_foot = home_robot.sensors.get("right_foot_position").data
+    sim_1v1._place_ball(float(home_foot[0]), float(home_foot[1]), 0.07)
+    sim_1v1._pending_ball_contacts.clear()
+
+    sim_1v1.step()
+    sim_1v1.step()
+    assert sim_1v1._pending_ball_contacts == [(Side.HOME, 1)]
+
+    away_foot = away_robot.sensors.get("right_foot_position").data
+    sim_1v1._place_ball(float(away_foot[0]), float(away_foot[1]), 0.07)
+    sim_1v1.step()
+    assert sim_1v1._pending_ball_contacts == [(Side.HOME, 1), (Side.AWAY, 1)]
+
+
+def test_simulation_ball_contact_attributes_throw_in_to_opponent(sim_1v1: Simulation):
+    assert sim_1v1.autoref is not None
+    sim_1v1.autoref.features = Features.BALL_OUT | Features.PLACE_BALL
+    assert sim_1v1.autoref.start_kick_off()
+    assert sim_1v1.autoref.wait_for_set_play()
+    assert sim_1v1.autoref.free_set_play()
+
+    home_robot = sim_1v1.robots[0].robot
+    away_robot = sim_1v1.robots[1].robot
+    home_robot.place_upright(-1.0, 0.0, 0.0)
+    away_robot.place_upright(2.0, 0.0, math.pi)
+
+    # Have HOME #1 physically touch the ball and step enough physics steps to deliver the contact to autoref.
+    foot_pos = home_robot.sensors.get("right_foot_position").data
+    sim_1v1._place_ball(float(foot_pos[0]), float(foot_pos[1]), 0.07)
+    for _ in range(AUTOREF_STEP_FREQUENCY):
+        sim_1v1.step()
+
+    # Now send the ball out of bounds in HOME's own half: without last-contact attribution,
+    # HOME (defending that half) would receive the throw-in; with HOME's contact, AWAY gets it.
+    sim_1v1._place_ball(-1.0, 3.3, 0.07)
+    sim_1v1.step_autoref_event()
+
+    snap = sim_1v1.autoref.snapshot()
+    assert snap.set_play == "THROW_IN"
+    assert snap.kicking_side == Side.AWAY
