@@ -22,6 +22,11 @@ from transforms3d.quaternions import qmult
 from bitbots_msgs.msg import JointCommand
 from bitbots_msgs.srv import MoveBall, SimulatorPush
 from bitbots_mujoco_sim.autoref import Autoref, AutorefConfig, GameStateSnapshot
+from bitbots_mujoco_sim.autoref_broadcaster import (
+    DEFAULT_BROADCAST_HOST,
+    DEFAULT_BROADCAST_PORT,
+    GameControllerBroadcaster,
+)
 from bitbots_mujoco_sim.autoref_gui import AutorefGui, format_hud_text
 from bitbots_mujoco_sim.game_setup import RobotMetadata, compute_robot_metadata, load_field_dimensions
 from bitbots_mujoco_sim.robot import Robot
@@ -45,6 +50,8 @@ class Simulation(Node):
         self.declare_parameter("autoref", True)
         self.declare_parameter("autoref_competition", "small_advanced")
         self.declare_parameter("autoref_auto_start", True)
+        self.declare_parameter("autoref_broadcast_host", DEFAULT_BROADCAST_HOST)
+        self.declare_parameter("autoref_broadcast_port", DEFAULT_BROADCAST_PORT)
         self.declare_parameter("robot_radius", 0.2)
 
         # These default value are oriented on some real world data in standstill.
@@ -151,6 +158,7 @@ class Simulation(Node):
         self.robot_radius: float = self.get_parameter("robot_radius").get_parameter_value().double_value
         self._autoref_auto_start: bool = self.get_parameter("autoref_auto_start").get_parameter_value().bool_value
         self.autoref: Autoref | None = None
+        self.autoref_broadcaster: GameControllerBroadcaster | None = None
         self._autoref_action_queue: queue.Queue[Callable[[Autoref], None]] = queue.Queue()
         self._last_autoref_packet: bytes | None = None
         self._last_autoref_snapshot: GameStateSnapshot | None = None
@@ -163,6 +171,9 @@ class Simulation(Node):
                 robot_metadata=robot_metadata,
                 config=AutorefConfig(competition=competition),
             )
+            broadcast_host = self.get_parameter("autoref_broadcast_host").get_parameter_value().string_value
+            broadcast_port = self.get_parameter("autoref_broadcast_port").get_parameter_value().integer_value
+            self.autoref_broadcaster = GameControllerBroadcaster(host=broadcast_host, port=broadcast_port)
             self._update_autoref_snapshot()
 
         self.imu_frame_id = self.get_parameter("imu_frame").get_parameter_value().string_value
@@ -737,17 +748,19 @@ class Simulation(Node):
             snap.kicking_side,
         )
 
-    def _update_autoref_snapshot(self) -> None:
+    def _update_autoref_snapshot(self) -> bool:
+        """Refresh the cached snapshot and log transitions; return True if key state changed."""
         if self.autoref is None:
-            return
+            return False
         raw_packet = self.autoref.control_message(packet_number=0, true_data=True)
         if raw_packet == self._last_autoref_packet:
-            return
+            return False
         self._last_autoref_packet = raw_packet
         snap = self.autoref.snapshot(true_data=True)
         prev = self._last_autoref_snapshot
         self._last_autoref_snapshot = snap
-        if prev is None or self._state_log_key(snap) != self._state_log_key(prev):
+        state_changed = prev is None or self._state_log_key(snap) != self._state_log_key(prev)
+        if state_changed:
             half = "1st half" if snap.first_half else "2nd half"
             kicking = f" ({str(snap.kicking_side).removeprefix('Side.')})" if snap.kicking_side is not None else ""
             stopped = " | STOPPED" if snap.stopped else ""
@@ -756,6 +769,20 @@ class Simulation(Node):
             self.get_logger().info(
                 f"[Autoref] {half} | {snap.phase} | {snap.state} | {snap.set_play}{kicking}{stopped} "
                 f"| Score {snap.home_score}:{snap.away_score} | {sign}{mins:02d}:{secs:02d}"
+            )
+        return state_changed
+
+    def _broadcast_autoref_state(self, *, force: bool = False) -> None:
+        if self.autoref is None or self.autoref_broadcaster is None:
+            return
+        stopped = self._last_autoref_snapshot.stopped if self._last_autoref_snapshot is not None else False
+        try:
+            self.autoref_broadcaster.maybe_send(self.time, self.autoref, stopped=stopped, force=force)
+        except OSError as exc:
+            self.get_logger().warn(
+                f"Failed to broadcast GameController packet to "
+                f"{self.autoref_broadcaster.host}:{self.autoref_broadcaster.port}: {exc}",
+                throttle_duration_sec=5.0,
             )
 
     def enqueue_autoref_action(self, action: Callable[[Autoref], None]) -> None:
@@ -774,7 +801,8 @@ class Simulation(Node):
             action(self.autoref)
             ran_any = True
         if ran_any:
-            self._update_autoref_snapshot()
+            state_changed = self._update_autoref_snapshot()
+            self._broadcast_autoref_state(force=state_changed)
 
     def step_autoref_event(self) -> None:
         if self.autoref is None:
@@ -782,7 +810,13 @@ class Simulation(Node):
         dt = AUTOREF_STEP_FREQUENCY * self.timestep
         commands = self.autoref.step(dt, self._get_ball_position(), self._get_player_poses())
         self._execute_autoref_commands(commands)
-        self._update_autoref_snapshot()
+        state_changed = self._update_autoref_snapshot()
+        self._broadcast_autoref_state(force=state_changed)
+
+    def destroy_node(self) -> bool:
+        if self.autoref_broadcaster is not None:
+            self.autoref_broadcaster.close()
+        return super().destroy_node()
 
     def publish(self, executor: Callable[["RobotSimulation"], None]) -> None:
         for robot in self.robots:
