@@ -21,7 +21,7 @@ from transforms3d.quaternions import qmult
 
 from bitbots_msgs.msg import JointCommand
 from bitbots_msgs.srv import MoveBall, SimulatorPush
-from bitbots_mujoco_sim.autoref import Autoref, AutorefConfig, GameStateSnapshot
+from bitbots_mujoco_sim.autoref import Autoref, AutorefConfig, GameStateSnapshot, PlayerPenaltyStatus
 from bitbots_mujoco_sim.autoref_broadcaster import (
     DEFAULT_BROADCAST_HOST,
     DEFAULT_BROADCAST_PORT,
@@ -157,6 +157,11 @@ class Simulation(Node):
 
         self.robot_radius: float = self.get_parameter("robot_radius").get_parameter_value().double_value
         self._autoref_auto_start: bool = self.get_parameter("autoref_auto_start").get_parameter_value().bool_value
+        self._present_players: set[tuple[Side, int]] = {
+            (robot_sim.metadata.side, robot_sim.metadata.bot_id)
+            for robot_sim in self.robots
+            if robot_sim.metadata is not None
+        }
         self.autoref: Autoref | None = None
         self.autoref_broadcaster: GameControllerBroadcaster | None = None
         self._autoref_action_queue: queue.Queue[Callable[[Autoref], None]] = queue.Queue()
@@ -345,17 +350,12 @@ class Simulation(Node):
         self._add_ball_textures(viewer.scene.server)
         self._add_body_drag(viewer.scene)
         if self.autoref is not None:
-            present_players = {
-                (robot_sim.metadata.side, robot_sim.metadata.bot_id)
-                for robot_sim in self.robots
-                if robot_sim.metadata is not None
-            }
             autoref_gui = AutorefGui(
                 viewer.scene.server.gui,
                 initial_features=self.autoref.features,
                 enqueue_action=self.enqueue_autoref_action,
                 initial_snapshot=self._last_autoref_snapshot,
-                present_players=present_players,
+                present_players=self._present_players,
             )
         viewer.run()
 
@@ -748,8 +748,32 @@ class Simulation(Node):
             snap.kicking_side,
         )
 
+    def _present_penalties(self, snap: GameStateSnapshot) -> dict[tuple[Side, int], PlayerPenaltyStatus]:
+        return {(p.side, p.player): p for p in snap.penalties if (p.side, p.player) in self._present_players}
+
+    def _log_penalty_changes(self, prev: GameStateSnapshot | None, snap: GameStateSnapshot) -> bool:
+        """Log penalty and unpenalty transitions for present players; return True if any changed."""
+        prev_penalties = self._present_penalties(prev) if prev is not None else {}
+        curr_penalties = self._present_penalties(snap)
+        changed = False
+        for key, status in curr_penalties.items():
+            old = prev_penalties.get(key)
+            if old is None or old.penalty != status.penalty:
+                side_name = str(status.side).removeprefix("Side.")
+                self.get_logger().info(
+                    f"[Autoref] Penalized {side_name} #{status.player}: "
+                    f"{status.penalty} ({status.secs_till_unpenalized}s)"
+                )
+                changed = True
+        for key, old in prev_penalties.items():
+            if key not in curr_penalties:
+                side_name = str(old.side).removeprefix("Side.")
+                self.get_logger().info(f"[Autoref] Unpenalized {side_name} #{old.player} (was {old.penalty})")
+                changed = True
+        return changed
+
     def _update_autoref_snapshot(self) -> bool:
-        """Refresh the cached snapshot and log transitions; return True if key state changed."""
+        """Refresh the cached snapshot and log transitions; return True if key state or penalties changed."""
         if self.autoref is None:
             return False
         raw_packet = self.autoref.control_message(packet_number=0, true_data=True)
@@ -770,7 +794,8 @@ class Simulation(Node):
                 f"[Autoref] {half} | {snap.phase} | {snap.state} | {snap.set_play}{kicking}{stopped} "
                 f"| Score {snap.home_score}:{snap.away_score} | {sign}{mins:02d}:{secs:02d}"
             )
-        return state_changed
+        penalties_changed = self._log_penalty_changes(prev, snap)
+        return state_changed or penalties_changed
 
     def _broadcast_autoref_state(self, *, force: bool = False) -> None:
         if self.autoref is None or self.autoref_broadcaster is None:

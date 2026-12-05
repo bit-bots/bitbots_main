@@ -7,7 +7,7 @@ import rclpy
 from ament_index_python.packages import get_package_share_directory
 from bitbots_mujoco_sim.simulation import AUTOREF_STEP_FREQUENCY, Simulation
 from bitbots_mujoco_sim.world import generate_world_xml
-from game_controller import Features, Side
+from game_controller import Features, Penalize, PenaltyCall, Side, Unpenalize
 from transforms3d.euler import euler2quat
 
 
@@ -131,3 +131,27 @@ def test_simulation_enqueued_autoref_action_runs_on_step(sim_1v1: Simulation):
     sim_1v1.step()
 
     assert sim_1v1._last_autoref_snapshot.stopped is True
+
+
+def test_simulation_logs_penalties_only_for_present_players(sim_1v1: Simulation):
+    assert sim_1v1.autoref is not None
+    assert sim_1v1.autoref.start_kick_off()
+    assert sim_1v1.autoref.wait_for_set_play()
+    assert sim_1v1.autoref.free_set_play()
+    sim_1v1._update_autoref_snapshot()
+
+    logged: list[str] = []
+    with patch.object(sim_1v1.get_logger(), "info", side_effect=logged.append):
+        # Penalizing an absent player (slot 3 in a 1v1) should not produce a penalty log.
+        assert sim_1v1.autoref.apply(Penalize(Side.HOME, 3, PenaltyCall.REQUEST_FOR_PICK_UP))
+        sim_1v1._update_autoref_snapshot()
+        assert not any("Penalized" in msg for msg in logged)
+
+        # Penalizing and unpenalizing a present player (HOME #1) logs both transitions.
+        assert sim_1v1.autoref.apply(Penalize(Side.HOME, 1, PenaltyCall.LEAVING_THE_FIELD))
+        sim_1v1._update_autoref_snapshot()
+        assert any("Penalized HOME #1: LEAVING_THE_FIELD" in msg for msg in logged)
+
+        assert sim_1v1.autoref.apply(Unpenalize(Side.HOME, 1, force=True))
+        sim_1v1._update_autoref_snapshot()
+        assert any("Unpenalized HOME #1" in msg for msg in logged)
