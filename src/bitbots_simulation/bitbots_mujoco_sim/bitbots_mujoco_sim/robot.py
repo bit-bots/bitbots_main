@@ -1,5 +1,6 @@
 import mujoco
 import numpy as np
+from transforms3d.euler import quat2euler
 
 from bitbots_mujoco_sim.camera import Camera
 from bitbots_mujoco_sim.game_setup import RobotMetadata
@@ -21,10 +22,19 @@ class Robot:
     ):
         self.index: int = index
         self.metadata: RobotMetadata | None = metadata
+        self._model = model
+        self._data = data
         self._rng = rng or np.random.default_rng()
         self.noise_config = noise_config or {}
         self.camera = Camera(model, data, name=self._get_name("head_camera"))
         self.base_body_id = model.body(self._get_name("base_link")).id
+
+        freejoint_name = self._get_name("floating_base_joint")
+        freejoint_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, freejoint_name)
+        if freejoint_id < 0 or model.jnt_type[freejoint_id] != mujoco.mjtJoint.mjJNT_FREE:
+            raise ValueError(f"MuJoCo model has no free joint named '{freejoint_name}'")
+        self.freejoint_qpos_adr: int = int(model.jnt_qposadr[freejoint_id])
+        self.freejoint_qvel_adr: int = int(model.jnt_dofadr[freejoint_id])
 
         def joint(ros_name: str) -> Joint:
             return Joint(model, data, ros_name=ros_name, name=self._get_name(ros_name))
@@ -110,6 +120,12 @@ class Robot:
     @property
     def namespace(self) -> str:
         return f"robot{self.domain}"
+
+    def get_pose_2d(self) -> tuple[float, float, float]:
+        """Return the robot's world-frame (x, y, yaw) pose."""
+        qpos = self._data.qpos[self.freejoint_qpos_adr : self.freejoint_qpos_adr + 7]
+        _, _, yaw = quat2euler(qpos[3:7])
+        return float(qpos[0]), float(qpos[1]), float(yaw)
 
 
 class RobotSensors(list[Sensor]):

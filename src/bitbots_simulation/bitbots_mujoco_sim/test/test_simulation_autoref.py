@@ -1,0 +1,122 @@
+from unittest.mock import MagicMock, patch
+
+import mujoco
+import numpy as np
+import pytest
+import rclpy
+from ament_index_python.packages import get_package_share_directory
+from bitbots_mujoco_sim.simulation import AUTOREF_STEP_FREQUENCY, Simulation
+from bitbots_mujoco_sim.world import generate_world_xml
+from game_controller import Features, Side
+from transforms3d.euler import euler2quat
+
+
+def _make_headless_sim(num_robots: str = "1:1", auto_start: bool = True) -> Simulation:
+    sim_share = get_package_share_directory("bitbots_mujoco_sim")
+    world_file = generate_world_xml(num_robots, sim_share, "piplus", 9.0, 6.0)
+    rclpy.init(
+        args=[
+            "--ros-args",
+            "-p",
+            f"world_file:={world_file}",
+            "-p",
+            f"num_robots:={num_robots}",
+            "-p",
+            f"autoref_auto_start:={str(auto_start).lower()}",
+        ]
+    )
+    try:
+        with patch("bitbots_mujoco_sim.robot.Camera", return_value=MagicMock()):
+            sim = Simulation()
+    except Exception:
+        rclpy.shutdown()
+        raise
+    sim.camera_active = False
+    return sim
+
+
+@pytest.fixture
+def sim_1v1():
+    sim = _make_headless_sim("1:1", auto_start=True)
+    try:
+        yield sim
+    finally:
+        sim.destroy_node()
+        rclpy.shutdown()
+
+
+def test_simulation_reads_ball_and_robot_poses(sim_1v1: Simulation):
+    ball_pos = sim_1v1._get_ball_position()
+    assert ball_pos[0] == pytest.approx(0.0, abs=1e-4)
+    assert ball_pos[1] == pytest.approx(0.0, abs=1e-4)
+
+    # Set Home player 1 to a known pose and verify get_pose_2d / _get_player_poses.
+    home_robot = sim_1v1.robots[0].robot
+    adr = home_robot.freejoint_qpos_adr
+    sim_1v1.data.qpos[adr : adr + 2] = (-2.0, 1.0)
+    sim_1v1.data.qpos[adr + 3 : adr + 7] = euler2quat(0.0, 0.0, 0.75)
+    mujoco.mj_forward(sim_1v1.model, sim_1v1.data)
+
+    poses = sim_1v1._get_player_poses()
+    assert (Side.HOME, 1) in poses
+    assert (Side.AWAY, 1) in poses
+    assert poses[(Side.HOME, 1)].x == pytest.approx(-2.0, abs=1e-4)
+    assert poses[(Side.HOME, 1)].y == pytest.approx(1.0, abs=1e-4)
+    assert poses[(Side.HOME, 1)].theta == pytest.approx(0.75, abs=1e-4)
+
+
+def test_simulation_autoref_place_ball_on_touchline_out(sim_1v1: Simulation):
+    assert sim_1v1.autoref is not None
+    # Disable absent-player pickup and position/motion penalties so static test robots stay unpenalized.
+    sim_1v1.autoref.features = (
+        Features.SWITCH_TO_SET
+        | Features.SWITCH_TO_PLAYING
+        | Features.BALL_OUT
+        | Features.PLACE_BALL
+        | Features.PLACE_FOR_WALK_IN
+    )
+
+    # Place robots in legal positions inside their own halves.
+    for robot_sim, x in zip(sim_1v1.robots, (-1.5, 1.5), strict=True):
+        adr = robot_sim.robot.freejoint_qpos_adr
+        sim_1v1.data.qpos[adr : adr + 2] = (x, 0.0)
+    mujoco.mj_forward(sim_1v1.model, sim_1v1.data)
+
+    # Drive past WalkInComplete -> auto_start triggers kick-off -> READY.
+    for _ in range(200):
+        sim_1v1.step_autoref_event()
+        if sim_1v1.autoref.snapshot().state == "READY":
+            break
+    assert sim_1v1.autoref.snapshot().state == "READY"
+
+    # Nudge Home player 1 after the grace window so SWITCH_TO_SET fires, then advance into PLAYING.
+    for step_idx in range(350):
+        if step_idx == 110:
+            adr = sim_1v1.robots[0].robot.freejoint_qpos_adr
+            sim_1v1.data.qpos[adr] += 0.05
+        sim_1v1.step_autoref_event()
+        if sim_1v1.autoref.snapshot().state == "PLAYING":
+            break
+    assert sim_1v1.autoref.snapshot().state == "PLAYING"
+
+    # Move ball across the +y touchline with non-zero velocity; autoref should call THROW_IN and snap it back.
+    sim_1v1.data.qpos[sim_1v1._ball_qpos_adr : sim_1v1._ball_qpos_adr + 3] = (1.2, 3.3, 0.07)
+    sim_1v1.data.qvel[sim_1v1._ball_qvel_adr : sim_1v1._ball_qvel_adr + 6] = (2.0, 1.0, 0.0, 0.0, 0.0, 0.0)
+    sim_1v1.step_autoref_event()
+
+    snap = sim_1v1.autoref.snapshot()
+    assert snap.set_play == "THROW_IN"
+    assert snap.stopped is True
+    x, y, z = sim_1v1._get_ball_position()
+    assert x == pytest.approx(1.2, abs=1e-3)
+    assert y == pytest.approx(2.975, abs=1e-3)
+    assert z == pytest.approx(0.07, abs=1e-3)
+    assert np.allclose(sim_1v1.data.qvel[sim_1v1._ball_qvel_adr : sim_1v1._ball_qvel_adr + 6], 0.0)
+
+
+def test_simulation_step_runs_autoref_on_schedule(sim_1v1: Simulation):
+    assert sim_1v1.autoref is not None
+    # Run AUTOREF_STEP_FREQUENCY physics steps and verify the autoref stepped without error.
+    for _ in range(AUTOREF_STEP_FREQUENCY):
+        sim_1v1.step()
+    assert sim_1v1._last_autoref_snapshot is not None

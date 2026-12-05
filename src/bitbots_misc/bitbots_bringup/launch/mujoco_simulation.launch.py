@@ -97,6 +97,7 @@ def launch_setup(context):
     robot_type = str(LaunchConfiguration("robot_type").perform(context))
     field_name = LaunchConfiguration("fieldname").perform(context)
     use_web = LaunchConfiguration("web").perform(context).lower() == "true"
+    use_autoref = LaunchConfiguration("autoref").perform(context).lower() == "true"
     start_teamplayer = LaunchConfiguration("teamplayer").perform(context).lower() == "true"
     package_share = get_package_share_directory("bitbots_mujoco_sim")
     blackboard_share = get_package_share_directory("bitbots_parameter_blackboard")
@@ -145,6 +146,7 @@ def launch_setup(context):
                     "web": use_web,
                     "fieldname": field_name,
                     "num_robots": num_robots_spec,
+                    "autoref": use_autoref,
                 }
             ],
         ),
@@ -236,6 +238,11 @@ def generate_launch_description():
             "web",
             default_value="true",
             description="Use web-based mjviser viewer instead of the native MuJoCo viewer",
+        ),
+        DeclareLaunchArgument(
+            "autoref",
+            default_value="true",
+            description="Run the automatic referee inside the simulation",
         ),
     ]
 
