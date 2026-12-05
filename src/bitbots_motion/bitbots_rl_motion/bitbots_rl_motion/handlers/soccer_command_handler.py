@@ -237,7 +237,7 @@ class SoccerCommandHandler(Handler):
             if self._node._robot_state_handler.is_kickable():
                 self._wait_for_controllable = False
             else:
-                self._node.get_logger().warn("Waiting for robot to be controllable before starting kick...")
+                self._node.get_logger().debug("Waiting for robot to be controllable before starting kick...")
                 self._node.get_clock().sleep_for(Duration(seconds=0.02))
 
         # Warm start: run the policy with a defined command so it can settle into a
@@ -290,7 +290,7 @@ class SoccerCommandHandler(Handler):
             post_kick_stand_end = self._node.get_clock().now() + Duration(seconds=self._post_kick_command_duration)
             while self._node.get_clock().now() < post_kick_stand_end:
                 remaining = (post_kick_stand_end - self._node.get_clock().now()).nanoseconds / 1e9
-                self._node.get_logger().warn(f"Post-kick stand active remaining {remaining:.2f} s")
+                self._node.get_logger().debug(f"Post-kick stand active remaining {remaining:.2f} s")
                 feedback.time_remaining = max(0.0, remaining)
                 goal_handle.publish_feedback(feedback)
                 self._node.get_clock().sleep_for(Duration(seconds=0.05))
@@ -303,7 +303,7 @@ class SoccerCommandHandler(Handler):
             )
             while self._node.get_clock().now() < post_stabilization_stop_end:
                 remaining = (post_stabilization_stop_end - self._node.get_clock().now()).nanoseconds / 1e9
-                self._node.get_logger().warn(f"Post-stabilization stop active remaining {remaining:.2f} s")
+                self._node.get_logger().debug(f"Post-stabilization stop active remaining {remaining:.2f} s")
                 feedback.time_remaining = max(0.0, remaining)
                 goal_handle.publish_feedback(feedback)
                 self._node.get_clock().sleep_for(Duration(seconds=0.05))
