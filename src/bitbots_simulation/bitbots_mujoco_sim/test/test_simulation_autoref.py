@@ -120,3 +120,14 @@ def test_simulation_step_runs_autoref_on_schedule(sim_1v1: Simulation):
     for _ in range(AUTOREF_STEP_FREQUENCY):
         sim_1v1.step()
     assert sim_1v1._last_autoref_snapshot is not None
+
+
+def test_simulation_enqueued_autoref_action_runs_on_step(sim_1v1: Simulation):
+    assert sim_1v1.autoref is not None
+    assert sim_1v1._last_autoref_snapshot is not None
+    assert sim_1v1._last_autoref_snapshot.stopped is False
+
+    sim_1v1.enqueue_autoref_action(lambda autoref: autoref.stop_play())
+    sim_1v1.step()
+
+    assert sim_1v1._last_autoref_snapshot.stopped is True

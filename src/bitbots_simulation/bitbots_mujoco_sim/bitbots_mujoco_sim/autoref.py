@@ -14,6 +14,7 @@ from game_controller import (
     CompetitionParams,
     Features,
     FieldDimensions,
+    FreeSetPlay,
     GameController,
     Params,
     PlayerPose,
@@ -25,6 +26,7 @@ from game_controller import (
     StopPlay,
     SwitchHalf,
     TeamParams,
+    WaitForSetPlay,
 )
 from game_controller_hsl.data.game_control_data import (
     GAME_CONTROLLER_STRUCT_HEADER,
@@ -271,6 +273,14 @@ class Autoref:
         """Start the scheduled kick-off (switching Initial/Timeout -> Ready)."""
         kick_side = side if side is not None else self.snapshot().kicking_side
         return self.gc.apply(StartSetPlay(SetPlay.KICK_OFF, side=kick_side), source=ActionSource.USER)
+
+    def wait_for_set_play(self) -> bool:
+        """Switch from Ready to Set."""
+        return self.gc.apply(WaitForSetPlay(), source=ActionSource.USER)
+
+    def free_set_play(self) -> bool:
+        """Switch from Set to Playing."""
+        return self.gc.apply(FreeSetPlay(), source=ActionSource.USER)
 
     def stop_play(self) -> bool:
         """Stop play (referee stop)."""

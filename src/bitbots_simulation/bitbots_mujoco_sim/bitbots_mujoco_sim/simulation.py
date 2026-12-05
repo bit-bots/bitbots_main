@@ -1,3 +1,4 @@
+import queue
 import re
 import time
 from collections.abc import Callable
@@ -21,6 +22,7 @@ from transforms3d.quaternions import qmult
 from bitbots_msgs.msg import JointCommand
 from bitbots_msgs.srv import MoveBall, SimulatorPush
 from bitbots_mujoco_sim.autoref import Autoref, AutorefConfig, GameStateSnapshot
+from bitbots_mujoco_sim.autoref_gui import AutorefGui, format_hud_text
 from bitbots_mujoco_sim.game_setup import RobotMetadata, compute_robot_metadata, load_field_dimensions
 from bitbots_mujoco_sim.robot import Robot
 from bitbots_mujoco_sim.world import generate_world_xml, parse_num_robots
@@ -149,6 +151,7 @@ class Simulation(Node):
         self.robot_radius: float = self.get_parameter("robot_radius").get_parameter_value().double_value
         self._autoref_auto_start: bool = self.get_parameter("autoref_auto_start").get_parameter_value().bool_value
         self.autoref: Autoref | None = None
+        self._autoref_action_queue: queue.Queue[Callable[[Autoref], None]] = queue.Queue()
         self._last_autoref_packet: bytes | None = None
         self._last_autoref_snapshot: GameStateSnapshot | None = None
         if self.get_parameter("autoref").get_parameter_value().bool_value:
@@ -173,6 +176,7 @@ class Simulation(Node):
             {"frequency": 32, "handler": lambda: self.publish(lambda robot: robot.publish_camera_event())},
         ]
         if self.autoref is not None:
+            self.early_events.append({"frequency": 1, "handler": self._drain_autoref_actions})
             self.events.append({"frequency": AUTOREF_STEP_FREQUENCY, "handler": self.step_autoref_event})
 
     def _apply_jersey_overrides(self) -> None:
@@ -271,7 +275,17 @@ class Simulation(Node):
                     start_time = time.perf_counter()
                     self.step()
                     if self.step_number % 16 == 0:  # approx 30 fps
-                        view.set_texts((None, mujoco.mjtGridPos.mjGRID_TOPLEFT, f"RTF: {self.measured_rtf:.2f}x", ""))
+                        texts = [(None, mujoco.mjtGridPos.mjGRID_TOPLEFT, f"RTF: {self.measured_rtf:.2f}x", "")]
+                        if self._last_autoref_snapshot is not None:
+                            texts.append(
+                                (
+                                    None,
+                                    mujoco.mjtGridPos.mjGRID_TOPRIGHT,
+                                    format_hud_text(self._last_autoref_snapshot),
+                                    "",
+                                )
+                            )
+                        view.set_texts(texts)
                     view.sync(state_only=True)
                     stop_time = time.perf_counter()
                     elapsed = stop_time - start_time
@@ -300,11 +314,15 @@ class Simulation(Node):
         # instead of racing with mj_step (mirrors the reset/move_ball early events).
         self.early_events.append({"frequency": 1, "handler": self._apply_drag_targets})
 
+        autoref_gui: AutorefGui | None = None
+
         def render(scene) -> None:
             # Default mjviser rendering: push the latest MuJoCo state to the scene.
             scene.update_from_mjdata(self.data)
             # Then keep our textured ball overlays in sync with the simulated balls.
             self._update_ball_overlays(scene)
+            if autoref_gui is not None:
+                autoref_gui.update(self._last_autoref_snapshot)
 
         viewer = Viewer(
             self.model,
@@ -315,6 +333,19 @@ class Simulation(Node):
         self._add_field_textures(viewer.scene.server)
         self._add_ball_textures(viewer.scene.server)
         self._add_body_drag(viewer.scene)
+        if self.autoref is not None:
+            present_players = {
+                (robot_sim.metadata.side, robot_sim.metadata.bot_id)
+                for robot_sim in self.robots
+                if robot_sim.metadata is not None
+            }
+            autoref_gui = AutorefGui(
+                viewer.scene.server.gui,
+                initial_features=self.autoref.features,
+                enqueue_action=self.enqueue_autoref_action,
+                initial_snapshot=self._last_autoref_snapshot,
+                present_players=present_players,
+            )
         viewer.run()
 
     def _add_field_textures(self, server) -> None:
@@ -726,6 +757,24 @@ class Simulation(Node):
                 f"[Autoref] {half} | {snap.phase} | {snap.state} | {snap.set_play}{kicking}{stopped} "
                 f"| Score {snap.home_score}:{snap.away_score} | {sign}{mins:02d}:{secs:02d}"
             )
+
+    def enqueue_autoref_action(self, action: Callable[[Autoref], None]) -> None:
+        """Schedule a callback to run on the simulation thread that owns the GameController."""
+        self._autoref_action_queue.put(action)
+
+    def _drain_autoref_actions(self) -> None:
+        if self.autoref is None:
+            return
+        ran_any = False
+        while True:
+            try:
+                action = self._autoref_action_queue.get_nowait()
+            except queue.Empty:
+                break
+            action(self.autoref)
+            ran_any = True
+        if ran_any:
+            self._update_autoref_snapshot()
 
     def step_autoref_event(self) -> None:
         if self.autoref is None:
