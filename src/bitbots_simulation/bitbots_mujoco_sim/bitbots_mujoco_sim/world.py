@@ -6,6 +6,11 @@ to place robots for a team versus team setup. Instead of encoding the placement
 in the template, we parse the template, drop the ``<replicate>`` element and
 insert one ``<frame>`` per robot so that every robot can be positioned
 individually.
+
+Note: This module is imported directly by ``mujoco_simulation.launch.py``. Keep
+its imports lightweight to avoid slowing down launch startup; put helpers that
+need heavier dependencies (such as ``mujoco`` or ``game_controller``) in
+``game_setup.py`` instead.
 """
 
 import tempfile

@@ -19,8 +19,9 @@ from transforms3d.quaternions import qmult
 
 from bitbots_msgs.msg import JointCommand
 from bitbots_msgs.srv import MoveBall, SimulatorPush
+from bitbots_mujoco_sim.game_setup import RobotMetadata, compute_robot_metadata, load_field_dimensions
 from bitbots_mujoco_sim.robot import Robot
-from bitbots_mujoco_sim.world import generate_world_xml
+from bitbots_mujoco_sim.world import generate_world_xml, parse_num_robots
 
 BALL_JOINT_NAME = "ball-root"
 
@@ -34,6 +35,7 @@ class Simulation(Node):
         self.declare_parameter("use_namespace", True)
         self.declare_parameter("web", False)
         self.declare_parameter("fieldname", "hsl_kid")
+        self.declare_parameter("num_robots", "1")
 
         # These default value are oriented on some real world data in standstill.
         # They are a bit worse than what was observed there.
@@ -53,6 +55,10 @@ class Simulation(Node):
         self.declare_parameter("camera_optical_frame", "zed_left_camera_optical_frame")
 
         self.package_path = get_package_share_directory("bitbots_mujoco_sim")
+        self.field_name: str = self.get_parameter("fieldname").get_parameter_value().string_value
+        self.teams: tuple[int, int] = parse_num_robots(
+            self.get_parameter("num_robots").get_parameter_value().string_value
+        )
         world_file = self.get_parameter("world_file").get_parameter_value().string_value
         if not world_file:
             world_file = self._generate_default_world()
@@ -77,6 +83,18 @@ class Simulation(Node):
         self.model: mujoco.MjModel = mujoco.MjModel.from_xml_path(world_file)
         self._apply_jersey_overrides()
         self.data: mujoco.MjData = mujoco.MjData(self.model)
+        self.field_dimensions = load_field_dimensions(self.field_name, self.model)
+        robot_indices = self._find_robot_indices()
+        robot_metadata = compute_robot_metadata(
+            self.teams,
+            self.field_dimensions.length,
+            self.field_dimensions.width,
+        )
+        if len(robot_indices) != len(robot_metadata):
+            raise ValueError(
+                f"World XML contains {len(robot_indices)} robot(s), "
+                f"but num_robots={self.teams} expects {len(robot_metadata)}"
+            )
         self.robots: list[RobotSimulation] = [
             RobotSimulation(
                 self,
@@ -93,9 +111,10 @@ class Simulation(Node):
                         "orientation_bias_stddev": self.orientation_bias_stddev,
                     },
                     rng=self._rng,
+                    metadata=meta,
                 ),
             )
-            for idx in self._find_robot_indices()
+            for idx, meta in zip(robot_indices, robot_metadata, strict=True)
         ]
 
         self._apply_home_keyframe()
@@ -181,14 +200,13 @@ class Simulation(Node):
         mujoco.mj_forward(self.model, self.data)
 
     def _generate_default_world(self) -> str:
-        field_name = self.get_parameter("fieldname").get_parameter_value().string_value
         blackboard_share = get_package_share_directory("bitbots_parameter_blackboard")
-        field_config_path = Path(blackboard_share) / "config" / "fields" / field_name / "config.yaml"
+        field_config_path = Path(blackboard_share) / "config" / "fields" / self.field_name / "config.yaml"
         with open(field_config_path) as field_config_file:
             field_config = yaml.safe_load(field_config_file)
             field_size = field_config["parameter_blackboard"]["ros__parameters"]["field"]["size"]
 
-        return str(generate_world_xml((1, 0), self.package_path, "piplus", field_size["x"], field_size["y"]))
+        return str(generate_world_xml(self.teams, self.package_path, "piplus", field_size["x"], field_size["y"]))
 
     def _find_robot_indices(self) -> list[int]:
         """Find all robot instances by looking for bodies named 'robot_<index>_base_link'."""
@@ -652,6 +670,10 @@ class RobotSimulation:
     @property
     def namespace(self) -> str:
         return self.robot.namespace
+
+    @property
+    def metadata(self) -> RobotMetadata | None:
+        return self.robot.metadata
 
     def joint_command_callback(self, command: JointCommand) -> None:
         if not command.joint_names:

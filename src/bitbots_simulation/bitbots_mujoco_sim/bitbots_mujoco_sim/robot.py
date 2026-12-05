@@ -2,6 +2,7 @@ import mujoco
 import numpy as np
 
 from bitbots_mujoco_sim.camera import Camera
+from bitbots_mujoco_sim.game_setup import RobotMetadata
 from bitbots_mujoco_sim.joint import Joint
 from bitbots_mujoco_sim.sensor import NoisySensor, QuaternionNoisySensor, Sensor
 
@@ -16,8 +17,10 @@ class Robot:
         index: int = 0,
         noise_config: dict[str, float] | None = None,
         rng: np.random.Generator | None = None,
+        metadata: RobotMetadata | None = None,
     ):
         self.index: int = index
+        self.metadata: RobotMetadata | None = metadata
         self._rng = rng or np.random.default_rng()
         self.noise_config = noise_config or {}
         self.camera = Camera(model, data, name=self._get_name("head_camera"))

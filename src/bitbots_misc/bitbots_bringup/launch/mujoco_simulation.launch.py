@@ -139,7 +139,14 @@ def launch_setup(context):
             name="sim_interface",
             output="screen",
             emulate_tty=True,
-            parameters=[{"world_file": str(world_file), "web": use_web}],
+            parameters=[
+                {
+                    "world_file": str(world_file),
+                    "web": use_web,
+                    "fieldname": field_name,
+                    "num_robots": num_robots_spec,
+                }
+            ],
         ),
     )
 
