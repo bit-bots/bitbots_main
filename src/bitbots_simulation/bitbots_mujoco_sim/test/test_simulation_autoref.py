@@ -1,3 +1,4 @@
+import math
 from unittest.mock import MagicMock, patch
 
 import mujoco
@@ -7,8 +8,8 @@ import rclpy
 from ament_index_python.packages import get_package_share_directory
 from bitbots_mujoco_sim.simulation import AUTOREF_STEP_FREQUENCY, Simulation
 from bitbots_mujoco_sim.world import generate_world_xml
-from game_controller import Features, Penalize, PenaltyCall, Side, Unpenalize
-from transforms3d.euler import euler2quat
+from game_controller import Features, FinishHalf, Penalize, PenaltyCall, Side, Unpenalize
+from transforms3d.euler import euler2quat, quat2euler
 
 
 def _make_headless_sim(num_robots: str = "1:1", auto_start: bool = True) -> Simulation:
@@ -155,3 +156,83 @@ def test_simulation_logs_penalties_only_for_present_players(sim_1v1: Simulation)
         assert sim_1v1.autoref.apply(Unpenalize(Side.HOME, 1, force=True))
         sim_1v1._update_autoref_snapshot()
         assert any("Unpenalized HOME #1" in msg for msg in logged)
+
+
+def test_place_upright_resets_fallen_robot_pose_and_velocities(sim_1v1: Simulation):
+    robot = sim_1v1.robots[0].robot
+    adr = robot.freejoint_qpos_adr
+    vel_adr = robot.freejoint_qvel_adr
+
+    # Simulate a tipped-over, fast-moving robot with non-zero joint angles.
+    sim_1v1.data.qpos[adr : adr + 3] = (2.0, -1.0, 0.15)
+    sim_1v1.data.qpos[adr + 3 : adr + 7] = euler2quat(1.2, 0.8, -0.5)
+    sim_1v1.data.qvel[vel_adr : vel_adr + 6] = (1.5, -2.0, 0.5, 0.3, -0.4, 0.7)
+    first_joint = robot.joints[0]
+    sim_1v1.data.qpos[int(first_joint.joint_instance.qposadr[0])] = 0.9
+    sim_1v1.data.qvel[int(first_joint.joint_instance.dofadr[0])] = 2.0
+
+    robot.place_upright(-1.5, 2.0, 0.75)
+
+    x, y, yaw = robot.get_pose_2d()
+    roll, pitch, _ = quat2euler(sim_1v1.data.qpos[adr + 3 : adr + 7])
+    assert x == pytest.approx(-1.5, abs=1e-5)
+    assert y == pytest.approx(2.0, abs=1e-5)
+    assert sim_1v1.data.qpos[adr + 2] == pytest.approx(float(sim_1v1.model.qpos0[adr + 2]), abs=1e-5)
+    assert roll == pytest.approx(0.0, abs=1e-5)
+    assert pitch == pytest.approx(0.0, abs=1e-5)
+    assert yaw == pytest.approx(0.75, abs=1e-5)
+    assert np.allclose(sim_1v1.data.qvel[vel_adr : vel_adr + 6], 0.0)
+    assert sim_1v1.data.qpos[int(first_joint.joint_instance.qposadr[0])] == pytest.approx(
+        float(sim_1v1.model.qpos0[int(first_joint.joint_instance.qposadr[0])]), abs=1e-5
+    )
+    assert sim_1v1.data.qvel[int(first_joint.joint_instance.dofadr[0])] == pytest.approx(0.0, abs=1e-5)
+
+
+def test_simulation_executes_place_player_on_penalty(sim_1v1: Simulation):
+    assert sim_1v1.autoref is not None
+    assert sim_1v1.autoref.start_kick_off()
+    assert sim_1v1.autoref.wait_for_set_play()
+    assert sim_1v1.autoref.free_set_play()
+
+    # Put HOME #1 inside the field, then leave the field beyond the carpet to trigger a penalty + PlacePlayer.
+    home_robot = sim_1v1.robots[0].robot
+    home_robot.place_upright(-1.0, 0.5, 0.0)
+    sim_1v1.step_autoref_event()
+
+    # Move outside the carpet (+y > width/2 + border_strip_width = 4.0).
+    home_robot.place_upright(-1.0, 4.5, 0.0)
+    sim_1v1.step_autoref_event()
+
+    snap = sim_1v1.autoref.snapshot()
+    assert any(p.side == Side.HOME and p.player == 1 and p.penalty == "LEAVING_THE_FIELD" for p in snap.penalties)
+    # Autoref places penalized HOME #1 at the edge of the carpet in HOME's half (x < 0), facing inward (-pi/2).
+    x, y, yaw = home_robot.get_pose_2d()
+    assert x < 0.0
+    assert y == pytest.approx(3.8, abs=0.1)
+    assert yaw == pytest.approx(-math.pi / 2.0, abs=1e-3)
+
+
+def test_simulation_walk_in_placement_mirrors_after_switch_half(sim_1v1: Simulation):
+    assert sim_1v1.autoref is not None
+    home_meta = sim_1v1.robots[0].metadata
+    assert home_meta is not None
+    expected_x, expected_y, expected_yaw = home_meta.walk_in_pose
+
+    # 1st half: walk-in places HOME #1 at its initial walk_in_pose.
+    sim_1v1._place_player_for_walk_in(Side.HOME, 1)
+    x, y, yaw = sim_1v1.robots[0].robot.get_pose_2d()
+    assert (x, y) == pytest.approx((expected_x, expected_y), abs=1e-4)
+    assert yaw == pytest.approx(expected_yaw, abs=1e-4)
+
+    # Enter PLAYING, finish 1st half, and switch to 2nd half (sides swap so HOME defends +x).
+    assert sim_1v1.autoref.start_kick_off()
+    assert sim_1v1.autoref.wait_for_set_play()
+    assert sim_1v1.autoref.free_set_play()
+    assert sim_1v1.autoref.apply(FinishHalf())
+    assert sim_1v1.autoref.switch_half()
+
+    sim_1v1._place_player_for_walk_in(Side.HOME, 1)
+    x2, y2, yaw2 = sim_1v1.robots[0].robot.get_pose_2d()
+    expected_yaw2 = math.atan2(math.sin(expected_yaw + math.pi), math.cos(expected_yaw + math.pi))
+    assert (x2, y2) == pytest.approx((-expected_x, -expected_y), abs=1e-4)
+    assert yaw2 == pytest.approx(expected_yaw2, abs=1e-4)

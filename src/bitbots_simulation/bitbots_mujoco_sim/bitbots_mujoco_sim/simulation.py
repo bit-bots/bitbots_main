@@ -1,3 +1,4 @@
+import math
 import queue
 import re
 import time
@@ -157,11 +158,12 @@ class Simulation(Node):
 
         self.robot_radius: float = self.get_parameter("robot_radius").get_parameter_value().double_value
         self._autoref_auto_start: bool = self.get_parameter("autoref_auto_start").get_parameter_value().bool_value
-        self._present_players: set[tuple[Side, int]] = {
-            (robot_sim.metadata.side, robot_sim.metadata.bot_id)
+        self._robots_by_player: dict[tuple[Side, int], RobotSimulation] = {
+            (robot_sim.metadata.side, robot_sim.metadata.bot_id): robot_sim
             for robot_sim in self.robots
             if robot_sim.metadata is not None
         }
+        self._present_players: set[tuple[Side, int]] = set(self._robots_by_player.keys())
         self.autoref: Autoref | None = None
         self.autoref_broadcaster: GameControllerBroadcaster | None = None
         self._autoref_action_queue: queue.Queue[Callable[[Autoref], None]] = queue.Queue()
@@ -726,14 +728,48 @@ class Simulation(Node):
         self.data.qvel[self._ball_qvel_adr : self._ball_qvel_adr + 6] = 0.0
         mujoco.mj_forward(self.model, self.data)
 
+    def _place_player(self, side: Side, player: int, x: float, y: float, theta: float) -> None:
+        robot_sim = self._robots_by_player.get((side, player))
+        if robot_sim is None:
+            self.get_logger().warn(f"[Autoref] Cannot place absent player {side} #{player}")
+            return
+        robot_sim.robot.place_upright(x, y, theta)
+
+    def _place_player_for_walk_in(self, side: Side, player: int) -> None:
+        robot_sim = self._robots_by_player.get((side, player))
+        if robot_sim is None or robot_sim.metadata is None:
+            self.get_logger().warn(f"[Autoref] Cannot place absent player {side} #{player} for walk-in")
+            return
+        x, y, yaw = robot_sim.metadata.walk_in_pose
+        # Walk-in poses are generated for the first half (HOME defending -x). Mirror across
+        # the field origin whenever sides have been swapped so HOME defends +x ("left" goal).
+        if self.autoref is not None and self.autoref.snapshot(true_data=True).home_defends_left_goal:
+            x = -x
+            y = -y
+            yaw = math.atan2(math.sin(yaw + math.pi), math.cos(yaw + math.pi))
+        robot_sim.robot.place_upright(x, y, yaw)
+        side_name = str(side).removeprefix("Side.")
+        self.get_logger().info(f"[Autoref] PlaceForWalkIn {side_name} #{player} -> ({x:.2f}, {y:.2f}, {yaw:.2f})")
+
     def _execute_autoref_commands(self, commands: list[Command]) -> None:
         for command in commands:
             if isinstance(command, Command.PlaceBall):
                 self._place_ball(command.x, command.y, command.z)
                 self.get_logger().info(f"[Autoref] PlaceBall ({command.x:.2f}, {command.y:.2f}, {command.z:.2f})")
+            elif isinstance(command, Command.PlacePlayer):
+                self._place_player(command.side, command.player, command.x, command.y, command.theta)
+                side_name = str(command.side).removeprefix("Side.")
+                self.get_logger().info(
+                    f"[Autoref] PlacePlayer {side_name} #{command.player} -> "
+                    f"({command.x:.2f}, {command.y:.2f}, {command.theta:.2f})"
+                )
+            elif isinstance(command, Command.PlaceForWalkIn):
+                self._place_player_for_walk_in(command.side, command.player)
             elif isinstance(command, Command.WalkInComplete):
                 if self._autoref_auto_start and self.autoref is not None and self.autoref.start_kick_off():
                     self.get_logger().info("[Autoref] Walk-in complete; started kick-off")
+            else:
+                self.get_logger().warn(f"[Autoref] Unhandled command: {command!r}")
 
     @staticmethod
     def _state_log_key(snap: GameStateSnapshot) -> tuple:

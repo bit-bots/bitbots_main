@@ -1,6 +1,6 @@
 import mujoco
 import numpy as np
-from transforms3d.euler import quat2euler
+from transforms3d.euler import euler2quat, quat2euler
 
 from bitbots_mujoco_sim.camera import Camera
 from bitbots_mujoco_sim.game_setup import RobotMetadata
@@ -126,6 +126,24 @@ class Robot:
         qpos = self._data.qpos[self.freejoint_qpos_adr : self.freejoint_qpos_adr + 7]
         _, _, yaw = quat2euler(qpos[3:7])
         return float(qpos[0]), float(qpos[1]), float(yaw)
+
+    def place_upright(self, x: float, y: float, theta: float) -> None:
+        """Teleport the robot upright to (x, y, theta) in its standing pose with zero velocity."""
+        standing_z = float(self._model.qpos0[self.freejoint_qpos_adr + 2])
+        self._data.qpos[self.freejoint_qpos_adr : self.freejoint_qpos_adr + 3] = (x, y, standing_z)
+        self._data.qpos[self.freejoint_qpos_adr + 3 : self.freejoint_qpos_adr + 7] = euler2quat(0.0, 0.0, theta)
+        self._data.qvel[self.freejoint_qvel_adr : self.freejoint_qvel_adr + 6] = 0.0
+        self._data.xfrc_applied[self.base_body_id] = 0.0
+
+        for joint in self.joints:
+            qpos_adr = int(joint.joint_instance.qposadr[0])
+            dof_adr = int(joint.joint_instance.dofadr[0])
+            upright_q = float(self._model.qpos0[qpos_adr])
+            self._data.qpos[qpos_adr] = upright_q
+            self._data.qvel[dof_adr] = 0.0
+            self._data.ctrl[joint.actuator_instance.id] = upright_q
+
+        mujoco.mj_forward(self._model, self._data)
 
 
 class RobotSensors(list[Sensor]):
