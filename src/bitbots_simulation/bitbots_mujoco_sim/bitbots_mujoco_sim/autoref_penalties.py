@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, field
 from enum import Enum, IntFlag
+from typing import Any
 
 from game_controller import Command, FieldDimensions, Side
 
@@ -102,6 +103,11 @@ def canonical_player_pair(p1: tuple[Side, int], p2: tuple[Side, int]) -> tuple[t
     return (p1, p2) if k1 <= k2 else (p2, p1)
 
 
+def _player_label(player_key: tuple[Side, int]) -> str:
+    side, player = player_key
+    return f"{str(side).removeprefix('Side.')} #{player}"
+
+
 class PenaltyDetectorManager:
     """Coordinates toggleable simulator-side penalty detectors on each autoref tick."""
 
@@ -109,11 +115,21 @@ class PenaltyDetectorManager:
         self,
         field_dimensions: FieldDimensions,
         features: SimAutorefFeatures = SimAutorefFeatures.ALL,
+        logger: Any | None = None,
     ):
         self.field = field_dimensions
         self._features = SimAutorefFeatures(features)
+        self._logger = logger
         self._was_fallen: dict[tuple[Side, int], bool] = {}
         self._getup_grace_remaining: dict[tuple[Side, int], float] = {}
+
+    def _log_debug(self, message: str) -> None:
+        if self._logger is not None:
+            self._logger.debug(message)
+
+    def _log_info(self, message: str) -> None:
+        if self._logger is not None:
+            self._logger.info(message)
 
     @property
     def features(self) -> SimAutorefFeatures:
@@ -123,8 +139,11 @@ class PenaltyDetectorManager:
     def features(self, value: SimAutorefFeatures) -> None:
         new_features = SimAutorefFeatures(value)
         disabled = self._features & ~new_features
+        if new_features != self._features:
+            self._log_info(f"[Autoref] Updated sim penalty features: {new_features!r}")
         self._features = new_features
         if disabled:
+            self._log_debug(f"[Autoref] Resetting disabled sim penalty detectors: {disabled!r}")
             self._reset_disabled_detectors(disabled)
 
     def _reset_disabled_detectors(self, disabled: SimAutorefFeatures) -> None:
@@ -144,13 +163,43 @@ class PenaltyDetectorManager:
                 else:
                     self._was_fallen[key] = False
                     self._getup_grace_remaining[key] = max(0.0, self._getup_grace_remaining.get(key, 0.0) - dt)
+                    self._log_debug(
+                        f"[Autoref] Observed upright recovery: {_player_label(key)} "
+                        f"(tilt={state.tilt_angle:.2f} rad, z={state.z:.2f} m)"
+                    )
             elif state.is_fallen:
                 self._was_fallen[key] = True
                 self._getup_grace_remaining[key] = GETUP_GRACE_DURATION_S
+                self._log_debug(
+                    f"[Autoref] Observed fall: {_player_label(key)} "
+                    f"(tilt={state.tilt_angle:.2f} rad, z={state.z:.2f} m)"
+                )
             else:
                 remaining = self._getup_grace_remaining.get(key, 0.0)
                 if remaining > 0.0:
-                    self._getup_grace_remaining[key] = max(0.0, remaining - dt)
+                    new_remaining = max(0.0, remaining - dt)
+                    self._getup_grace_remaining[key] = new_remaining
+                    if new_remaining == 0.0:
+                        self._log_debug(f"[Autoref] Get-up grace window ended: {_player_label(key)}")
+
+    def _log_contact_observations(self, contacts: StepContacts) -> None:
+        if self._logger is None:
+            return
+        if contacts.ball_arm_contacts:
+            details = ", ".join(
+                f"{_player_label(key)}@({pos[0]:.2f},{pos[1]:.2f},{pos[2]:.2f})"
+                for key, pos in contacts.ball_arm_contacts.items()
+            )
+            self._log_debug(f"[Autoref] Observed ball-arm contact: {details}")
+        if contacts.goal_contacts:
+            players = ", ".join(_player_label(key) for key in contacts.goal_contacts)
+            self._log_debug(f"[Autoref] Observed goal contact: {players}")
+        if contacts.opponent_contacts:
+            pairs = ", ".join(
+                f"{_player_label(p1)}<->{_player_label(p2)} ({force:.1f} N)"
+                for (p1, p2), force in contacts.opponent_contacts.items()
+            )
+            self._log_debug(f"[Autoref] Observed opponent contact: {pairs}")
 
     def is_fallen(self, player_key: tuple[Side, int]) -> bool:
         """Return whether the player is currently considered fallen (with upright hysteresis)."""
@@ -171,5 +220,6 @@ class PenaltyDetectorManager:
     ) -> list[Command]:
         """Run all enabled simulator-side penalty detectors for one autoref tick."""
         self._update_fall_tracking(dt, robot_states)
-        _ = (autoref, snapshot, ball_pos, contacts)
+        self._log_contact_observations(contacts)
+        _ = (autoref, snapshot, ball_pos)
         return []

@@ -60,7 +60,7 @@ class Simulation(Node):
     """Manages the MuJoCo simulation state and its components."""
 
     def __init__(self):
-        super().__init__("sim_interface")
+        super().__init__("sim_interface", enable_logger_service=True)
         self.declare_parameter("world_file", "")
         self.declare_parameter("use_namespace", True)
         self.declare_parameter("web", False)
@@ -226,7 +226,7 @@ class Simulation(Node):
                 robot_metadata=robot_metadata,
                 config=AutorefConfig(competition=competition),
             )
-            self.penalty_detectors = PenaltyDetectorManager(self.field_dimensions)
+            self.penalty_detectors = PenaltyDetectorManager(self.field_dimensions, logger=self.get_logger())
             broadcast_host = self.get_parameter("autoref_broadcast_host").get_parameter_value().string_value
             broadcast_port = self.get_parameter("autoref_broadcast_port").get_parameter_value().integer_value
             self.autoref_broadcaster = GameControllerBroadcaster(host=broadcast_host, port=broadcast_port)
@@ -1032,7 +1032,12 @@ class Simulation(Node):
             return
         stopped = self._last_autoref_snapshot.stopped if self._last_autoref_snapshot is not None else False
         try:
-            self.autoref_broadcaster.maybe_send(self.time, self.autoref, stopped=stopped, force=force)
+            sent = self.autoref_broadcaster.maybe_send(self.time, self.autoref, stopped=stopped, force=force)
+            if sent:
+                self.get_logger().debug(
+                    f"[Autoref] Broadcast GameController packet to "
+                    f"{self.autoref_broadcaster.host}:{self.autoref_broadcaster.port} (stopped={stopped}, force={force})"
+                )
         except OSError as exc:
             self.get_logger().warn(
                 f"Failed to broadcast GameController packet to "
@@ -1087,6 +1092,10 @@ class Simulation(Node):
         applied = result[0]
         resp.success = applied
         resp.message = f"Applied {service_name}" if applied else f"Action {service_name} is not legal in current state"
+        if applied:
+            self.get_logger().info(f"[Autoref] Service {service_name} applied")
+        else:
+            self.get_logger().debug(f"[Autoref] Service {service_name} rejected (not legal in current state)")
         return resp
 
     def _poll_robot_responses(self) -> None:
@@ -1100,15 +1109,20 @@ class Simulation(Node):
         for team_number, player_number in self.autoref_return_receiver.poll():
             side = team_to_side.get(team_number)
             if side is None:
+                self.get_logger().debug(
+                    f"[Autoref] Ignored return packet from unknown team #{team_number} player #{player_number}"
+                )
                 continue
             key = (side, player_number)
+            side_name = str(side).removeprefix("Side.")
             if key in self._present_players and key not in self._responded_players:
                 self._responded_players.add(key)
-                side_name = str(side).removeprefix("Side.")
                 self.get_logger().info(
                     f"[Autoref] Robot {side_name} #{player_number} responded to GameController "
                     f"({len(self._responded_players)}/{len(self._present_players)})"
                 )
+            else:
+                self.get_logger().debug(f"[Autoref] Observed return packet from {side_name} #{player_number}")
 
     def _all_robots_responded(self) -> bool:
         return not self._autoref_wait_for_robots or self._present_players.issubset(self._responded_players)
@@ -1162,6 +1176,9 @@ class Simulation(Node):
             return
         self._poll_robot_responses()
         ball_contacts, step_contacts = self._consume_step_contacts()
+        if ball_contacts:
+            contact_labels = ", ".join(f"{str(side).removeprefix('Side.')} #{num}" for side, num in ball_contacts)
+            self.get_logger().debug(f"[Autoref] Observed ball contact(s): {contact_labels}")
         dt = AUTOREF_STEP_FREQUENCY * self.timestep
         ball_pos = self._get_ball_position()
         commands = self.autoref.step(

@@ -107,6 +107,7 @@ def launch_setup(context):
     autoref_auto_switch_half = LaunchConfiguration("autoref_auto_switch_half").perform(context).lower() == "true"
     autoref_wait_for_robots = LaunchConfiguration("autoref_wait_for_robots").perform(context).lower() == "true"
     autoref_competition = LaunchConfiguration("autoref_competition").perform(context)
+    sim_log_level = LaunchConfiguration("sim_log_level").perform(context)
     start_teamplayer = LaunchConfiguration("teamplayer").perform(context).lower() == "true"
     package_share = get_package_share_directory("bitbots_mujoco_sim")
     blackboard_share = get_package_share_directory("bitbots_parameter_blackboard")
@@ -149,6 +150,7 @@ def launch_setup(context):
             name="sim_interface",
             output="screen",
             emulate_tty=True,
+            arguments=["--ros-args", "--log-level", f"sim_interface:={sim_log_level}"],
             parameters=[
                 {
                     "world_file": str(world_file),
@@ -282,6 +284,11 @@ def generate_launch_description():
             "autoref_competition",
             default_value="small_advanced",
             description="GameController competition parameter preset from game_controller_vendor",
+        ),
+        DeclareLaunchArgument(
+            "sim_log_level",
+            default_value="info",
+            description="ROS log level for the sim_interface node (e.g. debug, info, warn)",
         ),
     ]
 

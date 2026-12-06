@@ -122,3 +122,55 @@ def test_sim_autoref_features_toggle():
     assert math.isclose(manager.field.length, 9.0)
     with pytest.raises(ValueError):
         SimAutorefFeatures("invalid")  # type: ignore[arg-type]
+
+
+def test_observation_debug_logging_and_decision_info_logging():
+    debug_msgs: list[str] = []
+    info_msgs: list[str] = []
+
+    class _Recorder:
+        def debug(self, msg: str) -> None:
+            debug_msgs.append(msg)
+
+        def info(self, msg: str) -> None:
+            info_msgs.append(msg)
+
+    dims = _kid_field()
+    autoref = Autoref(dims)
+    manager = PenaltyDetectorManager(dims, logger=_Recorder())
+    key = (Side.HOME, 1)
+
+    # Fall -> recovery -> grace end emit observation debug logs.
+    manager.update(
+        0.1,
+        autoref,
+        autoref.snapshot(),
+        (0.0, 0.0, 0.07),
+        {key: _make_state(tilt_angle=1.2, z=0.15)},
+        StepContacts(
+            ball_arm_contacts={key: (0.1, 0.2, 0.07)},
+            goal_contacts=frozenset({key}),
+            opponent_contacts={(key, (Side.AWAY, 1)): 35.0},
+        ),
+    )
+    manager.update(
+        0.1, autoref, autoref.snapshot(), (0.0, 0.0, 0.07), {key: _make_state(tilt_angle=0.05)}, StepContacts()
+    )
+    manager.update(
+        GETUP_GRACE_DURATION_S,
+        autoref,
+        autoref.snapshot(),
+        (0.0, 0.0, 0.07),
+        {key: _make_state(tilt_angle=0.05)},
+        StepContacts(),
+    )
+
+    assert any("Observed fall: HOME #1" in m for m in debug_msgs)
+    assert any("Observed upright recovery: HOME #1" in m for m in debug_msgs)
+    assert any("Get-up grace window ended: HOME #1" in m for m in debug_msgs)
+    assert any("Observed ball-arm contact" in m for m in debug_msgs)
+    assert any("Observed goal contact" in m for m in debug_msgs)
+    assert any("Observed opponent contact" in m and "35.0 N" in m for m in debug_msgs)
+
+    manager.features &= ~SimAutorefFeatures.PENALIZE_PUSHING
+    assert any("Updated sim penalty features" in m for m in info_msgs)
