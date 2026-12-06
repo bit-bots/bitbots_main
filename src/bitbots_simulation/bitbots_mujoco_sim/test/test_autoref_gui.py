@@ -2,6 +2,7 @@ from contextlib import contextmanager
 
 from bitbots_mujoco_sim.autoref import Autoref, GameStateSnapshot, PlayerPenaltyStatus
 from bitbots_mujoco_sim.autoref_gui import AutorefGui, format_clock, format_hud_text, format_status_markdown
+from bitbots_mujoco_sim.autoref_penalties import SimAutorefFeatures
 from game_controller import Features, FieldDimensions, Side
 
 
@@ -144,11 +145,15 @@ def test_autoref_gui_buttons_and_feature_toggles():
     fake_gui = _FakeGui()
     queued = []
 
+    sim_toggles: list[tuple[SimAutorefFeatures, bool]] = []
+
     panel = AutorefGui(
         fake_gui,
         initial_features=autoref.features,
         enqueue_action=queued.append,
         initial_snapshot=autoref.snapshot(),
+        initial_sim_features=SimAutorefFeatures.ALL,
+        on_sim_feature_toggle=lambda flag, enabled: sim_toggles.append((flag, enabled)),
     )
 
     assert not fake_gui.buttons["Start Kick-Off"].disabled
@@ -188,3 +193,10 @@ def test_autoref_gui_buttons_and_feature_toggles():
     ball_out_cb.trigger()
     queued.pop()(autoref)
     assert not (autoref.features & Features.BALL_OUT)
+
+    # Toggle a simulator-side penalty feature checkbox off and verify callback receives it.
+    pushing_cb = fake_gui.checkboxes["Penalize Pushing"]
+    assert pushing_cb.value is True
+    pushing_cb.value = False
+    pushing_cb.trigger()
+    assert sim_toggles == [(SimAutorefFeatures.PENALIZE_PUSHING, False)]

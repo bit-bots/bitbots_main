@@ -1,7 +1,11 @@
+import math
+
 import mujoco
 import numpy as np
+from game_controller import Side
 from transforms3d.euler import euler2quat, quat2euler
 
+from bitbots_mujoco_sim.autoref_penalties import BodyPart, RobotPhysicalState, classify_body_part
 from bitbots_mujoco_sim.camera import Camera
 from bitbots_mujoco_sim.game_setup import RobotMetadata
 from bitbots_mujoco_sim.joint import Joint
@@ -35,6 +39,9 @@ class Robot:
             raise ValueError(f"MuJoCo model has no free joint named '{freejoint_name}'")
         self.freejoint_qpos_adr: int = int(model.jnt_qposadr[freejoint_id])
         self.freejoint_qvel_adr: int = int(model.jnt_dofadr[freejoint_id])
+        self.standing_z: float = float(model.qpos0[self.freejoint_qpos_adr + 2])
+        self.shoulder_width: float = self._compute_shoulder_width(model)
+        self.collision_geom_ids: tuple[int, ...] = self._collect_collision_geom_ids(model)
 
         def joint(ros_name: str) -> Joint:
             return Joint(model, data, ros_name=ros_name, name=self._get_name(ros_name))
@@ -95,6 +102,13 @@ class Robot:
                 joint("l_ankle_roll_joint"),
             ]
         )
+        self._head_joints: tuple[Joint, ...] = tuple(j for j in self.joints if "head" in j.ros_name)
+        self._arm_joints: tuple[Joint, ...] = tuple(
+            j for j in self.joints if classify_body_part(j.ros_name) == BodyPart.ARM_HAND
+        )
+        self._leg_joints: tuple[Joint, ...] = tuple(
+            j for j in self.joints if classify_body_part(j.ros_name) == BodyPart.LEG_FOOT
+        )
         self.sensors = RobotSensors(
             [
                 noisy_sensor("gyro", "IMU_gyro"),
@@ -113,6 +127,31 @@ class Robot:
         # so its element names are the prefix followed by the bare model element name.
         return f"robot_{self.index}_{base_name}"
 
+    def _compute_shoulder_width(self, model: mujoco.MjModel) -> float:
+        l_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, self._get_name("l_shoulder_pitch_link"))
+        r_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, self._get_name("r_shoulder_pitch_link"))
+        if l_id < 0 or r_id < 0:
+            raise ValueError(
+                f"Robot {self.index} is missing shoulder bodies ('l_shoulder_pitch_link'/'r_shoulder_pitch_link')"
+            )
+        width = float(np.linalg.norm(model.body_pos[l_id] - model.body_pos[r_id]))
+        if width <= 0.0:
+            raise ValueError(f"Invalid shoulder width {width} computed for robot {self.index}")
+        return width
+
+    def _collect_collision_geom_ids(self, model: mujoco.MjModel) -> tuple[int, ...]:
+        geom_ids: list[int] = []
+        for geom_id in range(model.ngeom):
+            if model.geom_contype[geom_id] == 0 and model.geom_conaffinity[geom_id] == 0:
+                continue
+            body_id = int(model.geom_bodyid[geom_id])
+            while body_id > 0:
+                if body_id == self.base_body_id:
+                    geom_ids.append(geom_id)
+                    break
+                body_id = int(model.body_parentid[body_id])
+        return tuple(geom_ids)
+
     @property
     def domain(self) -> int:
         return 11 + self.index
@@ -126,6 +165,41 @@ class Robot:
         qpos = self._data.qpos[self.freejoint_qpos_adr : self.freejoint_qpos_adr + 7]
         _, _, yaw = quat2euler(qpos[3:7])
         return float(qpos[0]), float(qpos[1]), float(yaw)
+
+    def get_physical_state(self, side: Side, player: int) -> RobotPhysicalState:
+        """Capture kinematic and contact-footprint state for simulator-side penalty detectors."""
+        qpos = self._data.qpos[self.freejoint_qpos_adr : self.freejoint_qpos_adr + 7]
+        qvel = self._data.qvel[self.freejoint_qvel_adr : self.freejoint_qvel_adr + 6]
+        _, _, yaw = quat2euler(qpos[3:7])
+        # Base-link local z-axis projected onto world z gives cos(tilt_angle).
+        r22 = float(self._data.xmat[self.base_body_id, 8])
+        tilt_angle = math.acos(max(-1.0, min(1.0, r22)))
+
+        l_foot = self.sensors.get("left_foot_position").data
+        r_foot = self.sensors.get("right_foot_position").data
+        footprint = tuple(
+            (float(self._data.geom_xpos[g, 0]), float(self._data.geom_xpos[g, 1])) for g in self.collision_geom_ids
+        )
+        return RobotPhysicalState(
+            side=side,
+            player=player,
+            x=float(qpos[0]),
+            y=float(qpos[1]),
+            z=float(qpos[2]),
+            yaw=float(yaw),
+            vx=float(qvel[0]),
+            vy=float(qvel[1]),
+            yaw_rate=float(qvel[5]),
+            tilt_angle=tilt_angle,
+            standing_z=self.standing_z,
+            head_joint_speed=max((abs(float(j.velocity)) for j in self._head_joints), default=0.0),
+            arm_joint_speed=max((abs(float(j.velocity)) for j in self._arm_joints), default=0.0),
+            leg_joint_speed=max((abs(float(j.velocity)) for j in self._leg_joints), default=0.0),
+            l_foot_xy=(float(l_foot[0]), float(l_foot[1])),
+            r_foot_xy=(float(r_foot[0]), float(r_foot[1])),
+            shoulder_width=self.shoulder_width,
+            footprint_xy=footprint,
+        )
 
     def place_upright(self, x: float, y: float, theta: float) -> None:
         """Teleport the robot upright to (x, y, theta) in its standing pose with zero velocity."""

@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 import rclpy
 from ament_index_python.packages import get_package_share_directory
+from bitbots_mujoco_sim.autoref_penalties import BodyPart
 from bitbots_mujoco_sim.simulation import AUTOREF_STEP_FREQUENCY, Simulation
 from bitbots_mujoco_sim.world import generate_world_xml
 from game_controller import Features, FinishHalf, Penalize, PenaltyCall, Side, Unpenalize
@@ -476,3 +477,23 @@ def test_simulation_waits_for_all_robots_to_respond_before_ready():
         sender.close()
         sim.destroy_node()
         rclpy.shutdown()
+
+
+def test_simulation_extracts_robot_physical_state_and_contact_maps(sim_1v1: Simulation):
+    assert sim_1v1.penalty_detectors is not None
+    assert sim_1v1._goal_geom_ids
+    assert set(sim_1v1._geom_to_body_part.values()) >= {
+        BodyPart.ARM_HAND,
+        BodyPart.LEG_FOOT,
+        BodyPart.TORSO_HEAD,
+    }
+
+    home_robot = sim_1v1.robots[0].robot
+    home_robot.place_upright(-1.5, 0.5, 0.25)
+    state = home_robot.get_physical_state(Side.HOME, 1)
+    assert state.x == pytest.approx(-1.5, abs=1e-4)
+    assert state.y == pytest.approx(0.5, abs=1e-4)
+    assert state.tilt_angle == pytest.approx(0.0, abs=1e-3)
+    assert not state.is_fallen
+    assert state.shoulder_width == pytest.approx(0.2168, abs=1e-3)
+    assert len(state.footprint_xy) > 0

@@ -5,6 +5,7 @@ from collections.abc import Callable, Collection
 from game_controller import Features, Side
 
 from bitbots_mujoco_sim.autoref import Autoref, GameStateSnapshot
+from bitbots_mujoco_sim.autoref_penalties import SimAutorefFeatures
 
 
 def _side_label(side: Side) -> str:
@@ -80,6 +81,8 @@ class AutorefGui:
         enqueue_action: Callable[[Callable[[Autoref], None]], None],
         initial_snapshot: GameStateSnapshot | None = None,
         present_players: Collection[tuple[Side, int]] | None = None,
+        initial_sim_features: SimAutorefFeatures | None = None,
+        on_sim_feature_toggle: Callable[[SimAutorefFeatures, bool], None] | None = None,
     ):
         self._enqueue_action = enqueue_action
         self._present_players: set[tuple[Side, int]] | None = (
@@ -87,6 +90,7 @@ class AutorefGui:
         )
         self._last_snapshot: GameStateSnapshot | None = None
         self._feature_checkboxes: dict[Features, object] = {}
+        self._sim_feature_checkboxes: dict[SimAutorefFeatures, object] = {}
 
         with gui.add_folder("Autoref", expand_by_default=True):
             initial_md = (
@@ -141,6 +145,16 @@ class AutorefGui:
                             autoref.features = (autoref.features | f) if on else (autoref.features & ~f)
 
                         self._enqueue_action(_toggle)
+
+                if initial_sim_features is not None and on_sim_feature_toggle is not None:
+                    for sim_flag in SimAutorefFeatures:
+                        label = sim_flag.name.replace("_", " ").title()
+                        checkbox = gui.add_checkbox(label, bool(initial_sim_features & sim_flag))
+                        self._sim_feature_checkboxes[sim_flag] = checkbox
+
+                        @checkbox.on_update
+                        def _(_event, _flag=sim_flag, _cb=checkbox) -> None:
+                            on_sim_feature_toggle(_flag, bool(_cb.value))
 
         if initial_snapshot is not None:
             self.update(initial_snapshot)

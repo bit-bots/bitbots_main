@@ -33,7 +33,21 @@ from bitbots_mujoco_sim.autoref_broadcaster import (
     GameControllerReturnReceiver,
 )
 from bitbots_mujoco_sim.autoref_gui import AutorefGui, format_hud_text
-from bitbots_mujoco_sim.game_setup import RobotMetadata, compute_robot_metadata, load_field_dimensions
+from bitbots_mujoco_sim.autoref_penalties import (
+    BodyPart,
+    PenaltyDetectorManager,
+    RobotPhysicalState,
+    SimAutorefFeatures,
+    StepContacts,
+    canonical_player_pair,
+    classify_body_part,
+)
+from bitbots_mujoco_sim.game_setup import (
+    GOAL_FRAME_PREFIX,
+    RobotMetadata,
+    compute_robot_metadata,
+    load_field_dimensions,
+)
 from bitbots_mujoco_sim.robot import Robot
 from bitbots_mujoco_sim.world import generate_world_xml, parse_num_robots
 
@@ -187,9 +201,17 @@ class Simulation(Node):
         self._present_players: set[tuple[Side, int]] = set(self._robots_by_player.keys())
         self._responded_players: set[tuple[Side, int]] = set()
         self._ball_geom_ids: frozenset[int] = self._build_ball_geom_ids()
+        self._goal_geom_ids: frozenset[int] = self._build_goal_geom_ids()
         self._geom_to_player: dict[int, tuple[Side, int]] = self._build_geom_to_player_map()
+        self._geom_to_body_part: dict[int, BodyPart] = self._build_geom_to_body_part_map()
         self._pending_ball_contacts: list[tuple[Side, int]] = []
+        self._pending_ball_arm_contacts: dict[tuple[Side, int], tuple[float, float, float]] = {}
+        self._pending_ball_leg_contacts: set[tuple[Side, int]] = set()
+        self._pending_goal_contacts: set[tuple[Side, int]] = set()
+        self._pending_opponent_contacts: dict[tuple[tuple[Side, int], tuple[Side, int]], float] = {}
+        self._contact_force_buf = np.zeros(6, dtype=float)
         self.autoref: Autoref | None = None
+        self.penalty_detectors: PenaltyDetectorManager | None = None
         self.autoref_broadcaster: GameControllerBroadcaster | None = None
         self.autoref_return_receiver: GameControllerReturnReceiver | None = None
         self._autoref_action_queue: queue.Queue[Callable[[Autoref], None]] = queue.Queue()
@@ -204,6 +226,7 @@ class Simulation(Node):
                 robot_metadata=robot_metadata,
                 config=AutorefConfig(competition=competition),
             )
+            self.penalty_detectors = PenaltyDetectorManager(self.field_dimensions)
             broadcast_host = self.get_parameter("autoref_broadcast_host").get_parameter_value().string_value
             broadcast_port = self.get_parameter("autoref_broadcast_port").get_parameter_value().integer_value
             self.autoref_broadcaster = GameControllerBroadcaster(host=broadcast_host, port=broadcast_port)
@@ -225,7 +248,7 @@ class Simulation(Node):
         ]
         if self.autoref is not None:
             self.early_events.append({"frequency": 1, "handler": self._drain_autoref_actions})
-            self.events.append({"frequency": 1, "handler": self._collect_ball_contacts})
+            self.events.append({"frequency": 1, "handler": self._collect_step_contacts})
             self.events.append({"frequency": AUTOREF_STEP_FREQUENCY, "handler": self.step_autoref_event})
 
     def _apply_jersey_overrides(self) -> None:
@@ -383,12 +406,25 @@ class Simulation(Node):
         self._add_ball_textures(viewer.scene.server)
         self._add_body_drag(viewer.scene)
         if self.autoref is not None:
+            sim_features = self.penalty_detectors.features if self.penalty_detectors is not None else None
+
+            def _toggle_sim_feature(flag: SimAutorefFeatures, enabled: bool) -> None:
+                def _apply(_autoref: Autoref) -> None:
+                    if self.penalty_detectors is None:
+                        return
+                    current = self.penalty_detectors.features
+                    self.penalty_detectors.features = (current | flag) if enabled else (current & ~flag)
+
+                self.enqueue_autoref_action(_apply)
+
             autoref_gui = AutorefGui(
                 viewer.scene.server.gui,
                 initial_features=self.autoref.features,
                 enqueue_action=self.enqueue_autoref_action,
                 initial_snapshot=self._last_autoref_snapshot,
                 present_players=self._present_players,
+                initial_sim_features=sim_features,
+                on_sim_feature_toggle=_toggle_sim_feature if sim_features is not None else None,
             )
         viewer.run()
 
@@ -768,26 +804,96 @@ class Simulation(Node):
                 body_id = int(self.model.body_parentid[body_id])
         return geom_to_player
 
-    def _collect_ball_contacts(self) -> None:
-        """Append any players touching the ball in the current MuJoCo contact list in chronological order."""
+    def _build_goal_geom_ids(self) -> frozenset[int]:
+        """Collect all collision geom IDs attached to goal_frame* bodies."""
+        geom_ids: list[int] = []
+        for body_id in range(self.model.nbody):
+            if not (self.model.body(body_id).name or "").startswith(GOAL_FRAME_PREFIX):
+                continue
+            geom_start = int(self.model.body_geomadr[body_id])
+            geom_count = int(self.model.body_geomnum[body_id])
+            for geom_id in range(geom_start, geom_start + geom_count):
+                if self.model.geom_contype[geom_id] != 0 or self.model.geom_conaffinity[geom_id] != 0:
+                    geom_ids.append(geom_id)
+        return frozenset(geom_ids)
+
+    def _build_geom_to_body_part_map(self) -> dict[int, BodyPart]:
+        """Classify each mapped robot collision geom into arm/hand, leg/foot, or torso/head."""
+        result: dict[int, BodyPart] = {}
+        for geom_id in self._geom_to_player:
+            body_name = self.model.body(int(self.model.geom_bodyid[geom_id])).name or ""
+            result[geom_id] = classify_body_part(body_name)
+        return result
+
+    def _collect_step_contacts(self) -> None:
+        """Accumulate ball-robot, robot-goal, and opponent robot-robot contacts from MuJoCo."""
         ball_geoms = self._ball_geom_ids
+        goal_geoms = self._goal_geom_ids
         geom_to_player = self._geom_to_player
-        step_contacts: set[tuple[Side, int]] = set()
+        geom_to_part = self._geom_to_body_part
+        step_ball_contacts: set[tuple[Side, int]] = set()
+        ball_pos: tuple[float, float, float] | None = None
+
         for i in range(self.data.ncon):
             contact = self.data.contact[i]
             g1 = int(contact.geom1)
             g2 = int(contact.geom2)
-            if g1 in ball_geoms:
-                player = geom_to_player.get(g2)
-                if player is not None:
-                    step_contacts.add(player)
-            elif g2 in ball_geoms:
-                player = geom_to_player.get(g1)
-                if player is not None:
-                    step_contacts.add(player)
-        for player in sorted(step_contacts, key=lambda p: (0 if p[0] == Side.HOME else 1, p[1])):
+            p1 = geom_to_player.get(g1)
+            p2 = geom_to_player.get(g2)
+
+            if g1 in ball_geoms and p2 is not None:
+                step_ball_contacts.add(p2)
+                part = geom_to_part[g2]
+                if part == BodyPart.ARM_HAND:
+                    if ball_pos is None:
+                        ball_pos = self._get_ball_position()
+                    self._pending_ball_arm_contacts.setdefault(p2, ball_pos)
+                elif part == BodyPart.LEG_FOOT:
+                    self._pending_ball_leg_contacts.add(p2)
+            elif g2 in ball_geoms and p1 is not None:
+                step_ball_contacts.add(p1)
+                part = geom_to_part[g1]
+                if part == BodyPart.ARM_HAND:
+                    if ball_pos is None:
+                        ball_pos = self._get_ball_position()
+                    self._pending_ball_arm_contacts.setdefault(p1, ball_pos)
+                elif part == BodyPart.LEG_FOOT:
+                    self._pending_ball_leg_contacts.add(p1)
+            elif g1 in goal_geoms and p2 is not None:
+                self._pending_goal_contacts.add(p2)
+            elif g2 in goal_geoms and p1 is not None:
+                self._pending_goal_contacts.add(p1)
+            elif p1 is not None and p2 is not None and p1[0] != p2[0]:
+                mujoco.mj_contactForce(self.model, self.data, i, self._contact_force_buf)
+                force_mag = float(np.linalg.norm(self._contact_force_buf[:3]))
+                pair = canonical_player_pair(p1, p2)
+                if force_mag > self._pending_opponent_contacts.get(pair, -1.0):
+                    self._pending_opponent_contacts[pair] = force_mag
+
+        for player in sorted(step_ball_contacts, key=lambda p: (0 if p[0] == Side.HOME else 1, p[1])):
             if not self._pending_ball_contacts or self._pending_ball_contacts[-1] != player:
                 self._pending_ball_contacts.append(player)
+
+    def _consume_step_contacts(self) -> tuple[tuple[tuple[Side, int], ...], StepContacts]:
+        ball_contacts = tuple(self._pending_ball_contacts)
+        step_contacts = StepContacts(
+            ball_arm_contacts=dict(self._pending_ball_arm_contacts),
+            ball_leg_contacts=frozenset(self._pending_ball_leg_contacts),
+            goal_contacts=frozenset(self._pending_goal_contacts),
+            opponent_contacts=dict(self._pending_opponent_contacts),
+        )
+        self._pending_ball_contacts.clear()
+        self._pending_ball_arm_contacts.clear()
+        self._pending_ball_leg_contacts.clear()
+        self._pending_goal_contacts.clear()
+        self._pending_opponent_contacts.clear()
+        return ball_contacts, step_contacts
+
+    def _get_robot_physical_states(self) -> dict[tuple[Side, int], RobotPhysicalState]:
+        states: dict[tuple[Side, int], RobotPhysicalState] = {}
+        for (side, bot_id), robot_sim in self._robots_by_player.items():
+            states[(side, bot_id)] = robot_sim.robot.get_physical_state(side, bot_id)
+        return states
 
     def _get_ball_position(self) -> tuple[float, float, float]:
         pos = self.data.qpos[self._ball_qpos_adr : self._ball_qpos_adr + 3]
@@ -1055,17 +1161,28 @@ class Simulation(Node):
         if self.autoref is None:
             return
         self._poll_robot_responses()
-        contacts = tuple(self._pending_ball_contacts)
-        self._pending_ball_contacts.clear()
+        ball_contacts, step_contacts = self._consume_step_contacts()
         dt = AUTOREF_STEP_FREQUENCY * self.timestep
+        ball_pos = self._get_ball_position()
         commands = self.autoref.step(
             dt,
-            self._get_ball_position(),
+            ball_pos,
             self._get_player_poses(),
-            ball_contacts=contacts,
+            ball_contacts=ball_contacts,
         )
         self._execute_autoref_commands(commands)
         state_changed = self._update_autoref_snapshot()
+        if self.penalty_detectors is not None and self._last_autoref_snapshot is not None:
+            penalty_commands = self.penalty_detectors.update(
+                dt,
+                self.autoref,
+                self._last_autoref_snapshot,
+                ball_pos,
+                self._get_robot_physical_states(),
+                step_contacts,
+            )
+            self._execute_autoref_commands(penalty_commands)
+            state_changed |= self._update_autoref_snapshot()
         self._handle_autoref_lifecycle()
         state_changed |= self._update_autoref_snapshot()
         self._broadcast_autoref_state(force=state_changed)
