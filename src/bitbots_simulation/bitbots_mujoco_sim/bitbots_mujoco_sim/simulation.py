@@ -28,7 +28,9 @@ from bitbots_mujoco_sim.autoref import Autoref, AutorefConfig, GameStateSnapshot
 from bitbots_mujoco_sim.autoref_broadcaster import (
     DEFAULT_BROADCAST_HOST,
     DEFAULT_BROADCAST_PORT,
+    DEFAULT_RETURN_PORT,
     GameControllerBroadcaster,
+    GameControllerReturnReceiver,
 )
 from bitbots_mujoco_sim.autoref_gui import AutorefGui, format_hud_text
 from bitbots_mujoco_sim.game_setup import RobotMetadata, compute_robot_metadata, load_field_dimensions
@@ -55,8 +57,10 @@ class Simulation(Node):
         self.declare_parameter("autoref_auto_start", True)
         self.declare_parameter("autoref_auto_start_delay", 0.0)
         self.declare_parameter("autoref_auto_switch_half", False)
+        self.declare_parameter("autoref_wait_for_robots", True)
         self.declare_parameter("autoref_broadcast_host", DEFAULT_BROADCAST_HOST)
         self.declare_parameter("autoref_broadcast_port", DEFAULT_BROADCAST_PORT)
+        self.declare_parameter("autoref_return_port", DEFAULT_RETURN_PORT)
         self.declare_parameter("robot_radius", 0.2)
 
         # These default value are oriented on some real world data in standstill.
@@ -171,6 +175,9 @@ class Simulation(Node):
         self._autoref_auto_switch_half: bool = (
             self.get_parameter("autoref_auto_switch_half").get_parameter_value().bool_value
         )
+        self._autoref_wait_for_robots: bool = (
+            self.get_parameter("autoref_wait_for_robots").get_parameter_value().bool_value
+        )
         self._pending_auto_kickoff_at: float | None = None
         self._robots_by_player: dict[tuple[Side, int], RobotSimulation] = {
             (robot_sim.metadata.side, robot_sim.metadata.bot_id): robot_sim
@@ -178,11 +185,13 @@ class Simulation(Node):
             if robot_sim.metadata is not None
         }
         self._present_players: set[tuple[Side, int]] = set(self._robots_by_player.keys())
+        self._responded_players: set[tuple[Side, int]] = set()
         self._ball_geom_ids: frozenset[int] = self._build_ball_geom_ids()
         self._geom_to_player: dict[int, tuple[Side, int]] = self._build_geom_to_player_map()
         self._pending_ball_contacts: list[tuple[Side, int]] = []
         self.autoref: Autoref | None = None
         self.autoref_broadcaster: GameControllerBroadcaster | None = None
+        self.autoref_return_receiver: GameControllerReturnReceiver | None = None
         self._autoref_action_queue: queue.Queue[Callable[[Autoref], None]] = queue.Queue()
         self._last_autoref_packet: bytes | None = None
         self._last_autoref_snapshot: GameStateSnapshot | None = None
@@ -198,6 +207,9 @@ class Simulation(Node):
             broadcast_host = self.get_parameter("autoref_broadcast_host").get_parameter_value().string_value
             broadcast_port = self.get_parameter("autoref_broadcast_port").get_parameter_value().integer_value
             self.autoref_broadcaster = GameControllerBroadcaster(host=broadcast_host, port=broadcast_port)
+            if self._autoref_wait_for_robots:
+                return_port = self.get_parameter("autoref_return_port").get_parameter_value().integer_value
+                self.autoref_return_receiver = GameControllerReturnReceiver(port=return_port)
             self._register_autoref_services()
             self._update_autoref_snapshot()
 
@@ -971,14 +983,50 @@ class Simulation(Node):
         resp.message = f"Applied {service_name}" if applied else f"Action {service_name} is not legal in current state"
         return resp
 
+    def _poll_robot_responses(self) -> None:
+        """Record any present robots that have replied to GameController packets."""
+        if self.autoref is None or self.autoref_return_receiver is None:
+            return
+        team_to_side = {
+            self.autoref.config.home_team_number: Side.HOME,
+            self.autoref.config.away_team_number: Side.AWAY,
+        }
+        for team_number, player_number in self.autoref_return_receiver.poll():
+            side = team_to_side.get(team_number)
+            if side is None:
+                continue
+            key = (side, player_number)
+            if key in self._present_players and key not in self._responded_players:
+                self._responded_players.add(key)
+                side_name = str(side).removeprefix("Side.")
+                self.get_logger().info(
+                    f"[Autoref] Robot {side_name} #{player_number} responded to GameController "
+                    f"({len(self._responded_players)}/{len(self._present_players)})"
+                )
+
+    def _all_robots_responded(self) -> bool:
+        return not self._autoref_wait_for_robots or self._present_players.issubset(self._responded_players)
+
     def _handle_autoref_lifecycle(self) -> None:
         """Apply host-driven match lifecycle transitions (auto kick-off and auto halftime switch)."""
         if self.autoref is None:
             return
         if self._pending_auto_kickoff_at is not None and self.time + 1e-9 >= self._pending_auto_kickoff_at:
-            self._pending_auto_kickoff_at = None
-            if self.autoref.start_kick_off():
-                self.get_logger().info("[Autoref] Started scheduled kick-off")
+            if not self._all_robots_responded():
+                missing = sorted(
+                    self._present_players - self._responded_players,
+                    key=lambda p: (0 if p[0] == Side.HOME else 1, p[1]),
+                )
+                missing_str = ", ".join(f"{str(side).removeprefix('Side.')} #{num}" for side, num in missing)
+                self.get_logger().info(
+                    f"[Autoref] Waiting for robots to respond to GameController "
+                    f"({len(self._responded_players)}/{len(self._present_players)}; waiting for: {missing_str})",
+                    throttle_duration_sec=5.0,
+                )
+            else:
+                self._pending_auto_kickoff_at = None
+                if self.autoref.start_kick_off():
+                    self.get_logger().info("[Autoref] Started scheduled kick-off")
         if self._autoref_auto_switch_half:
             snap = self._last_autoref_snapshot
             if snap is not None and snap.first_half and snap.state == "FINISHED" and self.autoref.switch_half():
@@ -1006,6 +1054,7 @@ class Simulation(Node):
     def step_autoref_event(self) -> None:
         if self.autoref is None:
             return
+        self._poll_robot_responses()
         contacts = tuple(self._pending_ball_contacts)
         self._pending_ball_contacts.clear()
         dt = AUTOREF_STEP_FREQUENCY * self.timestep
@@ -1024,6 +1073,8 @@ class Simulation(Node):
     def destroy_node(self) -> bool:
         if self.autoref_broadcaster is not None:
             self.autoref_broadcaster.close()
+        if self.autoref_return_receiver is not None:
+            self.autoref_return_receiver.close()
         return super().destroy_node()
 
     def publish(self, executor: Callable[["RobotSimulation"], None]) -> None:

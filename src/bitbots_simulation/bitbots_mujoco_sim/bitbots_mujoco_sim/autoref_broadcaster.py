@@ -1,6 +1,9 @@
-"""UDP broadcaster sending RoboCupGameControlData packets to simulated robots."""
+"""UDP broadcaster and return-packet receiver for simulated GameController communication."""
 
 import socket
+
+from construct import ConstructError
+from game_controller_hsl.data.game_control_return_data import GameControlReturnDataStruct
 
 from bitbots_mujoco_sim.autoref import Autoref
 
@@ -8,6 +11,7 @@ from bitbots_mujoco_sim.autoref import Autoref
 # without leaking simulated game traffic onto the LAN.
 DEFAULT_BROADCAST_HOST = "127.255.255.255"
 DEFAULT_BROADCAST_PORT = 3838
+DEFAULT_RETURN_PORT = 3939
 
 # Match ControlMessageSender cadences from game_controller_net.
 SEND_INTERVAL_S = 0.5
@@ -72,6 +76,39 @@ class GameControllerBroadcaster:
             self._fast_remaining -= 1
         self.send_now(sim_time, autoref)
         return True
+
+    def close(self) -> None:
+        """Close the underlying UDP socket."""
+        self._socket.close()
+
+
+class GameControllerReturnReceiver:
+    """Non-blocking UDP receiver for GameControlReturnData packets sent back by robots."""
+
+    def __init__(self, host: str = "0.0.0.0", port: int = DEFAULT_RETURN_PORT):
+        if port < 0 or port > 65535:
+            raise ValueError(f"Invalid UDP return port {port}")
+        self.host = host
+        self._socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+        self._socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._socket.bind((host, port))
+        self._socket.setblocking(False)
+        self.port: int = int(self._socket.getsockname()[1])
+
+    def poll(self) -> list[tuple[int, int]]:
+        """Drain all queued return packets and return valid (team_number, player_number) pairs."""
+        responded: list[tuple[int, int]] = []
+        while True:
+            try:
+                data, _ = self._socket.recvfrom(4096)
+            except BlockingIOError:
+                break
+            try:
+                parsed = GameControlReturnDataStruct.parse(data)
+            except ConstructError:
+                continue
+            responded.append((int(parsed.team_number), int(parsed.player_number)))
+        return responded
 
     def close(self) -> None:
         """Close the underlying UDP socket."""

@@ -2,10 +2,11 @@ import socket
 
 import pytest
 from bitbots_mujoco_sim.autoref import Autoref
-from bitbots_mujoco_sim.autoref_broadcaster import GameControllerBroadcaster
+from bitbots_mujoco_sim.autoref_broadcaster import GameControllerBroadcaster, GameControllerReturnReceiver
 from bitbots_mujoco_sim.game_setup import compute_robot_metadata
 from game_controller import FieldDimensions
 from game_controller_hsl.data.game_control_data import GameControlDataStruct
+from game_controller_hsl.data.game_control_return_data import GameControlReturnDataStruct
 
 
 def _make_autoref() -> Autoref:
@@ -106,3 +107,26 @@ def test_broadcaster_cadence_fast_burst_and_packet_wrap():
 def test_broadcaster_rejects_invalid_port():
     with pytest.raises(ValueError, match="Invalid UDP broadcast port"):
         GameControllerBroadcaster(port=0)
+
+
+def test_return_receiver_parses_robot_responses_and_ignores_invalid():
+    receiver = GameControllerReturnReceiver(host="127.0.0.1", port=0)
+    sender = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+    try:
+        assert receiver.poll() == []
+
+        pkt1 = GameControlReturnDataStruct.build(
+            dict(player_number=1, team_number=6, fallen=False, pose=[0.0, 0.0, 0.0], ball_age=-1.0, ball=[0.0, 0.0])
+        )
+        pkt2 = GameControlReturnDataStruct.build(
+            dict(player_number=2, team_number=7, fallen=True, pose=[1.0, 2.0, 0.5], ball_age=0.1, ball=[0.0, 0.0])
+        )
+        sender.sendto(b"garbage", ("127.0.0.1", receiver.port))
+        sender.sendto(pkt1, ("127.0.0.1", receiver.port))
+        sender.sendto(pkt2, ("127.0.0.1", receiver.port))
+
+        assert receiver.poll() == [(6, 1), (7, 2)]
+        assert receiver.poll() == []
+    finally:
+        sender.close()
+        receiver.close()

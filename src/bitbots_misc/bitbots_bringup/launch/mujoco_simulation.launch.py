@@ -105,6 +105,7 @@ def launch_setup(context):
     autoref_auto_start = LaunchConfiguration("autoref_auto_start").perform(context).lower() == "true"
     autoref_auto_start_delay = float(LaunchConfiguration("autoref_auto_start_delay").perform(context))
     autoref_auto_switch_half = LaunchConfiguration("autoref_auto_switch_half").perform(context).lower() == "true"
+    autoref_wait_for_robots = LaunchConfiguration("autoref_wait_for_robots").perform(context).lower() == "true"
     autoref_competition = LaunchConfiguration("autoref_competition").perform(context)
     start_teamplayer = LaunchConfiguration("teamplayer").perform(context).lower() == "true"
     package_share = get_package_share_directory("bitbots_mujoco_sim")
@@ -158,6 +159,7 @@ def launch_setup(context):
                     "autoref_auto_start": autoref_auto_start,
                     "autoref_auto_start_delay": autoref_auto_start_delay,
                     "autoref_auto_switch_half": autoref_auto_switch_half,
+                    "autoref_wait_for_robots": autoref_wait_for_robots,
                     "autoref_competition": autoref_competition,
                 }
             ],
@@ -270,6 +272,11 @@ def generate_launch_description():
             "autoref_auto_switch_half",
             default_value="false",
             description="Automatically switch to the second half when the first half finishes",
+        ),
+        DeclareLaunchArgument(
+            "autoref_wait_for_robots",
+            default_value="true",
+            description="Wait for all robots to respond to GameController packets before switching to Ready",
         ),
         DeclareLaunchArgument(
             "autoref_competition",

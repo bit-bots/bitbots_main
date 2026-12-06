@@ -1,4 +1,5 @@
 import math
+import socket
 import threading
 import time
 from unittest.mock import MagicMock, patch
@@ -11,6 +12,7 @@ from ament_index_python.packages import get_package_share_directory
 from bitbots_mujoco_sim.simulation import AUTOREF_STEP_FREQUENCY, Simulation
 from bitbots_mujoco_sim.world import generate_world_xml
 from game_controller import Features, FinishHalf, Penalize, PenaltyCall, Side, Unpenalize
+from game_controller_hsl.data.game_control_return_data import GameControlReturnDataStruct
 from transforms3d.euler import euler2quat, quat2euler
 
 
@@ -20,6 +22,7 @@ def _make_headless_sim(
     auto_start: bool = True,
     auto_start_delay: float = 0.0,
     auto_switch_half: bool = False,
+    wait_for_robots: bool = False,
 ) -> Simulation:
     sim_share = get_package_share_directory("bitbots_mujoco_sim")
     world_file = generate_world_xml(num_robots, sim_share, "piplus", 9.0, 6.0)
@@ -36,6 +39,10 @@ def _make_headless_sim(
             f"autoref_auto_start_delay:={auto_start_delay}",
             "-p",
             f"autoref_auto_switch_half:={str(auto_switch_half).lower()}",
+            "-p",
+            f"autoref_wait_for_robots:={str(wait_for_robots).lower()}",
+            "-p",
+            "autoref_return_port:=0",
         ]
     )
     try:
@@ -420,3 +427,52 @@ def test_simulation_autoref_service_executes_on_sim_thread_and_handles_timeout(s
     assert responses[0].success is True
     assert responses[1].success is False
     assert sim_1v1.autoref.snapshot().stopped is True
+
+
+def test_simulation_waits_for_all_robots_to_respond_before_ready():
+    sim = _make_headless_sim("1:1", auto_start=True, wait_for_robots=True)
+    sender = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+    try:
+        assert sim.autoref is not None
+        assert sim.autoref_return_receiver is not None
+        return_port = sim.autoref_return_receiver.port
+        dt = AUTOREF_STEP_FREQUENCY * sim.timestep
+
+        # Drive past WalkInComplete with no robot responses yet -> must stay INITIAL.
+        for _ in range(200):
+            sim.time += dt
+            sim.step_autoref_event()
+        assert not sim.autoref.walk_in_placement_pending
+        assert sim.autoref.snapshot().state == "INITIAL"
+
+        def _send_return(team: int, player: int) -> None:
+            pkt = GameControlReturnDataStruct.build(
+                dict(
+                    player_number=player,
+                    team_number=team,
+                    fallen=False,
+                    pose=[0.0, 0.0, 0.0],
+                    ball_age=-1.0,
+                    ball=[0.0, 0.0],
+                )
+            )
+            sender.sendto(pkt, ("127.0.0.1", return_port))
+
+        # Only HOME #1 (team 6) and an unknown team respond -> still waiting for AWAY #1 (team 7).
+        _send_return(team=6, player=1)
+        _send_return(team=99, player=1)
+        sim.time += dt
+        sim.step_autoref_event()
+        assert sim._responded_players == {(Side.HOME, 1)}
+        assert sim.autoref.snapshot().state == "INITIAL"
+
+        # Once AWAY #1 (team 7) also responds, kick-off starts and state switches to READY.
+        _send_return(team=7, player=1)
+        sim.time += dt
+        sim.step_autoref_event()
+        assert sim._responded_players == {(Side.HOME, 1), (Side.AWAY, 1)}
+        assert sim.autoref.snapshot().state == "READY"
+    finally:
+        sender.close()
+        sim.destroy_node()
+        rclpy.shutdown()
