@@ -1,5 +1,9 @@
 <launch>
   <arg name="web" default="true" description="Use web-based mjviser viewer instead of the native MuJoCo viewer"/>
+  <arg name="fieldname" default="hsl_kid" description="Field configuration to use for the simulation"/>
+  <arg name="autoref" default="true" description="Run the automatic referee inside the simulation"/>
+  <arg name="autoref_auto_start" default="true" description="Automatically start kick-off after walk-in completes"/>
+  <arg name="autoref_auto_start_delay" default="0.0" description="Sim-time delay in seconds before auto-starting kick-off"/>
 
   <!-- The web viewer runs headless (no X server), so MuJoCo needs to render the cameras via EGL instead of GLFW -->
   <set_env name="MUJOCO_GL" value="egl" if="$(var web)"/>
@@ -7,5 +11,9 @@
   <node pkg="bitbots_mujoco_sim" exec="sim" name="sim_interface" output="screen">
     <param name="use_namespace" value="false"/>
     <param name="web" value="$(var web)"/>
+    <param name="fieldname" value="$(var fieldname)"/>
+    <param name="autoref" value="$(var autoref)"/>
+    <param name="autoref_auto_start" value="$(var autoref_auto_start)"/>
+    <param name="autoref_auto_start_delay" value="$(var autoref_auto_start_delay)"/>
   </node>
 </launch>

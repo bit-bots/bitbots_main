@@ -1,4 +1,6 @@
 import math
+import threading
+import time
 from unittest.mock import MagicMock, patch
 
 import mujoco
@@ -12,7 +14,13 @@ from game_controller import Features, FinishHalf, Penalize, PenaltyCall, Side, U
 from transforms3d.euler import euler2quat, quat2euler
 
 
-def _make_headless_sim(num_robots: str = "1:1", auto_start: bool = True) -> Simulation:
+def _make_headless_sim(
+    num_robots: str = "1:1",
+    *,
+    auto_start: bool = True,
+    auto_start_delay: float = 0.0,
+    auto_switch_half: bool = False,
+) -> Simulation:
     sim_share = get_package_share_directory("bitbots_mujoco_sim")
     world_file = generate_world_xml(num_robots, sim_share, "piplus", 9.0, 6.0)
     rclpy.init(
@@ -24,6 +32,10 @@ def _make_headless_sim(num_robots: str = "1:1", auto_start: bool = True) -> Simu
             f"num_robots:={num_robots}",
             "-p",
             f"autoref_auto_start:={str(auto_start).lower()}",
+            "-p",
+            f"autoref_auto_start_delay:={auto_start_delay}",
+            "-p",
+            f"autoref_auto_switch_half:={str(auto_switch_half).lower()}",
         ]
     )
     try:
@@ -308,3 +320,103 @@ def test_simulation_publishes_whistle_on_set_to_playing(sim_1v1: Simulation):
     assert sim_1v1.autoref.snapshot().state == "PLAYING"
     assert len(published) == 1
     assert published[0] == sim_1v1.time_message
+
+
+def test_simulation_manual_start_stays_in_initial_after_walk_in():
+    sim = _make_headless_sim("1:1", auto_start=False)
+    try:
+        assert sim.autoref is not None
+        for _ in range(200):
+            sim.time += AUTOREF_STEP_FREQUENCY * sim.timestep
+            sim.step_autoref_event()
+        assert not sim.autoref.walk_in_placement_pending
+        assert sim.autoref.snapshot().state == "INITIAL"
+    finally:
+        sim.destroy_node()
+        rclpy.shutdown()
+
+
+def test_simulation_delayed_auto_start_waits_for_delay():
+    sim = _make_headless_sim("1:1", auto_start=True, auto_start_delay=2.0)
+    try:
+        assert sim.autoref is not None
+        dt = AUTOREF_STEP_FREQUENCY * sim.timestep
+        # Run until walk-in completes and schedules the delayed kick-off.
+        for _ in range(200):
+            sim.time += dt
+            sim.step_autoref_event()
+            if sim._pending_auto_kickoff_at is not None:
+                break
+        assert sim._pending_auto_kickoff_at is not None
+        assert sim.autoref.snapshot().state == "INITIAL"
+
+        # Advance 1.0s (< 2.0s delay): still INITIAL.
+        for _ in range(50):
+            sim.time += dt
+            sim.step_autoref_event()
+        assert sim.autoref.snapshot().state == "INITIAL"
+
+        # Advance past the remaining delay: should switch to READY.
+        for _ in range(60):
+            sim.time += dt
+            sim.step_autoref_event()
+        assert sim.autoref.snapshot().state == "READY"
+    finally:
+        sim.destroy_node()
+        rclpy.shutdown()
+
+
+def test_simulation_auto_switch_half_on_first_half_finished():
+    sim = _make_headless_sim("1:1", auto_start=False, auto_switch_half=True)
+    try:
+        assert sim.autoref is not None
+        assert sim.autoref.start_kick_off()
+        assert sim.autoref.wait_for_set_play()
+        assert sim.autoref.free_set_play()
+        assert sim.autoref.apply(FinishHalf())
+
+        sim.step_autoref_event()
+        snap = sim.autoref.snapshot()
+        assert snap.first_half is False
+        assert snap.state == "INITIAL"
+        assert snap.home_defends_left_goal is True
+    finally:
+        sim.destroy_node()
+        rclpy.shutdown()
+
+
+def test_simulation_rejects_negative_auto_start_delay():
+    with pytest.raises(ValueError, match="autoref_auto_start_delay"):
+        _make_headless_sim("1:1", auto_start_delay=-1.0)
+
+
+def test_simulation_autoref_service_executes_on_sim_thread_and_handles_timeout(sim_1v1: Simulation):
+    assert sim_1v1.autoref is not None
+
+    # Timeout when simulation is not stepping (e.g. paused).
+    timed_out = sim_1v1._call_autoref_service("/autoref/start_kickoff", lambda a: a.start_kick_off(), timeout=0.05)
+    assert timed_out.success is False
+    assert "Timed out" in timed_out.message
+    # Drain the stale queued action before running the live-stepping test.
+    sim_1v1._drain_autoref_actions()
+
+    # Reset back to a known state by testing stop_play (legal) then stop_play again (illegal)
+    # from a background thread while the main thread steps the simulation.
+    responses = []
+
+    def worker() -> None:
+        responses.append(sim_1v1._call_autoref_service("/autoref/stop_play", lambda a: a.stop_play(), timeout=1.0))
+        responses.append(sim_1v1._call_autoref_service("/autoref/stop_play", lambda a: a.stop_play(), timeout=1.0))
+
+    thread = threading.Thread(target=worker)
+    thread.start()
+    deadline = time.monotonic() + 2.0
+    while thread.is_alive() and time.monotonic() < deadline:
+        sim_1v1.step()
+        time.sleep(0.002)
+    thread.join(timeout=1.0)
+
+    assert len(responses) == 2
+    assert responses[0].success is True
+    assert responses[1].success is False
+    assert sim_1v1.autoref.snapshot().stopped is True

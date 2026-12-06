@@ -1,6 +1,7 @@
 import math
 import queue
 import re
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -17,7 +18,7 @@ from rclpy.time import Time
 from rosgraph_msgs.msg import Clock
 from sensor_msgs.msg import CameraInfo, Image, Imu, JointState
 from std_msgs.msg import Float32
-from std_srvs.srv import Empty
+from std_srvs.srv import Empty, Trigger
 from transforms3d.euler import euler2quat, quat2euler
 from transforms3d.quaternions import qmult
 
@@ -52,6 +53,8 @@ class Simulation(Node):
         self.declare_parameter("autoref", True)
         self.declare_parameter("autoref_competition", "small_advanced")
         self.declare_parameter("autoref_auto_start", True)
+        self.declare_parameter("autoref_auto_start_delay", 0.0)
+        self.declare_parameter("autoref_auto_switch_half", False)
         self.declare_parameter("autoref_broadcast_host", DEFAULT_BROADCAST_HOST)
         self.declare_parameter("autoref_broadcast_port", DEFAULT_BROADCAST_PORT)
         self.declare_parameter("robot_radius", 0.2)
@@ -160,6 +163,15 @@ class Simulation(Node):
 
         self.robot_radius: float = self.get_parameter("robot_radius").get_parameter_value().double_value
         self._autoref_auto_start: bool = self.get_parameter("autoref_auto_start").get_parameter_value().bool_value
+        self._autoref_auto_start_delay: float = (
+            self.get_parameter("autoref_auto_start_delay").get_parameter_value().double_value
+        )
+        if self._autoref_auto_start_delay < 0.0:
+            raise ValueError(f"autoref_auto_start_delay must be non-negative, got {self._autoref_auto_start_delay}")
+        self._autoref_auto_switch_half: bool = (
+            self.get_parameter("autoref_auto_switch_half").get_parameter_value().bool_value
+        )
+        self._pending_auto_kickoff_at: float | None = None
         self._robots_by_player: dict[tuple[Side, int], RobotSimulation] = {
             (robot_sim.metadata.side, robot_sim.metadata.bot_id): robot_sim
             for robot_sim in self.robots
@@ -186,6 +198,7 @@ class Simulation(Node):
             broadcast_host = self.get_parameter("autoref_broadcast_host").get_parameter_value().string_value
             broadcast_port = self.get_parameter("autoref_broadcast_port").get_parameter_value().integer_value
             self.autoref_broadcaster = GameControllerBroadcaster(host=broadcast_host, port=broadcast_port)
+            self._register_autoref_services()
             self._update_autoref_snapshot()
 
         self.imu_frame_id = self.get_parameter("imu_frame").get_parameter_value().string_value
@@ -822,8 +835,12 @@ class Simulation(Node):
             elif isinstance(command, Command.PlaceForWalkIn):
                 self._place_player_for_walk_in(command.side, command.player)
             elif isinstance(command, Command.WalkInComplete):
-                if self._autoref_auto_start and self.autoref is not None and self.autoref.start_kick_off():
-                    self.get_logger().info("[Autoref] Walk-in complete; started kick-off")
+                if self._autoref_auto_start and self.autoref is not None:
+                    self._pending_auto_kickoff_at = self.time + self._autoref_auto_start_delay
+                    if self._autoref_auto_start_delay > 0.0:
+                        self.get_logger().info(
+                            f"[Autoref] Walk-in complete; scheduling kick-off in {self._autoref_auto_start_delay:.1f}s"
+                        )
             elif isinstance(command, Command.Whistle):
                 self.whistle_publisher.publish(self.time_message)
                 self.get_logger().info("[Autoref] Whistle!")
@@ -905,6 +922,68 @@ class Simulation(Node):
                 throttle_duration_sec=5.0,
             )
 
+    def _register_autoref_services(self) -> None:
+        """Expose ROS Trigger services for controlling the automatic referee."""
+        service_actions: list[tuple[str, Callable[[Autoref], bool]]] = [
+            ("/autoref/start_kickoff", lambda autoref: autoref.start_kick_off()),
+            ("/autoref/wait_for_set", lambda autoref: autoref.wait_for_set_play()),
+            ("/autoref/start_playing", lambda autoref: autoref.free_set_play()),
+            ("/autoref/stop_play", lambda autoref: autoref.stop_play()),
+            ("/autoref/resume_play", lambda autoref: autoref.resume_play()),
+            ("/autoref/switch_half", lambda autoref: autoref.switch_half()),
+        ]
+        for service_name, action_fn in service_actions:
+            self.create_service(
+                Trigger,
+                service_name,
+                lambda _req, resp, _name=service_name, _fn=action_fn: self._call_autoref_service(_name, _fn, resp),
+            )
+
+    def _call_autoref_service(
+        self,
+        service_name: str,
+        action_fn: Callable[[Autoref], bool],
+        response: Trigger.Response | None = None,
+        timeout: float = 1.0,
+    ) -> Trigger.Response:
+        """Execute an autoref action on the simulation thread and report whether it was legal."""
+        resp = response if response is not None else Trigger.Response()
+        if self.autoref is None:
+            resp.success = False
+            resp.message = "Autoref is disabled"
+            return resp
+
+        done = threading.Event()
+        result: list[bool] = []
+
+        def _run(autoref: Autoref) -> None:
+            result.append(action_fn(autoref))
+            done.set()
+
+        self.enqueue_autoref_action(_run)
+        if not done.wait(timeout=timeout):
+            resp.success = False
+            resp.message = f"Timed out waiting for simulation step to apply {service_name} (is simulation paused?)"
+            return resp
+
+        applied = result[0]
+        resp.success = applied
+        resp.message = f"Applied {service_name}" if applied else f"Action {service_name} is not legal in current state"
+        return resp
+
+    def _handle_autoref_lifecycle(self) -> None:
+        """Apply host-driven match lifecycle transitions (auto kick-off and auto halftime switch)."""
+        if self.autoref is None:
+            return
+        if self._pending_auto_kickoff_at is not None and self.time + 1e-9 >= self._pending_auto_kickoff_at:
+            self._pending_auto_kickoff_at = None
+            if self.autoref.start_kick_off():
+                self.get_logger().info("[Autoref] Started scheduled kick-off")
+        if self._autoref_auto_switch_half:
+            snap = self._last_autoref_snapshot
+            if snap is not None and snap.first_half and snap.state == "FINISHED" and self.autoref.switch_half():
+                self.get_logger().info("[Autoref] First half finished; automatically switched to second half")
+
     def enqueue_autoref_action(self, action: Callable[[Autoref], None]) -> None:
         """Schedule a callback to run on the simulation thread that owns the GameController."""
         self._autoref_action_queue.put(action)
@@ -938,6 +1017,8 @@ class Simulation(Node):
         )
         self._execute_autoref_commands(commands)
         state_changed = self._update_autoref_snapshot()
+        self._handle_autoref_lifecycle()
+        state_changed |= self._update_autoref_snapshot()
         self._broadcast_autoref_state(force=state_changed)
 
     def destroy_node(self) -> bool:

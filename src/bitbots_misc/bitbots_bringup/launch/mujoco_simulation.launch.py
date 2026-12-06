@@ -102,6 +102,10 @@ def launch_setup(context):
     field_name = LaunchConfiguration("fieldname").perform(context)
     use_web = LaunchConfiguration("web").perform(context).lower() == "true"
     use_autoref = LaunchConfiguration("autoref").perform(context).lower() == "true"
+    autoref_auto_start = LaunchConfiguration("autoref_auto_start").perform(context).lower() == "true"
+    autoref_auto_start_delay = float(LaunchConfiguration("autoref_auto_start_delay").perform(context))
+    autoref_auto_switch_half = LaunchConfiguration("autoref_auto_switch_half").perform(context).lower() == "true"
+    autoref_competition = LaunchConfiguration("autoref_competition").perform(context)
     start_teamplayer = LaunchConfiguration("teamplayer").perform(context).lower() == "true"
     package_share = get_package_share_directory("bitbots_mujoco_sim")
     blackboard_share = get_package_share_directory("bitbots_parameter_blackboard")
@@ -151,6 +155,10 @@ def launch_setup(context):
                     "fieldname": field_name,
                     "num_robots": num_robots_spec,
                     "autoref": use_autoref,
+                    "autoref_auto_start": autoref_auto_start,
+                    "autoref_auto_start_delay": autoref_auto_start_delay,
+                    "autoref_auto_switch_half": autoref_auto_switch_half,
+                    "autoref_competition": autoref_competition,
                 }
             ],
         ),
@@ -247,6 +255,26 @@ def generate_launch_description():
             "autoref",
             default_value="true",
             description="Run the automatic referee inside the simulation",
+        ),
+        DeclareLaunchArgument(
+            "autoref_auto_start",
+            default_value="true",
+            description="Automatically start kick-off after walk-in completes (set false for manual GUI/service start)",
+        ),
+        DeclareLaunchArgument(
+            "autoref_auto_start_delay",
+            default_value="0.0",
+            description="Sim-time delay in seconds after walk-in completion before auto-starting kick-off",
+        ),
+        DeclareLaunchArgument(
+            "autoref_auto_switch_half",
+            default_value="false",
+            description="Automatically switch to the second half when the first half finishes",
+        ),
+        DeclareLaunchArgument(
+            "autoref_competition",
+            default_value="small_advanced",
+            description="GameController competition parameter preset from game_controller_vendor",
         ),
     ]
 
