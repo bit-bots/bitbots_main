@@ -1,4 +1,4 @@
-"""Tests for smart_build.py. Run with: pixi run -e default pytest scripts/test_smart_build.py"""
+"""Tests for smart_build.py. Run with: pixi run -e default pytest scripts/tests/test_smart_build.py"""
 
 import io
 import os
@@ -8,7 +8,7 @@ import tempfile
 import time
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import smart_build as sb  # noqa: E402
 
 ARGS = ["--symlink-install", "--cmake-args", "-DX=1"]
