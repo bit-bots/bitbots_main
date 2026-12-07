@@ -298,7 +298,9 @@ def unpack(ws: Path, env: Path, archive: Path, allowed_roots: list[str]) -> None
             return True
         return any(parts[: len(Path(r).parts)] == Path(r).parts for r in allowed_roots)
 
-    with tarfile.open(archive) as tar:
+    # Artifacts are always uncompressed. Without the explicit mode, tarfile probes compression formats and imports
+    # their modules lazily.
+    with tarfile.open(archive, "r:") as tar:
         for info in tar:
             if info.name.startswith("/") or ".." in Path(info.name).parts or not allowed(info.name):
                 raise CacheError(f"{archive}: member {info.name} is outside {allowed_roots}")
@@ -351,6 +353,17 @@ def restore_package(ws: Path, env: Path, archive: Path, name: str, stamp: str) -
     (ws / "build" / name / STAMP_NAME).write_text(stamp)
 
 
+def drop_workspace_from_sys_path(ws: Path) -> None:
+    """Remove workspace build and install directories from the module search path.
+
+    The pixi activation puts every workspace package on PYTHONPATH. Restoring deletes those directories while
+    worker processes may still import standard library modules lazily, and scanning a directory deleted on NFS
+    fails with ESTALE instead of being skipped. This script never imports workspace packages.
+    """
+    outputs = [ws / "build", ws / "install"]
+    sys.path[:] = [p for p in sys.path if not any(Path(p).resolve().is_relative_to(o) for o in outputs)]
+
+
 def clear_all_stamps(ws: Path) -> None:
     """A build outside the cache's control may change any package, so no stamp can be trusted afterwards."""
     for stamp in (ws / "build").glob(f"*/{STAMP_NAME}"):
@@ -359,6 +372,7 @@ def clear_all_stamps(ws: Path) -> None:
 
 def main(argv: list[str]) -> int:
     ws = Path.cwd().resolve()
+    drop_workspace_from_sys_path(ws)
     if os.environ.get("BITBOTS_BUILD_CACHE", "1") == "0":
         log("BITBOTS_BUILD_CACHE=0, running plain colcon build")
         clear_all_stamps(ws)

@@ -285,6 +285,20 @@ def test_broken_cache_entry_fails_loudly():
             raise AssertionError("a corrupt cache entry must stop the build, not be ignored")
 
 
+def test_workspace_outputs_are_dropped_from_sys_path():
+    with tempfile.TemporaryDirectory() as tmp:
+        ws = Path(tmp)
+        keep = str(ws / "src/pylib")
+        dropped = [str(ws / "install/pylib/lib/python3.12/site-packages"), str(ws / "build/pylib")]
+        old = list(sys.path)
+        sys.path[:] = [keep, *dropped, *old]
+        try:
+            sb.drop_workspace_from_sys_path(ws)
+            assert keep in sys.path and not any(d in sys.path for d in dropped)
+        finally:
+            sys.path[:] = old
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):
