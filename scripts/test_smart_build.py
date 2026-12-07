@@ -205,6 +205,7 @@ class FakeColcon:
         self.calls.append(selected)
         for name in selected:
             write(self.ws / "build" / name / "out.txt", f"built in {self.ws}")
+            write(self.ws / "build" / name / "CTestTestfile.cmake", "add_test(lint)")
             write(self.ws / "install" / name / "share" / "marker", name)
             write(self.ws / "build" / name / "colcon_build.rc", "1" if name in self.fail else "0")
         write(self.ws / "install/setup.sh", f"PREFIX={self.ws}/install")
@@ -248,6 +249,7 @@ def test_main_partial_failure_then_restore_elsewhere():
         assert run_main(ws2, cache, fake2) == 0
         assert fake2.calls == [], "everything comes from the cache"
         assert (ws2 / "build/node/out.txt").read_text() == f"built in {ws2}"
+        assert (ws2 / "build/node/CTestTestfile.cmake").exists(), "colcon test runs ctest in the build directory"
         assert (ws2 / "install/setup.sh").read_text() == f"PREFIX={ws2}/install"
 
 
@@ -266,6 +268,21 @@ def test_stamps_are_cleared_before_a_build_and_by_bypasses():
 
         assert run_main(ws, cache, FakeColcon(ws), {"BITBOTS_BUILD_CACHE": "0"}) == 0
         assert not list((ws / "build").glob(f"*/{sb.STAMP_NAME}")), "a plain colcon build invalidates all stamps"
+
+
+def test_broken_cache_entry_fails_loudly():
+    with tempfile.TemporaryDirectory() as tmp:
+        ws, cache = make_ws(Path(tmp) / "ws"), Path(tmp) / "cache"
+        assert run_main(ws, cache, FakeColcon(ws)) == 0
+        for archive in (cache / f"{os.uname().machine}-test").glob("*.tar"):
+            archive.write_bytes(b"not a tar archive")
+        ws2 = make_ws(Path(tmp) / "ws2")
+        try:
+            run_main(ws2, cache, FakeColcon(ws2))
+        except sb.CacheError as e:
+            assert ".tar" in str(e), "the error names the broken file"
+        else:
+            raise AssertionError("a corrupt cache entry must stop the build, not be ignored")
 
 
 if __name__ == "__main__":

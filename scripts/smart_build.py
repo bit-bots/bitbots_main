@@ -25,12 +25,12 @@ import sys
 import tarfile
 import time
 import xml.etree.ElementTree as ET
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from fnmatch import fnmatch
 from pathlib import Path
 
 # Bump to invalidate every cache entry, e.g. after fixing a missing key input.
-CACHE_SCHEMA = "1"
+CACHE_SCHEMA = "2"
 WS_PLACEHOLDER = b"@@BITBOTS_WORKSPACE@@"
 ENV_PLACEHOLDER = b"@@BITBOTS_PIXI_ENV@@"
 # Dependency tags that can change a package's build output. Exec and test dependencies are not part of the key.
@@ -341,6 +341,16 @@ def colcon(args: list[str]) -> int:
     return subprocess.call(["colcon", "build", *args])
 
 
+def restore_package(ws: Path, env: Path, archive: Path, name: str, stamp: str) -> None:
+    """Replace a package's build and install output with a cache entry. Runs in a worker process."""
+    remove_package_output(ws, name)
+    try:
+        unpack(ws, env, archive, [f"build/{name}", f"install/{name}"])
+    except tarfile.TarError as e:
+        raise CacheError(f"{archive} for {name} is not a valid cache entry: {e}") from e
+    (ws / "build" / name / STAMP_NAME).write_text(stamp)
+
+
 def clear_all_stamps(ws: Path) -> None:
     """A build outside the cache's control may change any package, so no stamp can be trusted afterwards."""
     for stamp in (ws / "build").glob(f"*/{STAMP_NAME}"):
@@ -397,16 +407,14 @@ def main(argv: list[str]) -> int:
             build.append(name)
     log(f"{len(up_to_date)} up to date, {len(restore)} from cache, {len(build)} to build ({time.time() - start:.1f}s)")
 
-    def do_restore(name: str) -> None:
-        remove_package_output(ws, name)
-        unpack(ws, env, cache / f"{keys[name]}.tar", [f"build/{name}", f"install/{name}"])
-        stamp_path(name).write_text(stamp_text(name))
-
     # colcon marks its build directory as ignored, otherwise the package.xml files in it are found as duplicates.
     (ws / "build").mkdir(exist_ok=True)
     (ws / "build" / "COLCON_IGNORE").touch()
-    with ThreadPoolExecutor(32) as pool:
-        list(pool.map(do_restore, restore))
+    # Processes, not threads: unpacking rewrites placeholders in Python and would be serialized by the GIL.
+    with ProcessPoolExecutor(max(1, min(len(restore), os.cpu_count() or 1))) as pool:
+        futures = [pool.submit(restore_package, ws, env, cache / f"{keys[n]}.tar", n, stamp_text(n)) for n in restore]
+        for future in futures:
+            future.result()
     if restore:
         log(f"Restored: {' '.join(sorted(restore))}")
 
