@@ -1,5 +1,7 @@
 <launch>
   <arg name="web" default="true" description="Use web-based mjviser viewer instead of the native MuJoCo viewer"/>
+  <arg name="fieldname" default="" description="Field name whose config provides the default floor profile"/>
+  <arg name="floor" default="" description="Floor surface profile override (empty uses field config or simulator default)"/>
 
   <!-- The web viewer runs headless (no X server), so MuJoCo needs to render the cameras via EGL instead of GLFW -->
   <set_env name="MUJOCO_GL" value="egl" if="$(var web)"/>
@@ -7,5 +9,7 @@
   <node pkg="bitbots_mujoco_sim" exec="sim" name="sim_interface" output="screen">
     <param name="use_namespace" value="false"/>
     <param name="web" value="$(var web)"/>
+    <param name="fieldname" value="$(var fieldname)"/>
+    <param name="floor" value="$(var floor)"/>
   </node>
 </launch>

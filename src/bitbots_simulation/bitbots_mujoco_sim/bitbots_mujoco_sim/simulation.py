@@ -17,6 +17,7 @@ from transforms3d.quaternions import qmult
 
 from bitbots_msgs.msg import JointCommand
 from bitbots_msgs.srv import MoveBall, SimulatorPush
+from bitbots_mujoco_sim.floor import apply_floor_profile, load_floor_catalog, resolve_floor_profile
 from bitbots_mujoco_sim.robot import Robot
 
 BALL_JOINT_NAME = "ball-root"
@@ -28,6 +29,9 @@ class Simulation(Node):
     def __init__(self):
         super().__init__("sim_interface")
         self.declare_parameter("world_file", "")
+        self.declare_parameter("floor", "")
+        self.declare_parameter("fieldname", "")
+        self.declare_parameter("floors_config", "")
         self.declare_parameter("use_namespace", True)
         self.declare_parameter("web", False)
 
@@ -71,6 +75,24 @@ class Simulation(Node):
         self._rng = np.random.default_rng()
 
         self.model: mujoco.MjModel = mujoco.MjModel.from_xml_path(world_file)
+        floors_config = self.get_parameter("floors_config").get_parameter_value().string_value
+        floors_config_path = (
+            Path(floors_config) if floors_config else Path(self.package_path) / "config" / "floors.yaml"
+        )
+        floor_catalog = load_floor_catalog(floors_config_path)
+        floor_profile, floor_source = resolve_floor_profile(
+            floor_catalog,
+            floor=self.get_parameter("floor").get_parameter_value().string_value,
+            fieldname=self.get_parameter("fieldname").get_parameter_value().string_value,
+        )
+        apply_floor_profile(self.model, floor_profile)
+        self.floor_profile = floor_profile
+        self.get_logger().info(
+            f"Using floor profile '{floor_profile.name}' (from {floor_source}): "
+            f"sliding={floor_profile.sliding_friction}, "
+            f"torsional={floor_profile.torsional_friction}, "
+            f"rolling={floor_profile.rolling_friction}"
+        )
         self.data: mujoco.MjData = mujoco.MjData(self.model)
         self.robots: list[RobotSimulation] = [
             RobotSimulation(

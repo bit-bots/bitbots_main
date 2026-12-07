@@ -3,6 +3,7 @@
 parameter_blackboard:
   ros__parameters:
     field:
+      floor: new_lab_grass   # Floor surface profile (see bitbots_mujoco_sim/config/floors.yaml)
       size:
         x: 14.0
         y: 9.0

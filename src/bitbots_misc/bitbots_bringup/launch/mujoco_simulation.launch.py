@@ -116,11 +116,15 @@ def launch_setup(context):
     num_robots = int(LaunchConfiguration("num_robots").perform(context))
     robot_type = str(LaunchConfiguration("robot_type").perform(context))
     use_web = LaunchConfiguration("web").perform(context).lower() == "true"
+    fieldname = LaunchConfiguration("fieldname").perform(context)
+    floor = LaunchConfiguration("floor").perform(context)
     package_share = get_package_share_directory("bitbots_mujoco_sim")
     bridge_config_dir = Path(package_share) / "config" / "domain_bridges"
 
     # Get teamplayer argument values - only pass if explicitly set (not empty)
-    teamplayer_args = ["sim:=true"]  # sim is always true for mujoco simulation
+    teamplayer_args = ["sim:=true", f"fieldname:={fieldname}"]  # sim is always true for mujoco simulation
+    if floor:
+        teamplayer_args.append(f"floor:={floor}")
     for arg_name, _ in TEAMPLAYER_ARGS:
         value = LaunchConfiguration(arg_name).perform(context)
         if value:  # Only pass if not empty string
@@ -140,7 +144,14 @@ def launch_setup(context):
             name="sim_interface",
             output="screen",
             emulate_tty=True,
-            parameters=[{"world_file": str(world_file), "web": use_web}],
+            parameters=[
+                {
+                    "world_file": str(world_file),
+                    "web": use_web,
+                    "fieldname": fieldname,
+                    "floor": floor,
+                }
+            ],
         ),
     )
 
@@ -201,6 +212,16 @@ def generate_launch_description():
             "web",
             default_value="true",
             description="Use web-based mjviser viewer instead of the native MuJoCo viewer",
+        ),
+        DeclareLaunchArgument(
+            "fieldname",
+            default_value="hsl_kid",
+            description="Field name whose config provides field geometry and default floor profile",
+        ),
+        DeclareLaunchArgument(
+            "floor",
+            default_value="",
+            description="Floor surface profile override (empty uses field config)",
         ),
     ]
 

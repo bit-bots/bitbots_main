@@ -18,6 +18,7 @@ def generate_launch_description() -> LaunchDescription:
     def create_node(context, *args, **kwargs):
         in_sim = LaunchConfiguration("sim").perform(context) == "true"
         field_name = LaunchConfiguration("fieldname").perform(context)
+        floor = LaunchConfiguration("floor").perform(context)
 
         parameters = [
             {"simulation_active": in_sim},
@@ -27,6 +28,8 @@ def generate_launch_description() -> LaunchDescription:
             ParameterFile(PathJoinSubstitution([package_share, "config", "global_parameters.yaml"])),
             ParameterFile(PathJoinSubstitution([package_share, "config", "game_settings.yaml"])),
         ]
+        if floor:
+            parameters.append({"field.floor": floor})
 
         robot_domain = os.environ.get("ROS_DOMAIN_ID")
         if in_sim and robot_domain is not None:
@@ -54,6 +57,11 @@ def generate_launch_description() -> LaunchDescription:
                 "fieldname",
                 default_value=PythonExpression(["'hsl_kid' if '", sim, "' == 'true' else 'labor'"]),
                 description="Field name to load parameters for.",
+            ),
+            DeclareLaunchArgument(
+                "floor",
+                default_value="",
+                description="Optional floor surface profile override (empty uses field config).",
             ),
             IncludeLaunchDescription(
                 AnyLaunchDescriptionSource(

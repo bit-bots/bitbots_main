@@ -25,6 +25,8 @@
   <depend>ament_index_python</depend>
   <depend>python3-numpy</depend>
   <depend>python3-mujoco</depend>
+  <depend>python3-yaml</depend>
+  <exec_depend>bitbots_parameter_blackboard</exec_depend>
 
   <test_depend>ament_cmake_mypy</test_depend>
 
