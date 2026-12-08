@@ -17,6 +17,7 @@ from transforms3d.quaternions import qmult
 
 from bitbots_msgs.msg import JointCommand
 from bitbots_msgs.srv import MoveBall, SimulatorPush
+from bitbots_mujoco_sim.camera import CAMERA_HEIGHT, CAMERA_WIDTH
 from bitbots_mujoco_sim.robot import Robot
 
 BALL_JOINT_NAME = "ball-root"
@@ -70,8 +71,15 @@ class Simulation(Node):
         self.orientation_bias_stddev = self.get_parameter("orientation_bias_stddev").get_parameter_value().double_value
         self._rng = np.random.default_rng()
 
+        self.imu_frame_id = self.get_parameter("imu_frame").get_parameter_value().string_value
+        self.camera_optical_frame_id = self.get_parameter("camera_optical_frame").get_parameter_value().string_value
         self.model: mujoco.MjModel = mujoco.MjModel.from_xml_path(world_file)
         self.data: mujoco.MjData = mujoco.MjData(self.model)
+        robot_indices = self._find_robot_indices()
+        # Share a single EGL/OpenGL renderer across all robots to avoid context switching and duplicate VRAM
+        self.camera_renderer: mujoco.Renderer | None = (
+            mujoco.Renderer(self.model, height=CAMERA_HEIGHT, width=CAMERA_WIDTH) if robot_indices else None
+        )
         self.robots: list[RobotSimulation] = [
             RobotSimulation(
                 self,
@@ -88,9 +96,10 @@ class Simulation(Node):
                         "orientation_bias_stddev": self.orientation_bias_stddev,
                     },
                     rng=self._rng,
+                    camera_renderer=self.camera_renderer,
                 ),
             )
-            for idx in self._find_robot_indices()
+            for idx in robot_indices
         ]
 
         self._apply_home_keyframe()
@@ -112,8 +121,6 @@ class Simulation(Node):
         self.create_service(Empty, "/reset_ball", self.reset_ball_callback)
         self.create_service(MoveBall, "/move_ball", self.move_ball_callback)
 
-        self.imu_frame_id = self.get_parameter("imu_frame").get_parameter_value().string_value
-        self.camera_optical_frame_id = self.get_parameter("camera_optical_frame").get_parameter_value().string_value
         self.camera_active = True
         self.early_events = []
         self.events = [
@@ -607,6 +614,12 @@ class Simulation(Node):
         clock_msg.clock = self.time_message
         self.clock_publisher.publish(clock_msg)
 
+    def destroy_node(self) -> bool:
+        if self.camera_renderer is not None:
+            self.camera_renderer.close()
+            self.camera_renderer = None
+        return super().destroy_node()
+
     def publish(self, executor: Callable[["RobotSimulation"], None]) -> None:
         for robot in self.robots:
             executor(robot)
@@ -633,6 +646,24 @@ class RobotSimulation:
 
         self.simulation.create_subscription(JointCommand, _topic("joint_command"), self.joint_command_callback, 1)
         self.simulation.create_service(SimulatorPush, _topic("simulator_push"), self.simulator_push_callback)
+
+        camera = self.robot.camera
+        self._img_msg = Image()
+        self._img_msg.header.frame_id = self.simulation.camera_optical_frame_id
+        self._img_msg.encoding = "rgb8"
+        self._img_msg.height = camera.height
+        self._img_msg.width = camera.width
+        self._img_msg.step = 3 * camera.width
+
+        self._cam_info_msg = CameraInfo()
+        self._cam_info_msg.header.frame_id = self.simulation.camera_optical_frame_id
+        self._cam_info_msg.height = camera.height
+        self._cam_info_msg.width = camera.width
+        self._cam_info_msg.distortion_model = "plumb_bob"
+        self._cam_info_msg.d = [0.0, 0.0, 0.0, 0.0, 0.0]
+        self._cam_info_msg.k = [camera.fx, 0.0, camera.cx, 0.0, camera.fy, camera.cy, 0.0, 0.0, 1.0]
+        self._cam_info_msg.r = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+        self._cam_info_msg.p = [camera.fx, 0.0, camera.cx, 0.0, 0.0, camera.fy, camera.cy, 0.0, 0.0, 0.0, 1.0, 0.0]
 
     @property
     def domain(self) -> int:
@@ -689,28 +720,22 @@ class RobotSimulation:
         if not self.simulation.camera_active:
             return
 
-        img = Image()
-        img.header.stamp = self.simulation.time_message
-        img.header.frame_id = self.simulation.camera_optical_frame_id
-        img.encoding = "bgra8"
-        img.height = self.robot.camera.height
-        img.width = self.robot.camera.width
-        img.step = 4 * self.robot.camera.width
-        img.data = self.robot.camera.render()
-        self.node_publishers["camera_proc"].publish(img)
+        cam_pub = self.node_publishers["camera_proc"]
+        info_pub = self.node_publishers["camera_info"]
+        has_img_sub = cam_pub.get_subscription_count() > 0
+        has_info_sub = info_pub.get_subscription_count() > 0
+        if not has_img_sub and not has_info_sub:
+            return
 
-        cam_info = CameraInfo()
-        cam_info.header = img.header
-        cam_info.height = self.robot.camera.height
-        cam_info.width = self.robot.camera.width
+        stamp = self.simulation.time_message
+        if has_img_sub:
+            self._img_msg.header.stamp = stamp
+            self._img_msg.data = self.robot.camera.render()
+            cam_pub.publish(self._img_msg)
 
-        camera = self.robot.camera
-        cam_info.distortion_model = "plumb_bob"
-        cam_info.d = [0.0, 0.0, 0.0, 0.0, 0.0]
-        cam_info.k = [camera.fx, 0.0, camera.cx, 0.0, camera.fy, camera.cy, 0.0, 0.0, 1.0]
-        cam_info.r = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
-        cam_info.p = [camera.fx, 0.0, camera.cx, 0.0, 0.0, camera.fy, camera.cy, 0.0, 0.0, 0.0, 1.0, 0.0]
-        self.node_publishers["camera_info"].publish(cam_info)
+        if has_info_sub:
+            self._cam_info_msg.header.stamp = stamp
+            info_pub.publish(self._cam_info_msg)
 
     def simulator_push_callback(
         self, request: SimulatorPush.Request, response: SimulatorPush.Response
