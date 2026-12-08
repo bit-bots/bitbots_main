@@ -1,11 +1,11 @@
 import time
 from collections.abc import Callable
+from enum import StrEnum
 from pathlib import Path
 
 import mujoco
 import numpy as np
 from ament_index_python.packages import get_package_share_directory
-from mujoco import viewer
 from rclpy.node import Node
 from rclpy.time import Time
 from rosgraph_msgs.msg import Clock
@@ -23,6 +23,14 @@ from bitbots_mujoco_sim.robot import Robot
 BALL_JOINT_NAME = "ball-root"
 
 
+class ViewerType(StrEnum):
+    """Supported simulation viewer backends."""
+
+    MJVISER = "mjviser"
+    NATIVE = "native"
+    STUDIO = "studio"
+
+
 class Simulation(Node):
     """Manages the MuJoCo simulation state and its components."""
 
@@ -30,7 +38,7 @@ class Simulation(Node):
         super().__init__("sim_interface")
         self.declare_parameter("world_file", "")
         self.declare_parameter("use_namespace", True)
-        self.declare_parameter("web", False)
+        self.declare_parameter("viewer", ViewerType.MJVISER.value)
 
         # These default value are oriented on some real world data in standstill.
         # They are a bit worse than what was observed there.
@@ -53,6 +61,14 @@ class Simulation(Node):
         world_file = self.get_parameter("world_file").get_parameter_value().string_value
         if not world_file:
             world_file = self._generate_default_world()
+        self._world_file = world_file
+
+        viewer_param = self.get_parameter("viewer").get_parameter_value().string_value.lower()
+        try:
+            self.viewer_type = ViewerType(viewer_param)
+        except ValueError as exc:
+            valid = ", ".join(v.value for v in ViewerType)
+            raise ValueError(f"Invalid 'viewer' parameter '{viewer_param}'. Expected one of: {valid}.") from exc
 
         self.use_namespace: bool = self.get_parameter("use_namespace").get_parameter_value().bool_value
         self.imu_accelerometer_gaussian_stddev = (
@@ -203,12 +219,16 @@ class Simulation(Node):
             self.paused = not self.paused
 
     def run(self) -> None:
-        if self.get_parameter("web").get_parameter_value().bool_value:
+        if self.viewer_type is ViewerType.MJVISER:
             self._run_web_viewer()
+        elif self.viewer_type is ViewerType.STUDIO:
+            self._run_studio_viewer()
         else:
             self._run_native_viewer()
 
     def _run_native_viewer(self) -> None:
+        from mujoco import viewer
+
         print("Starting simulation viewer...")
         with viewer.launch_passive(
             self.model, self.data, key_callback=self._key_callback, show_left_ui=False, show_right_ui=False
@@ -275,6 +295,142 @@ class Simulation(Node):
         self._add_ball_textures(viewer.scene.server)
         self._add_body_drag(viewer.scene)
         viewer.run()
+
+    def _run_studio_viewer(self) -> None:
+        from mujoco.studio import (
+            app as studio_app,
+        )
+        from mujoco.studio import (
+            launch_web,
+            messages,
+            plugin,
+            viewer_handle,
+            viewer_protocol,
+        )
+        from mujoco.studio import (
+            sim as studio_sim,
+        )
+
+        print("Starting MuJoCo Studio web viewer...")
+        sim_node = self
+        frame_time = 1.0 / 60.0
+        speed_deadband = 1.0
+
+        class _BitBotsStepControl(plugin.SimPlugin):
+            """Drives Simulation.step() with real-time pacing and Studio pause/speed controls."""
+
+            def __init__(self) -> None:
+                self._pause_state = studio_sim.PauseState.UNPAUSED
+                self._speed = 100.0
+                self._single_step = False
+                now = time.perf_counter()
+                self._last_tick = now
+                self._budget = 0.0
+                self._stats_steps = 0
+                self._stats_last_time = now
+                self._measured_speed = -1.0
+                self._reported_speed = -1.0
+
+            def _snapshot(self) -> messages.StepControlSnapshot:
+                if self._measured_speed >= 0.0 and (
+                    self._reported_speed < 0.0 or abs(self._measured_speed - self._reported_speed) >= speed_deadband
+                ):
+                    self._reported_speed = self._measured_speed
+                return messages.StepControlSnapshot(
+                    pause_state=self._pause_state,
+                    speed=self._speed,
+                    speed_measured=self._reported_speed,
+                )
+
+            @messages.handler(priority=messages.Priority.INTERNAL)
+            def _on_post_model(self, _event: messages.PostModelEvent) -> None:
+                self._last_tick = time.perf_counter()
+                self._budget = 0.0
+                self.handle.send_to_viewer(self._snapshot())
+
+            @messages.handler(priority=messages.Priority.INTERNAL)
+            def _on_reset(self, _event: messages.ResetEvent) -> None:
+                self._last_tick = time.perf_counter()
+                self._budget = 0.0
+
+            @messages.handler(priority=messages.Priority.INTERNAL)
+            def _on_step_control(self, event: messages.StepControlSnapshot) -> bool:
+                self._pause_state = event.pause_state
+                self._speed = max(0.0, float(event.speed))
+                self._last_tick = time.perf_counter()
+                self._budget = 0.0
+                return True
+
+            @messages.handler(priority=messages.Priority.INTERNAL)
+            def _on_single_step(self, _event: messages.SingleStepEvent) -> bool:
+                self._single_step = True
+                return True
+
+            @messages.handler(priority=messages.Priority.INTERNAL)
+            def _on_pause(self, event: messages.RequestPauseEvent) -> bool:
+                with self.handle.send_if_changes(self._snapshot):
+                    self._pause_state = event.pause_state
+                    self._last_tick = time.perf_counter()
+                    self._budget = 0.0
+                return True
+
+            @messages.handler(priority=messages.Priority.INTERNAL)
+            def _on_step(self, _event: messages.StepEvent) -> None:
+                now = time.perf_counter()
+                dt = now - self._last_tick
+                self._last_tick = now
+
+                if self._pause_state != studio_sim.PauseState.UNPAUSED:
+                    if self._single_step:
+                        self._single_step = False
+                        sim_node.step()
+                    else:
+                        time.sleep(0.01)
+                    return
+
+                step_dt = sim_node.timestep
+                speed_factor = self._speed / 100.0
+                if speed_factor <= 0.0:
+                    time.sleep(0.01)
+                    return
+
+                self._budget += dt * speed_factor
+                if self._budget < step_dt:
+                    wait = (step_dt - self._budget) / speed_factor
+                    time.sleep(min(wait, 0.001))
+                    return
+
+                deadline = now + frame_time
+                hit_deadline = False
+                while self._budget >= step_dt:
+                    sim_node.step()
+                    self._budget -= step_dt
+                    self._stats_steps += 1
+                    if time.perf_counter() >= deadline:
+                        hit_deadline = True
+                        break
+
+                if hit_deadline:
+                    self._budget = min(self._budget, step_dt)
+
+                stats_elapsed = time.perf_counter() - self._stats_last_time
+                if stats_elapsed >= 0.5:
+                    self._measured_speed = (self._stats_steps * step_dt / stats_elapsed) * 100.0
+                    self._stats_steps = 0
+                    self._stats_last_time += stats_elapsed
+                    if self._reported_speed < 0.0 or abs(self._measured_speed - self._reported_speed) >= speed_deadband:
+                        self.handle.send_to_viewer(self._snapshot())
+
+                # Yield briefly so the viewer and ROS threads are not starved of the GIL.
+                time.sleep(0.001)
+
+        config = viewer_protocol.ViewerConfig(
+            title="Bit-Bots MuJoCo Simulation",
+            gfx="web",
+        )
+        with launch_web.launch(config, plugins=[studio_app.App(), _BitBotsStepControl()]) as handle:
+            handle.set_model(self.model, path=self._world_file, data=self.data)
+            viewer_handle.run_sim_loop(handle)
 
     def _add_field_textures(self, server) -> None:
         """Render textured plane geoms (e.g. the soccer field) as flat images in viser.
