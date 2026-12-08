@@ -30,7 +30,7 @@ class JointHandler(Handler):
         published_joint_names = [self._ordered_relevant_joint_names[i] for i in self._publish_indices]
 
         self._joint_state_sub = self._node.create_subscription(
-            JointState, "joint_states", self._joint_state_callback, 10
+            JointState, "joint_states", self._joint_state_callback, 1
         )
         self._joint_command = JointCommand()
         self._joint_command.joint_names = published_joint_names
@@ -42,18 +42,21 @@ class JointHandler(Handler):
         self._joint_command.kd = self._kd[self._publish_indices]
 
         self._joint_state_indices = None
+        self._cached_joint_state_names: list[str] | None = None
 
     def _joint_state_callback(self, msg: JointState):
-        if self._joint_state is not None and self._joint_state.name != msg.name:
-            self._joint_state_indices = None
         self._joint_state = msg
 
     def has_data(self):
         return self._joint_state is not None
 
-    def get_angle_data(self) -> np.ndarray:
-        if self._joint_state_indices is None:
+    def _ensure_joint_state_indices(self) -> None:
+        assert self._joint_state is not None
+        if self._joint_state_indices is None or self._cached_joint_state_names != self._joint_state.name:
             self._cache_joint_state_indices()
+
+    def get_angle_data(self) -> np.ndarray:
+        self._ensure_joint_state_indices()
 
         assert self._joint_state is not None
         assert self._joint_state_indices is not None
@@ -70,8 +73,7 @@ class JointHandler(Handler):
         return joint_angles
 
     def get_velocity_data(self) -> np.ndarray:
-        if self._joint_state_indices is None:
-            self._cache_joint_state_indices()
+        self._ensure_joint_state_indices()
 
         assert self._joint_state is not None
         assert self._joint_state_indices is not None
@@ -86,8 +88,7 @@ class JointHandler(Handler):
         return joint_velocities
 
     def get_joint_commands(self, onnx_pred, relative_to_current: bool = False) -> JointCommand:
-        if self._joint_state_indices is None:
-            self._cache_joint_state_indices()
+        self._ensure_joint_state_indices()
 
         assert self._joint_state is not None
         assert self._joint_state_indices is not None
@@ -118,4 +119,5 @@ class JointHandler(Handler):
 
     def _cache_joint_state_indices(self):
         assert self._joint_state is not None
+        self._cached_joint_state_names = list(self._joint_state.name)
         self._joint_state_indices = [self._joint_state.name.index(name) for name in self._ordered_relevant_joint_names]
