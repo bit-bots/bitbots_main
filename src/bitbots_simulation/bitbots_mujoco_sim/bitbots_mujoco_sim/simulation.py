@@ -127,7 +127,10 @@ class Simulation(Node):
         self.camera_active = True
         self.early_events = []
         self.events = [
-            {"frequency": 1, "handler": self.publish_clock_event},
+            # Publish /clock in lockstep with the fastest sensor topics (joint_states & IMU)
+            # so every sensor stamp matches a /clock tick without waking all subscribers on
+            # intermediate sub-steps that produce no new ROS messages.
+            {"frequency": 4, "handler": self.publish_clock_event},
             {"frequency": 4, "handler": lambda: self.publish(lambda robot: robot.publish_ros_joint_states_event())},
             {"frequency": 4, "handler": lambda: self.publish(lambda robot: robot.publish_imu_event())},
             {"frequency": 32, "handler": lambda: self.publish(lambda robot: robot.publish_camera_event())},
