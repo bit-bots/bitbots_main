@@ -1,4 +1,5 @@
 import math
+import threading
 from typing import Optional
 
 import numpy as np
@@ -9,6 +10,7 @@ from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped
 from rclpy.action import ActionServer, CancelResponse, GoalResponse
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.duration import Duration
+from rclpy.task import Future
 from rclpy.time import Time
 
 from bitbots_msgs.action import Kick
@@ -104,13 +106,13 @@ class SoccerCommandHandler(Handler):
             PoseWithCovarianceStamped, "ball_position_relative_filtered", self._ball_callback, 1
         )
 
-        # The kick action runs in its own (reentrant) callback group so its
-        # timed execute callback can run concurrently with the control loop.
+        # The kick action executes its blocking sleep loop on a worker thread awaited
+        # via a Future so the node can run on EventsExecutor without blocking the control loop.
         self._kick_action_server = ActionServer(
             self._node,
             Kick,
             "rl_kick",
-            execute_callback=self._execute_kick,
+            execute_callback=self._execute_kick_async,
             goal_callback=self._goal_callback,
             cancel_callback=self._cancel_callback,
             callback_group=ReentrantCallbackGroup(),
@@ -196,12 +198,24 @@ class SoccerCommandHandler(Handler):
         self._last_kick_dir_b = _wrap_to_pi(self._kick_dir_odom - yaw_now)
         return self._last_kick_dir_b
 
+    async def _execute_kick_async(self, goal_handle):
+        """Run the blocking kick state machine off the executor thread."""
+        future = Future()
+
+        def _worker() -> None:
+            try:
+                future.set_result(self._execute_kick(goal_handle))
+            except Exception as exc:
+                future.set_exception(exc)
+
+        threading.Thread(target=_worker, daemon=True).start()
+        return await future
+
     def _execute_kick(self, goal_handle):
         """Hold the kick active for the requested timeout, then clear it.
 
-        Runs in the action server's reentrant callback group (i.e. its own
-        thread under a MultiThreadedExecutor) so the 50 Hz control loop keeps
-        running while the kick is held.
+        Runs on a background thread awaited by ``_execute_kick_async`` so the
+        control loop keeps running on ``EventsExecutor`` while the kick is held.
         """
         goal = goal_handle.request
         timeout = float(goal.timeout) if goal.timeout > 0.0 else self._default_kick_timeout
