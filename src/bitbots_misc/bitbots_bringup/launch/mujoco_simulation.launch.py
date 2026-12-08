@@ -130,6 +130,11 @@ def launch_setup(context):
 
     actions = []
 
+    sim_env = {}
+    if use_web and "MUJOCO_GL" not in os.environ:
+        # The web viewer runs headless, so MuJoCo needs EGL instead of GLFW for camera rendering
+        sim_env["MUJOCO_GL"] = "egl"
+
     actions.append(
         LogInfo(msg=f"Starting MuJoCo simulation with {num_robots} robot(s)"),
     )
@@ -140,6 +145,7 @@ def launch_setup(context):
             name="sim_interface",
             output="screen",
             emulate_tty=True,
+            additional_env=sim_env,
             parameters=[{"world_file": str(world_file), "web": use_web}],
         ),
     )
