@@ -18,20 +18,21 @@ from launch_ros.actions import Node
 # Empty string default means "not set" - will use teamplayer's default
 # sim is always true for mujoco simulation
 TEAMPLAYER_ARGS = [
-    ("audio", "Whether the audio system should be started"),
-    ("behavior", "Whether the behavior control system should be started"),
-    ("behavior_dsd_file", "The behavior dsd file that should be used"),
-    ("game_controller", "Whether the Gamecontroller module should be started"),
-    ("ipm", "Whether the inverse perspective mapping should be started"),
-    ("localization", "Whether the localization system should be started"),
-    ("motion", "Whether the motion control system should be started"),
-    ("path_planning", "Whether the path planning should be started"),
-    ("teamcom", "Whether the team communication system should be started"),
-    ("vision", "Whether the vision system should be started"),
-    ("world_model", "Whether the world model should be started"),
-    ("monitoring", "Whether the system monitor and udp bridge should be started"),
-    ("record", "Whether the ros bag recording should be started"),
-    ("tts", "Whether to speak"),
+    ("audio", "Whether the audio system should be started", "false"),
+    ("behavior", "Whether the behavior control system should be started", ""),
+    ("behavior_dsd_file", "The behavior dsd file that should be used", ""),
+    ("game_controller", "Whether the Gamecontroller module should be started", ""),
+    ("ipm", "Whether the inverse perspective mapping should be started", ""),
+    ("localization", "Whether the localization system should be started", ""),
+    ("motion", "Whether the motion control system should be started", ""),
+    ("path_planning", "Whether the path planning should be started", ""),
+    ("teamcom", "Whether the team communication system should be started", ""),
+    ("vision", "Whether the vision system should be started", ""),
+    ("whistle_detector", "Whether the whistle detector should be started", "false"),
+    ("world_model", "Whether the world model should be started", ""),
+    ("monitoring", "Whether the system monitor and udp bridge should be started", ""),
+    ("record", "Whether the ros bag recording should be started", ""),
+    ("tts", "Whether to speak", ""),
 ]
 
 
@@ -121,7 +122,7 @@ def launch_setup(context):
 
     # Get teamplayer argument values - only pass if explicitly set (not empty)
     teamplayer_args = ["sim:=true"]  # sim is always true for mujoco simulation
-    for arg_name, _ in TEAMPLAYER_ARGS:
+    for arg_name, _, _ in TEAMPLAYER_ARGS:
         value = LaunchConfiguration(arg_name).perform(context)
         if value:  # Only pass if not empty string
             teamplayer_args.append(f"{arg_name}:={value}")
@@ -210,12 +211,12 @@ def generate_launch_description():
         ),
     ]
 
-    # Add all teamplayer arguments with empty default (means use teamplayer's default)
-    for arg_name, description in TEAMPLAYER_ARGS:
+    # Add all teamplayer arguments (empty default means use teamplayer's default)
+    for arg_name, description, default_value in TEAMPLAYER_ARGS:
         declared_args.append(
             DeclareLaunchArgument(
                 arg_name,
-                default_value="",
+                default_value=default_value,
                 description=description,
             )
         )
