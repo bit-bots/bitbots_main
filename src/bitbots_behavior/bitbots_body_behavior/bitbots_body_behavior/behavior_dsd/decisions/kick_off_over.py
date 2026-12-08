@@ -1,3 +1,5 @@
+import math
+
 from bitbots_blackboard.body_blackboard import BodyBlackboard
 from dynamic_stack_decider.abstract_decision_element import AbstractDecisionElement
 
@@ -27,7 +29,7 @@ class KickOffOver(AbstractDecisionElement):
             return "NO"
 
         ball_x, ball_y = self.blackboard.world_model.get_ball_position_xy()
-        if abs(ball_x) > self.kickoff_min_ball_movement or abs(ball_y) > self.kickoff_min_ball_movement:
+        if math.hypot(ball_x, ball_y) > self.kickoff_min_ball_movement:
             self.publish_debug_data("Reason", "Opp kick off ball moved")
             self.kick_off_over = True
             return "YES"
