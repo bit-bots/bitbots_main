@@ -1,5 +1,6 @@
 #include <pybind11/embed.h>
 
+#include <atomic>
 #include <bitbots_msgs/msg/animation.hpp>
 #include <bitbots_msgs/msg/joint_command.hpp>
 #include <bitbots_msgs/msg/robot_control_state.hpp>
@@ -76,6 +77,7 @@ class HCM_CPP : public rclcpp::Node {
   void animation_callback(bitbots_msgs::msg::Animation msg) {
     // The animation server is sending us goal positions for the next keyframe
     last_animation_goal_time_ = msg.joint_command.header.stamp;
+    animation_goal_time_dirty_.store(true, std::memory_order_release);
 
     // Forward joint positions to motors if there are any and we're in the right state
     // The right state is either one of the animation robot control states or if the animation is from the HCM
@@ -103,12 +105,14 @@ class HCM_CPP : public rclcpp::Node {
 
   void walking_goal_callback(bitbots_msgs::msg::JointCommand msg) {
     last_walking_time_ = msg.header.stamp;
+    walking_time_dirty_.store(true, std::memory_order_release);
 
     // Detect significant motion: any joint moved more than the threshold relative to the previous walk command
     if (last_walk_command_ && msg.positions.size() == last_walk_command_->positions.size()) {
       for (size_t i = 0; i < msg.positions.size(); ++i) {
         if (std::abs(msg.positions[i] - last_walk_command_->positions[i]) > significant_motion_threshold_) {
           last_significant_walk_motion_time_ = msg.header.stamp;
+          significant_walk_motion_time_dirty_.store(true, std::memory_order_release);
           break;
         }
       }
@@ -125,6 +129,7 @@ class HCM_CPP : public rclcpp::Node {
     // The kick is sending us joint goals; remember when the last one arrived so
     // the DSD (RecentKickGoals) can tell whether a kick is currently active.
     last_kick_goal_time_ = msg.header.stamp;
+    kick_goal_time_dirty_.store(true, std::memory_order_release);
 
     // Forward the kick goal to the motors if we are in a state that allows it.
     // CONTROLLABLE lets the first goal through (which then transitions us to
@@ -145,33 +150,41 @@ class HCM_CPP : public rclcpp::Node {
     }
   }
 
-  void joint_state_callback(sensor_msgs::msg::JointState msg) { current_joint_state_ = msg; }
+  void joint_state_callback(sensor_msgs::msg::JointState msg) {
+    current_joint_state_ = msg;
+    joint_state_dirty_.store(true, std::memory_order_release);
+  }
 
-  void imu_callback(sensor_msgs::msg::Imu msg) { current_imu_ = msg; }
+  void imu_callback(sensor_msgs::msg::Imu msg) {
+    current_imu_ = msg;
+    imu_dirty_.store(true, std::memory_order_release);
+  }
 
   void tick() {
     // Performs one tick of the HCM DSD
 
-    // Pass the data we have got until now to the python module
-    if (current_imu_) {
+    // Only serialize and push inputs that actually changed since the previous tick
+    if (imu_dirty_.exchange(false, std::memory_order_acq_rel) && current_imu_) {
       hcm_py_.attr("set_imu")(ros2_python_extension::toPython(current_imu_.value()));
     }
-    if (current_joint_state_)
+    if (joint_state_dirty_.exchange(false, std::memory_order_acq_rel) && current_joint_state_) {
       hcm_py_.attr("set_current_joint_state")(
           ros2_python_extension::toPython<sensor_msgs::msg::JointState>(current_joint_state_.value()));
-    if (last_walking_time_) {
+    }
+    if (walking_time_dirty_.exchange(false, std::memory_order_acq_rel) && last_walking_time_) {
       hcm_py_.attr("set_last_walking_goal_time")(
           ros2_python_extension::toPython<builtin_interfaces::msg::Time>(last_walking_time_.value()));
     }
-    if (last_significant_walk_motion_time_) {
+    if (significant_walk_motion_time_dirty_.exchange(false, std::memory_order_acq_rel) &&
+        last_significant_walk_motion_time_) {
       hcm_py_.attr("set_last_significant_walk_motion_time")(
           ros2_python_extension::toPython<builtin_interfaces::msg::Time>(last_significant_walk_motion_time_.value()));
     }
-    if (last_animation_goal_time_) {
+    if (animation_goal_time_dirty_.exchange(false, std::memory_order_acq_rel) && last_animation_goal_time_) {
       hcm_py_.attr("set_last_animation_goal_time")(
           ros2_python_extension::toPython<builtin_interfaces::msg::Time>(last_animation_goal_time_.value()));
     }
-    if (last_kick_goal_time_) {
+    if (kick_goal_time_dirty_.exchange(false, std::memory_order_acq_rel) && last_kick_goal_time_) {
       hcm_py_.attr("set_last_kick_goal_time")(
           ros2_python_extension::toPython<builtin_interfaces::msg::Time>(last_kick_goal_time_.value()));
     }
@@ -214,6 +227,14 @@ class HCM_CPP : public rclcpp::Node {
   // Kicking states
   std::optional<builtin_interfaces::msg::Time> last_kick_goal_time_;
 
+  // Dirty flags to avoid redundant CDR serialization into Python on unchanged inputs
+  std::atomic<bool> imu_dirty_{false};
+  std::atomic<bool> joint_state_dirty_{false};
+  std::atomic<bool> walking_time_dirty_{false};
+  std::atomic<bool> significant_walk_motion_time_dirty_{false};
+  std::atomic<bool> animation_goal_time_dirty_{false};
+  std::atomic<bool> kick_goal_time_dirty_{false};
+
   // Publishers
   rclcpp::Publisher<bitbots_msgs::msg::JointCommand>::SharedPtr pub_controller_command_;
   rclcpp::Publisher<bitbots_msgs::msg::RobotControlState>::SharedPtr pub_robot_state_;
@@ -242,17 +263,19 @@ int main(int argc, char** argv) {
   std::thread thread_obj(thread_spin, exec);
 
   auto last_time = node->get_clock()->now();
-  rclcpp::Rate rate = rclcpp::Rate(100.0);
+  const rclcpp::Duration tick_period = rclcpp::Duration::from_seconds(1.0 / 100.0);
   while (rclcpp::ok()) {
-    // Check if time progressed
+    // Pace on the node's clock (sim time in simulation, wall time on hardware)
+    // without a 1 ms busy-polling loop.
+    node->get_clock()->sleep_for(tick_period);
+    if (!rclcpp::ok()) {
+      break;
+    }
     auto current_time = node->get_clock()->now();
     if (current_time > last_time) {
       last_time = current_time;
       node->tick();
-      rate.sleep();
     }
-    // really short sleep to not waste cpu time
-    std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
   // Join the thread
   thread_obj.join();
