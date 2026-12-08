@@ -136,9 +136,8 @@ class Simulation(Node):
             # message stamp matches a /clock tick and periodic/sleep-based control loops
             # divide cleanly without aliasing.
             {"frequency": 5, "handler": self.publish_clock_event},
-            {"frequency": 5, "handler": lambda: self.publish(lambda robot: robot.publish_ros_joint_states_event())},
-            {"frequency": 5, "handler": lambda: self.publish(lambda robot: robot.publish_imu_event())},
-            {"frequency": 30, "handler": lambda: self.publish(lambda robot: robot.publish_camera_event())},
+            {"frequency": 5, "handler": self._publish_joint_states_and_imu},
+            {"frequency": 30, "handler": self._publish_cameras},
         ]
 
     def _apply_jersey_overrides(self) -> None:
@@ -506,6 +505,8 @@ class Simulation(Node):
 
     def _apply_drag_targets(self) -> None:
         """Pin dragged joints to their x-y targets or their rotation poses."""
+        if not self._drag_targets and not self._rotation_targets:
+            return
         # Snapshot: drag callbacks run on viser's thread and may add/remove keys.
         for (qpos_adr, qvel_adr), xy in list(self._drag_targets.items()):
             self.data.qpos[qpos_adr : qpos_adr + 2] = xy
@@ -642,6 +643,15 @@ class Simulation(Node):
             self.camera_renderer.close()
             self.camera_renderer = None
         return super().destroy_node()
+
+    def _publish_joint_states_and_imu(self) -> None:
+        for robot in self.robots:
+            robot.publish_ros_joint_states_event()
+            robot.publish_imu_event()
+
+    def _publish_cameras(self) -> None:
+        for robot in self.robots:
+            robot.publish_camera_event()
 
     def publish(self, executor: Callable[["RobotSimulation"], None]) -> None:
         for robot in self.robots:
