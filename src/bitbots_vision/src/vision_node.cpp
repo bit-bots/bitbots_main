@@ -249,13 +249,18 @@ class VisionNode : public rclcpp::Node {
       return;
     }
 
-    cv::Mat bgr_image;
+    cv_bridge::CvImageConstPtr cv_ptr;
     try {
-      bgr_image = cv_bridge::toCvCopy(image_msg, "bgr8")->image;
+      if (!params_.components.debug_active && image_msg->encoding == "bgr8") {
+        cv_ptr = cv_bridge::toCvShare(image_msg, "bgr8");
+      } else {
+        cv_ptr = cv_bridge::toCvCopy(image_msg, "bgr8");
+      }
     } catch (const cv_bridge::Exception& e) {
       RCLCPP_ERROR(get_logger(), "cv_bridge exception: %s", e.what());
       return;
     }
+    const cv::Mat& bgr_image = cv_ptr->image;
 
     const auto& header = image_msg->header;
 
@@ -312,7 +317,7 @@ class VisionNode : public rclcpp::Node {
     candidates = Candidate::filter_by_rating(candidates, static_cast<float>(params_.ball.rating_threshold));
 
     // Debug – draw all candidates with thin line, selected with thick line
-    {
+    if (params_.components.debug_active) {
       auto all_cands = handler_->get_detection_candidates_for("ball");
       debug_image_.draw_ball_candidates(all_cands, DebugImage::kBall, 1);
       debug_image_.draw_ball_candidates(candidates, DebugImage::kBall, 3);

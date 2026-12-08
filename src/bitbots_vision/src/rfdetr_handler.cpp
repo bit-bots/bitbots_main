@@ -38,6 +38,9 @@ Ort::SessionOptions RfdetrHandler::build_session_options(bool force_cpu) const {
   Ort::SessionOptions session_options;
   session_options.SetIntraOpNumThreads(1);
   session_options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
+  // Disable worker thread spinning to avoid burning CPU cores between frames
+  session_options.AddConfigEntry("session.intra_op.allow_spinning", "0");
+  session_options.AddConfigEntry("session.inter_op.allow_spinning", "0");
 
   // Register execution providers in priority order.
   // Ort::GetAvailableProviders() returns providers compiled into this ORT build.
