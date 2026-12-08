@@ -111,7 +111,10 @@ class Simulation(Node):
 
         self.time = 0.0
         self.time_message = Time(seconds=0, nanoseconds=0).to_msg()
+        self._clock_msg = Clock()
+        self._clock_msg.clock = self.time_message
         self.timestep = self.model.opt.timestep
+        self._timestep_ns = round(self.timestep * 1e9)
         self.step_number = 0
         self.paused = False
         self.real_time_factor = 1.0 / 0.94  # add a small buffer to try to achieve the requested RTF
@@ -566,8 +569,11 @@ class Simulation(Node):
 
     def step(self) -> None:
         self.step_number += 1
-        self.time += self.timestep
-        self.time_message = Time(seconds=int(self.time), nanoseconds=int(self.time % 1 * 1e9)).to_msg()
+        step_ns = self.step_number * self._timestep_ns
+        sec, nanosec = divmod(step_ns, 1_000_000_000)
+        self.time = step_ns * 1e-9
+        self.time_message.sec = sec
+        self.time_message.nanosec = nanosec
         for event_config in self.early_events:
             if self.step_number % event_config["frequency"] == 0:
                 event_config["handler"]()
@@ -621,9 +627,8 @@ class Simulation(Node):
         return response
 
     def publish_clock_event(self) -> None:
-        clock_msg = Clock()
-        clock_msg.clock = self.time_message
-        self.clock_publisher.publish(clock_msg)
+        self._clock_msg.clock = self.time_message
+        self.clock_publisher.publish(self._clock_msg)
 
     def destroy_node(self) -> bool:
         if self.camera_renderer is not None:
@@ -657,6 +662,19 @@ class RobotSimulation:
 
         self.simulation.create_subscription(JointCommand, _topic("joint_command"), self.joint_command_callback, 1)
         self.simulation.create_service(SimulatorPush, _topic("simulator_push"), self.simulator_push_callback)
+
+        # Pre-cache joint index arrays and reusable messages to avoid per-step Python overhead
+        self._qpos_indices = np.array([joint.qpos_adr for joint in self.robot.joints], dtype=np.intp)
+        self._dof_indices = np.array([joint.dof_adr for joint in self.robot.joints], dtype=np.intp)
+        self._act_indices = np.array([joint.actuator_id for joint in self.robot.joints], dtype=np.intp)
+        self._js_msg = JointState()
+        self._js_msg.name = [joint.ros_name for joint in self.robot.joints]
+
+        self._accel_sensor = self.robot.sensors.accelerometer
+        self._gyro_sensor = self.robot.sensors.gyro
+        self._orient_sensor = self.robot.sensors.orientation
+        self._imu_msg = Imu()
+        self._imu_msg.header.frame_id = self.simulation.imu_frame_id
 
         camera = self.robot.camera
         self._img_msg = Image()
@@ -697,35 +715,42 @@ class RobotSimulation:
             joint.position = command.positions[i]
 
     def publish_ros_joint_states_event(self) -> None:
-        js = JointState()
+        pub = self.node_publishers["joint_states"]
+        if pub.get_subscription_count() == 0:
+            return
+        js = self._js_msg
         js.header.stamp = self.simulation.time_message
-        js.name = []
-        js.position = []
-        js.velocity = []
-        js.effort = []
-        for joint in self.robot.joints:
-            js.name.append(joint.ros_name)
-            js.position.append(joint.position)
-            js.velocity.append(joint.velocity)
-            js.effort.append(joint.effort)
-        self.node_publishers["joint_states"].publish(js)
+        js.position = self.data.qpos[self._qpos_indices].tolist()
+        js.velocity = self.data.qvel[self._dof_indices].tolist()
+        js.effort = self.data.actuator_force[self._act_indices].tolist()
+        pub.publish(js)
 
     def publish_imu_event(self) -> None:
-        imu = Imu()
+        pub = self.node_publishers["imu"]
+        if pub.get_subscription_count() == 0:
+            return
+        imu = self._imu_msg
         imu.header.stamp = self.simulation.time_message
-        imu.header.frame_id = self.simulation.imu_frame_id
-        imu.linear_acceleration.x, imu.linear_acceleration.y, imu.linear_acceleration.z = (
-            self.robot.sensors.accelerometer.noisy_data
-        )
 
-        if imu.linear_acceleration.x == 0 and imu.linear_acceleration.y == 0 and imu.linear_acceleration.z == 0:
-            imu.linear_acceleration.z = 0.001
+        acc = self._accel_sensor.noisy_data
+        ax, ay, az = float(acc[0]), float(acc[1]), float(acc[2])
+        if ax == 0.0 and ay == 0.0 and az == 0.0:
+            az = 0.001
+        imu.linear_acceleration.x = ax
+        imu.linear_acceleration.y = ay
+        imu.linear_acceleration.z = az
 
-        imu.angular_velocity.x, imu.angular_velocity.y, imu.angular_velocity.z = self.robot.sensors.gyro.noisy_data
-        imu.orientation.w, imu.orientation.x, imu.orientation.y, imu.orientation.z = (
-            self.robot.sensors.orientation.noisy_data
-        )
-        self.node_publishers["imu"].publish(imu)
+        gyro = self._gyro_sensor.noisy_data
+        imu.angular_velocity.x = float(gyro[0])
+        imu.angular_velocity.y = float(gyro[1])
+        imu.angular_velocity.z = float(gyro[2])
+
+        orient = self._orient_sensor.noisy_data
+        imu.orientation.w = float(orient[0])
+        imu.orientation.x = float(orient[1])
+        imu.orientation.y = float(orient[2])
+        imu.orientation.z = float(orient[3])
+        pub.publish(imu)
 
     def publish_camera_event(self) -> None:
         if not self.simulation.camera_active:

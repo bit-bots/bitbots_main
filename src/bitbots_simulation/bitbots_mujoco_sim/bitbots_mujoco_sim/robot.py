@@ -113,24 +113,32 @@ class Robot:
 class RobotSensors(list[Sensor]):
     """A list of Robot Sensors with additional helper methods."""
 
+    def __init__(self, sensors: list[Sensor]):
+        super().__init__(sensors)
+        self._by_ros_name: dict[str, Sensor] = {sensor.ros_name: sensor for sensor in sensors}
+
     def get(self, name: str) -> Sensor:
-        return next(filter(lambda sensor: sensor.ros_name == name, self))
+        return self._by_ros_name[name]
 
     @property
     def gyro(self) -> Sensor:
-        return self.get("IMU_gyro")
+        return self._by_ros_name["IMU_gyro"]
 
     @property
     def accelerometer(self) -> Sensor:
-        return self.get("IMU_accelerometer")
+        return self._by_ros_name["IMU_accelerometer"]
 
     @property
     def orientation(self) -> Sensor:
-        return self.get("IMU_orientation")
+        return self._by_ros_name["IMU_orientation"]
 
 
 class RobotJoints(list[Joint]):
     """A list of Robot Joints with additional helper methods."""
 
+    def __init__(self, joints: list[Joint]):
+        super().__init__(joints)
+        self._by_ros_name: dict[str, Joint] = {joint.ros_name: joint for joint in joints}
+
     def get(self, name: str) -> Joint | None:
-        return next((j for j in self if j.ros_name == name), None)
+        return self._by_ros_name.get(name)
