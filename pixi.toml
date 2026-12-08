@@ -80,7 +80,6 @@ libnuma = ">=2.0.18,<3"
 libopencv = ">=4.11.0,<5"
 libprotobuf = ">=6.31.1,<7"
 matplotlib = ">=3.10.8,<4"
-mujoco = ">=3.6.0,<4"
 mypy = ">=1.18.2,<2"
 ninja = ">=1.13.2,<2"
 numpy = ">=1.26.4,<2"
@@ -190,7 +189,6 @@ bitbots_model_2026_07_02_flo_yoeo_rf_detr_wm_torso_extension = ">=1.0.0,<2"
 tts-supertonic = ">=1.0.0,<2"
 
 # Patches
-pillow = "<12" # this constraint is needed as yoeo specifies the 11 major version and otherwise uv fails to solve given the constrains from the conda ecosystem.
 setuptools = "==68.1.2"  # Pinning setuptools to avoid issues with colcon build
 git = ">=2.52.0,<3"  # Otherwise the system git might be used causing ABI issues
 curl = ">=8.17.0,<9"
@@ -208,7 +206,9 @@ pre-commit = ">=4.4.0,<5"
 construct = ">=2.10.56, <3"
 syrupy = ">=5.0.0, <6"
 exhale = ">=0.3.7, <0.4"
-mjviser = ">=0.0.12, <0.0.15"
+# conda-forge does not yet package MuJoCo 4; move back to [feature.ros.dependencies] once available
+mujoco = ">=4.1.0,<5"
+mjviser = ">=0.0.17,<0.1"
 # conda-forge has no playsound3, but the code imports it instead of the unmaintained playsound
 playsound3 = ">=3.3.2,<4"
 
