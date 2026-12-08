@@ -44,6 +44,12 @@ class BallFilter(Node):
         # Initialize state
         self.reset_ball()
 
+        # Reusable output message to avoid per-step allocations
+        self._pose_msg = PoseWithCovarianceStamped()
+        self._pose_msg.header.frame_id = self.config.filter.frame
+        self._pose_msg.pose.pose.orientation.w = 1.0
+        self._covariance_6x6 = np.zeros((6, 6), dtype=float)
+
         # publishes positions of ball
         self.ball_pose_publisher = self.create_publisher(
             PoseWithCovarianceStamped, self.config.ros.ball_position_publish_topic, 1
@@ -231,19 +237,20 @@ class BallFilter(Node):
             self.update_params()
 
         # Increase covariance
-        self.ball_state_covariance[:2, :2] += np.eye(2) * self.config.filter.covariance.process_noise
+        process_noise = self.config.filter.covariance.process_noise
+        self.ball_state_covariance[0, 0] += process_noise
+        self.ball_state_covariance[1, 1] += process_noise
 
-        # Build message
-        pose_msg = PoseWithCovarianceStamped()
-        pose_msg.header = Header(
-            stamp=Time.to_msg(self.get_clock().now()),
-            frame_id=self.config.filter.frame,
-        )
-        pose_msg.pose.pose.position = msgify(Point, self.ball_state_position)
-        covariance = np.zeros((6, 6))
-        covariance[:3, :3] = self.ball_state_covariance
-        pose_msg.pose.covariance = covariance.flatten()
-        pose_msg.pose.pose.orientation.w = 1.0
+        # Update reusable output message
+        pose_msg = self._pose_msg
+        pose_msg.header.stamp = Time.to_msg(self.get_clock().now())
+        pose_msg.header.frame_id = self.config.filter.frame
+        pos = pose_msg.pose.pose.position
+        pos.x = float(self.ball_state_position[0])
+        pos.y = float(self.ball_state_position[1])
+        pos.z = float(self.ball_state_position[2])
+        self._covariance_6x6[:3, :3] = self.ball_state_covariance
+        pose_msg.pose.covariance = self._covariance_6x6.ravel()
         self.ball_pose_publisher.publish(pose_msg)
 
 
