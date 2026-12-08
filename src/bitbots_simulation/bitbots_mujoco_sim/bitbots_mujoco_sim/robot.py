@@ -16,11 +16,12 @@ class Robot:
         index: int = 0,
         noise_config: dict[str, float] | None = None,
         rng: np.random.Generator | None = None,
+        camera_renderer: mujoco.Renderer | None = None,
     ):
         self.index: int = index
         self._rng = rng or np.random.default_rng()
         self.noise_config = noise_config or {}
-        self.camera = Camera(model, data, name=self._get_name("head_camera"))
+        self.camera = Camera(model, data, name=self._get_name("head_camera"), renderer=camera_renderer)
         self.base_body_id = model.body(self._get_name("base_link")).id
 
         def joint(ros_name: str) -> Joint:
