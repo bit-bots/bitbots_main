@@ -9,12 +9,15 @@ class Sensor:
         self._data = data
         self.ros_name: str = ros_name
         self.instance: int = model.sensor(name)
-        self.id: int = self.instance.id
+        self.id: int = int(self.instance.id)
+        self._adr: int = int(self.instance.adr[0])
+        self._dim: int = int(self.instance.dim[0])
+        self._end: int = self._adr + self._dim
 
     @property
     def data(self) -> np.ndarray:
         """Gets the current sensor reading from sensordata array."""
-        return self._data.sensordata[self.adr : self.adr + self.dim]
+        return self._data.sensordata[self._adr : self._end]
 
     @property
     def noisy_data(self) -> np.ndarray:
@@ -24,12 +27,12 @@ class Sensor:
     @property
     def adr(self) -> int:
         """Gets the address of the sensor data in sensordata array."""
-        return int(self.instance.adr)
+        return self._adr
 
     @property
     def dim(self) -> int:
         """Gets the dimension of the sensor data."""
-        return int(self.instance.dim)
+        return self._dim
 
 
 class NoisySensor(Sensor):
@@ -50,6 +53,8 @@ class NoisySensor(Sensor):
         self.gaussian_stddev = gaussian_stddev
         self.bias_stddev = bias_stddev
         self._rng = rng if rng is not None else np.random.default_rng()
+        self._has_noise = gaussian_stddev > 0.0
+        self._has_bias = False
 
         self.reset_fixed_bias(fixed_bias)
 
@@ -61,16 +66,27 @@ class NoisySensor(Sensor):
     @property
     def noisy_data(self) -> np.ndarray:
         """Gets the sensor reading with fixed bias and additive Gaussian noise."""
-        return self.data + self._fixed_bias + self._rng.normal(scale=self.gaussian_stddev, size=self.dim)
+        value = self.data
+        if self._has_bias:
+            value = value + self._fixed_bias
+        if self._has_noise:
+            value = value + self._rng.normal(scale=self.gaussian_stddev, size=self._dim)
+        return value
 
     def reset_fixed_bias(self, fixed_bias: np.ndarray | None = None) -> None:
         """Resets the fixed bias for this sensor."""
         if fixed_bias is not None:
             self._fixed_bias = np.asarray(fixed_bias, dtype=float)
+            self._has_bias = bool(np.any(self._fixed_bias != 0.0))
         elif self.bias_stddev > 0:
-            self._fixed_bias = self._rng.normal(scale=self.bias_stddev, size=self.dim)
+            self._fixed_bias = self._rng.normal(scale=self.bias_stddev, size=self._dim)
+            self._has_bias = True
         else:
-            self._fixed_bias = np.zeros(self.dim, dtype=float)
+            self._fixed_bias = np.zeros(self._dim, dtype=float)
+            self._has_bias = False
+
+
+_IDENTITY_QUAT = np.array([1.0, 0.0, 0.0, 0.0], dtype=float)
 
 
 class QuaternionNoisySensor(NoisySensor):
@@ -78,10 +94,15 @@ class QuaternionNoisySensor(NoisySensor):
 
     @property
     def noisy_data(self) -> np.ndarray:
+        if not self._has_noise and not self._has_bias:
+            data = self.data
+            if data[0] == 0.0 and data[1] == 0.0 and data[2] == 0.0 and data[3] == 0.0:
+                return _IDENTITY_QUAT
+            return data
         noisy = super().noisy_data
         norm = np.linalg.norm(noisy)
         if norm == 0:
-            return np.array([1.0, 0.0, 0.0, 0.0], dtype=float)
+            return _IDENTITY_QUAT
         return noisy / norm
 
 
