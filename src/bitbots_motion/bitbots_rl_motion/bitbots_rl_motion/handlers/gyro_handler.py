@@ -3,7 +3,7 @@ from typing import Optional
 import numpy as np
 from sensor_msgs.msg import Imu
 
-from bitbots_rl_motion.handlers import Handler
+from bitbots_rl_motion.handlers import Handler, subscribe_imu
 
 
 class GyroHandler(Handler):
@@ -12,7 +12,7 @@ class GyroHandler(Handler):
 
         self._imu_data: Optional[Imu] = None
 
-        self._imu_sub = self._node.create_subscription(Imu, "imu/data", self._imu_callback, 10)
+        self._imu_sub = subscribe_imu(self._node, self._imu_callback)
 
     # Callables
     def _imu_callback(self, msg):
