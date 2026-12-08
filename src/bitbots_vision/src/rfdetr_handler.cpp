@@ -198,7 +198,14 @@ void RfdetrHandler::reconfigure(const RfdetrConfig& cfg) { cfg_ = cfg; }
 void RfdetrHandler::set_image(const cv::Mat& bgr_image) {
   det_results_.clear();
   line_mask_result_ = cv::Mat();
-  preprocess(bgr_image);
+  preprocess(bgr_image, false);
+  prediction_is_fresh_ = false;
+}
+
+void RfdetrHandler::set_rgb_image(const cv::Mat& rgb_image) {
+  det_results_.clear();
+  line_mask_result_ = cv::Mat();
+  preprocess(rgb_image, true);
   prediction_is_fresh_ = false;
 }
 
@@ -227,13 +234,13 @@ const std::vector<std::string>& RfdetrHandler::detection_class_names() const { r
 // Preprocessing  (BGR uint8 → RGB float32, direct resize, CHW)
 // ---------------------------------------------------------------------------
 
-void RfdetrHandler::preprocess(const cv::Mat& bgr_image) {
-  orig_h_ = bgr_image.rows;
-  orig_w_ = bgr_image.cols;
+void RfdetrHandler::preprocess(const cv::Mat& image, bool is_rgb) {
+  orig_h_ = image.rows;
+  orig_w_ = image.cols;
 
   const int net_h = static_cast<int>(input_shape_[2]);
   const int net_w = static_cast<int>(input_shape_[3]);
-  input_data_ = processing::preprocess_image_rfdetr(bgr_image, net_h, net_w);
+  input_data_ = processing::preprocess_image_rfdetr(image, net_h, net_w, is_rgb);
   input_shape_[0] = 1;  // batch dimension is always 1
 }
 

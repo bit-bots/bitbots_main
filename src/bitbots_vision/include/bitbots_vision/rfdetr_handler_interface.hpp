@@ -3,6 +3,7 @@
 #include <bitbots_vision/candidate.hpp>
 #include <bitbots_vision/rfdetr_config.hpp>
 #include <opencv2/core.hpp>
+#include <opencv2/imgproc.hpp>
 #include <string>
 #include <vector>
 
@@ -21,6 +22,13 @@ class RfdetrHandlerInterface {
   /// Set the image to be processed by the next call to predict().
   /// The image must be in BGR8 format (as delivered by cv_bridge).
   virtual void set_image(const cv::Mat& bgr_image) = 0;
+
+  /// Set an RGB8 image directly to avoid a redundant RGB->BGR->RGB conversion.
+  virtual void set_rgb_image(const cv::Mat& rgb_image) {
+    cv::Mat bgr;
+    cv::cvtColor(rgb_image, bgr, cv::COLOR_RGB2BGR);
+    set_image(bgr);
+  }
 
   /// Run the network on the current image (no-op if already up to date).
   virtual void predict() = 0;
