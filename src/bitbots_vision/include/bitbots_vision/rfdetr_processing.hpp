@@ -31,11 +31,12 @@ namespace bitbots_vision::processing {
 ///   3. ImageNet standardisation: (x - mean) / std per RGB channel
 ///   4. Rearrange axes HWC -> CHW
 ///
-/// @param bgr    Input image (CV_8UC3, BGR colour order)
+/// @param image  Input image (CV_8UC3, BGR order unless `is_rgb` is true)
 /// @param net_h  Network input height
 /// @param net_w  Network input width
+/// @param is_rgb Whether `image` is already in RGB order (default: false / BGR)
 /// @return       Flattened CHW float32 tensor of size 3 * net_h * net_w
-std::vector<float> preprocess_image_rfdetr(const cv::Mat& bgr, int net_h, int net_w);
+std::vector<float> preprocess_image_rfdetr(const cv::Mat& image, int net_h, int net_w, bool is_rgb = false);
 
 // ---------------------------------------------------------------------------
 // Detection postprocessing

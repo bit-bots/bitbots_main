@@ -249,9 +249,15 @@ class VisionNode : public rclcpp::Node {
       return;
     }
 
+    const auto& header = image_msg->header;
+    debug_image_ = DebugImage(params_.components.debug_active);
+
     cv_bridge::CvImageConstPtr cv_ptr;
+    const bool direct_rgb = !params_.components.debug_active && image_msg->encoding == "rgb8";
     try {
-      if (!params_.components.debug_active && image_msg->encoding == "bgr8") {
+      if (direct_rgb) {
+        cv_ptr = cv_bridge::toCvShare(image_msg, "rgb8");
+      } else if (!params_.components.debug_active && image_msg->encoding == "bgr8") {
         cv_ptr = cv_bridge::toCvShare(image_msg, "bgr8");
       } else {
         cv_ptr = cv_bridge::toCvCopy(image_msg, "bgr8");
@@ -260,15 +266,17 @@ class VisionNode : public rclcpp::Node {
       RCLCPP_ERROR(get_logger(), "cv_bridge exception: %s", e.what());
       return;
     }
-    const cv::Mat& bgr_image = cv_ptr->image;
 
-    const auto& header = image_msg->header;
-
-    debug_image_ = DebugImage(params_.components.debug_active);
-    debug_image_.set_image(bgr_image);
+    if (params_.components.debug_active) {
+      debug_image_.set_image(cv_ptr->image);
+    }
 
     // Run the network once
-    handler_->set_image(bgr_image);
+    if (direct_rgb) {
+      handler_->set_rgb_image(cv_ptr->image);
+    } else {
+      handler_->set_image(cv_ptr->image);
+    }
     handler_->predict();
 
     if (params_.components.ball_active) {

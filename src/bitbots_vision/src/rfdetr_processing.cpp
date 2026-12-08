@@ -10,7 +10,7 @@ namespace bitbots_vision::processing {
 // preprocess_image_rfdetr
 // ---------------------------------------------------------------------------
 
-std::vector<float> preprocess_image_rfdetr(const cv::Mat& bgr, int net_h, int net_w) {
+std::vector<float> preprocess_image_rfdetr(const cv::Mat& image, int net_h, int net_w, bool is_rgb) {
   // Precomputed per-channel ImageNet standardization lookup table: (v / 255 - mean) / std
   // Indexed by RGB channel [0=R, 1=G, 2=B] and uint8 pixel value [0..255].
   static const auto kLut = []() {
@@ -27,7 +27,7 @@ std::vector<float> preprocess_image_rfdetr(const cv::Mat& bgr, int net_h, int ne
   }();
 
   cv::Mat resized;
-  cv::resize(bgr, resized, cv::Size(net_w, net_h));
+  cv::resize(image, resized, cv::Size(net_w, net_h));
 
   const size_t plane_size = static_cast<size_t>(net_h) * static_cast<size_t>(net_w);
   std::vector<float> tensor(3 * plane_size);
@@ -39,15 +39,28 @@ std::vector<float> preprocess_image_rfdetr(const cv::Mat& bgr, int net_h, int ne
   const auto& lut_g = kLut[1];
   const auto& lut_b = kLut[2];
 
-  for (int y = 0; y < net_h; ++y) {
-    const uint8_t* row = resized.ptr<uint8_t>(y);
-    const size_t row_offset = static_cast<size_t>(y) * static_cast<size_t>(net_w);
-    for (int x = 0; x < net_w; ++x) {
-      const size_t idx = row_offset + static_cast<size_t>(x);
-      // Input is BGR; write CHW in RGB order.
-      dst_b[idx] = lut_b[row[3 * x + 0]];
-      dst_g[idx] = lut_g[row[3 * x + 1]];
-      dst_r[idx] = lut_r[row[3 * x + 2]];
+  if (is_rgb) {
+    for (int y = 0; y < net_h; ++y) {
+      const uint8_t* row = resized.ptr<uint8_t>(y);
+      const size_t row_offset = static_cast<size_t>(y) * static_cast<size_t>(net_w);
+      for (int x = 0; x < net_w; ++x) {
+        const size_t idx = row_offset + static_cast<size_t>(x);
+        dst_r[idx] = lut_r[row[3 * x + 0]];
+        dst_g[idx] = lut_g[row[3 * x + 1]];
+        dst_b[idx] = lut_b[row[3 * x + 2]];
+      }
+    }
+  } else {
+    for (int y = 0; y < net_h; ++y) {
+      const uint8_t* row = resized.ptr<uint8_t>(y);
+      const size_t row_offset = static_cast<size_t>(y) * static_cast<size_t>(net_w);
+      for (int x = 0; x < net_w; ++x) {
+        const size_t idx = row_offset + static_cast<size_t>(x);
+        // Input is BGR; write CHW in RGB order.
+        dst_b[idx] = lut_b[row[3 * x + 0]];
+        dst_g[idx] = lut_g[row[3 * x + 1]];
+        dst_r[idx] = lut_r[row[3 * x + 2]];
+      }
     }
   }
   return tensor;
