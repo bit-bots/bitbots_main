@@ -268,6 +268,9 @@ class Simulation(Node):
         self.early_events.append({"frequency": 1, "handler": self._apply_drag_targets})
 
         def render(scene) -> None:
+            # Skip viser scene graph updates while no browser client is connected.
+            if not scene.server.get_clients():
+                return
             # Default mjviser rendering: push the latest MuJoCo state to the scene.
             scene.update_from_mjdata(self.data)
             # Then keep our textured ball overlays in sync with the simulated balls.
@@ -279,6 +282,7 @@ class Simulation(Node):
             step_fn=lambda model, data: self.step(),
             render_fn=render,
         )
+        viewer.scene.server.on_client_connect(lambda _client: setattr(viewer, "_dirty", True))
         self._add_field_textures(viewer.scene.server)
         self._add_ball_textures(viewer.scene.server)
         self._add_body_drag(viewer.scene)
