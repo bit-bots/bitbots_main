@@ -41,6 +41,8 @@ class MotionOdometry : public rclcpp::Node {
   rclcpp::Publisher<biped_interfaces::msg::Phase>::SharedPtr pub_support_state_;
   rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr imu_sub_;
   sensor_msgs::msg::Imu::SharedPtr imu_data_;
+  sensor_msgs::msg::Imu::SharedPtr last_processed_imu_;
+  bool tf_available_{false};
 
   motion_odometry::ParamListener param_listener_;
   motion_odometry::Params config_;
@@ -106,16 +108,27 @@ MotionOdometry::MotionOdometry()
 }
 
 void MotionOdometry::loop() {
-  // Wait for tf to be available
-  bitbots_utils::wait_for_tf(this->get_logger(), this->get_clock(), &tf_buffer_,
-                             {base_link_frame_, r_sole_frame_, l_sole_frame_}, base_link_frame_);
+  // Wait for tf to be available once at startup
+  if (!tf_available_) {
+    bitbots_utils::wait_for_tf(this->get_logger(), this->get_clock(), &tf_buffer_,
+                               {base_link_frame_, r_sole_frame_, l_sole_frame_}, base_link_frame_);
+    tf_available_ = true;
+  }
 
   if (!imu_data_) {
     RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 1000, "No IMU data received");
     return;
   }
 
-  config_ = param_listener_.get_params();
+  // Skip duplicate ticks when no new IMU message has arrived since the previous update
+  if (imu_data_ == last_processed_imu_) {
+    return;
+  }
+  last_processed_imu_ = imu_data_;
+
+  if (param_listener_.is_old(config_)) {
+    config_ = param_listener_.get_params();
+  }
 
   auto target_time = imu_data_->header.stamp;
   tf2::Quaternion imu_rotation;
