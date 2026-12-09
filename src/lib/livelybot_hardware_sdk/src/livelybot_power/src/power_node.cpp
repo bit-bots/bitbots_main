@@ -1,106 +1,166 @@
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <exception>
+#include <memory>
+
 #include <rclcpp/rclcpp.hpp>
 #include <std_msgs/msg/float32.hpp>
 #include <std_msgs/msg/int8.hpp>
+#include <std_msgs/msg/u_int8.hpp>
 #include "livelybot_msg/msg/power_switch.hpp"
 #include "livelybot_msg/msg/power_detect.hpp"
 #include "livelybot_can_driver.hpp"
 
-#define CAN_DEVICE_NAME "can0"
+using namespace std::chrono_literals;
 
-#define BMS_ADDR          0x06
-#define POWER_SWITCH_ADDR 0x07
-#define ORANGEPI_ADDR     0x01
-
-// Publishers are stored on the node so the CAN callback can reach them.
-// Using a global pointer is the simplest pattern here because the CAN callback
-// is a plain C function pointer with no user-data slot.
-static rclcpp::Publisher<std_msgs::msg::Float32>::SharedPtr g_battery_volt_pub;
-static rclcpp::Publisher<std_msgs::msg::Float32>::SharedPtr g_battery_curr_pub;
-static rclcpp::Publisher<std_msgs::msg::Float32>::SharedPtr g_battery_temp_pub;
-static rclcpp::Publisher<std_msgs::msg::Int8>::SharedPtr g_bms_error_pub;
-static rclcpp::Publisher<livelybot_msg::msg::PowerSwitch>::SharedPtr g_power_switch_pub;
-static rclcpp::Publisher<livelybot_msg::msg::PowerDetect>::SharedPtr g_power_detect_pub;
-static livelybot_can::CAN_Driver *g_can_handler = nullptr;
-
-/** Parse incoming CAN frames and publish ROS 2 messages. */
-void can_recv_parse(int can_id, unsigned char *data, unsigned char /*dlc*/)
+namespace
 {
-    const uint8_t dev_addr    = static_cast<uint8_t>(can_id >> 7);
-    const uint8_t data_type   = static_cast<uint8_t>((can_id >> 1) & 0x3F);
-    const uint8_t append_flag = static_cast<uint8_t>(can_id >> 10);
+constexpr const char *CAN_DEVICE_NAME = "can0";
 
-    if (append_flag) {
-        return;
+// CAN ID = dev_addr << 7 | data_type << 1 | append_flag
+constexpr uint8_t BMS_ADDR = 0x06;
+constexpr uint8_t POWER_SWITCH_ADDR = 0x07;
+constexpr uint8_t ORANGEPI_ADDR = 0x01;
+
+// The BMS sends its status frame at ~15 Hz.
+constexpr auto BMS_TIMEOUT = 2s;
+
+float le_int16_scaled(const uint8_t *p)
+{
+    return static_cast<float>(static_cast<int16_t>(p[0] | (p[1] << 8))) / 100.0f;
+}
+}  // namespace
+
+class PowerNode : public rclcpp::Node
+{
+public:
+    PowerNode() : Node("power_node")
+    {
+        battery_volt_pub_ = create_publisher<std_msgs::msg::Float32>("battery_voltage", 1);
+        battery_curr_pub_ = create_publisher<std_msgs::msg::Float32>("battery_current", 1);
+        battery_temp_pub_ = create_publisher<std_msgs::msg::Float32>("battery_temperature", 1);
+        battery_level_pub_ = create_publisher<std_msgs::msg::UInt8>("battery_level", 1);
+        bms_error_pub_ = create_publisher<std_msgs::msg::Int8>("bms_error", 1);
+        power_switch_pub_ = create_publisher<livelybot_msg::msg::PowerSwitch>("power_switch_state", 1);
+        power_detect_pub_ = create_publisher<livelybot_msg::msg::PowerDetect>("power_detect_state", 1);
+
+        power_switch_sub_ = create_subscription<livelybot_msg::msg::PowerSwitch>(
+            "power_switch_control", 1,
+            [this](livelybot_msg::msg::PowerSwitch::ConstSharedPtr msg) { on_switch_cmd(*msg); });
+
+        bms_watchdog_ = create_wall_timer(1s, [this] { check_bms_alive(); });
+
+        // Throws if can0 does not exist; created last so it is destroyed first
+        // (its receive thread uses the publishers above).
+        can_ = std::make_unique<livelybot_can::CAN_Driver>(CAN_DEVICE_NAME);
+        can_->start_callback([this](const can_frame &frame) { on_frame(frame); });
+
+        RCLCPP_INFO(get_logger(), "Power node started, listening on %s", CAN_DEVICE_NAME);
     }
 
-    if (dev_addr == BMS_ADDR) {
-        if (data_type == 0x01) {
-            // Voltage, current, and temperature from BMS status frame
-            std_msgs::msg::Float32 volt_msg;
-            volt_msg.data = static_cast<float>(*reinterpret_cast<int16_t *>(&data[0])) / 100.0f;
-            g_battery_volt_pub->publish(volt_msg);
+private:
+    void on_frame(const can_frame &frame)
+    {
+        if (frame.can_id & (CAN_EFF_FLAG | CAN_RTR_FLAG | CAN_ERR_FLAG))
+            return;
+        const uint8_t dev_addr = (frame.can_id >> 7) & 0x0F;
+        const uint8_t data_type = (frame.can_id >> 1) & 0x3F;
+        const bool append_flag = frame.can_id & 0x01;
+        const uint8_t *d = frame.data;
+        const uint8_t len = frame.can_dlc;
 
-            std_msgs::msg::Float32 curr_msg;
-            curr_msg.data = static_cast<float>(*reinterpret_cast<int16_t *>(&data[2])) / 100.0f;
-            g_battery_curr_pub->publish(curr_msg);
+        if (append_flag)
+            return;
 
-            std_msgs::msg::Float32 temp_msg;
-            temp_msg.data = static_cast<float>(*reinterpret_cast<int16_t *>(&data[4])) / 100.0f;
-            g_battery_temp_pub->publish(temp_msg);
-        } else if (data_type == 0x02) {
-            // BMS error code
-            std_msgs::msg::Int8 error_msg;
-            error_msg.data = static_cast<int8_t>(data[0]);
-            g_bms_error_pub->publish(error_msg);
+        if (dev_addr == BMS_ADDR && data_type == 0x01 && len >= 7)
+        {
+            last_bms_status_ns_ = now().nanoseconds();
+            std_msgs::msg::Float32 msg;
+            msg.data = le_int16_scaled(&d[0]);
+            battery_volt_pub_->publish(msg);
+            msg.data = le_int16_scaled(&d[2]);
+            battery_curr_pub_->publish(msg);
+            msg.data = le_int16_scaled(&d[4]);  // scale unconfirmed, see vendor SDK
+            battery_temp_pub_->publish(msg);
+            std_msgs::msg::UInt8 level;
+            level.data = d[6];  // state of charge in percent
+            battery_level_pub_->publish(level);
         }
-    } else if (dev_addr == POWER_SWITCH_ADDR) {
-        if (data_type == 0x01) {
-            // Per-channel voltage and current from power switch board
-            livelybot_msg::msg::PowerDetect detect_msg;
-            detect_msg.voltage = static_cast<float>(*reinterpret_cast<int16_t *>(&data[0])) / 100.0f;
-            detect_msg.current = static_cast<float>(*reinterpret_cast<int16_t *>(&data[2])) / 100.0f;
-            detect_msg.power   = detect_msg.voltage * detect_msg.current;
-            g_power_detect_pub->publish(detect_msg);
-        } else if (data_type == 0x02) {
-            // Switch status
-            livelybot_msg::msg::PowerSwitch switch_msg;
-            switch_msg.control_switch = data[0];
-            switch_msg.power_switch   = data[1];
-            g_power_switch_pub->publish(switch_msg);
+        else if (dev_addr == BMS_ADDR && data_type == 0x02 && len >= 1)
+        {
+            std_msgs::msg::Int8 msg;
+            msg.data = static_cast<int8_t>(d[0]);
+            bms_error_pub_->publish(msg);
+        }
+        else if (dev_addr == POWER_SWITCH_ADDR && data_type == 0x01 && len >= 4)
+        {
+            livelybot_msg::msg::PowerDetect msg;
+            msg.voltage = le_int16_scaled(&d[0]);
+            msg.current = le_int16_scaled(&d[2]);
+            msg.power = msg.voltage * msg.current;
+            power_detect_pub_->publish(msg);
+        }
+        else if (dev_addr == POWER_SWITCH_ADDR && data_type == 0x02 && len >= 2)
+        {
+            livelybot_msg::msg::PowerSwitch msg;
+            msg.control_switch = d[0];
+            msg.power_switch = d[1];
+            power_switch_pub_->publish(msg);
         }
     }
-}
 
-/** Subscriber callback: forward switch commands to the power board via CAN. */
-void power_switch_cmd_callback(const livelybot_msg::msg::PowerSwitch::SharedPtr msg)
-{
-    const uint32_t can_id = (ORANGEPI_ADDR << 7) | (1 << 1) | 0;
-    uint8_t data[2] = {msg->control_switch, msg->power_switch};
-    g_can_handler->send(can_id, data, 2);
-}
+    /** Forward switch commands to the power board. 0 switches the rail OFF. */
+    void on_switch_cmd(const livelybot_msg::msg::PowerSwitch &msg)
+    {
+        const canid_t can_id = (ORANGEPI_ADDR << 7) | (1 << 1) | 0;
+        const uint8_t data[2] = {msg.control_switch, msg.power_switch};
+        if (!can_->send(can_id, data, 2))
+            RCLCPP_ERROR(get_logger(), "Failed to send power switch command on %s", CAN_DEVICE_NAME);
+    }
+
+    void check_bms_alive()
+    {
+        const int64_t last = last_bms_status_ns_;
+        if (last == 0 || now().nanoseconds() - last > std::chrono::nanoseconds(BMS_TIMEOUT).count())
+            RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 10000,
+                                 "No BMS status frame on %s for >%lds, is the interface up (ip -d link show %s)?",
+                                 CAN_DEVICE_NAME, static_cast<long>(BMS_TIMEOUT.count()), CAN_DEVICE_NAME);
+    }
+
+    rclcpp::Publisher<std_msgs::msg::Float32>::SharedPtr battery_volt_pub_;
+    rclcpp::Publisher<std_msgs::msg::Float32>::SharedPtr battery_curr_pub_;
+    rclcpp::Publisher<std_msgs::msg::Float32>::SharedPtr battery_temp_pub_;
+    rclcpp::Publisher<std_msgs::msg::UInt8>::SharedPtr battery_level_pub_;
+    rclcpp::Publisher<std_msgs::msg::Int8>::SharedPtr bms_error_pub_;
+    rclcpp::Publisher<livelybot_msg::msg::PowerSwitch>::SharedPtr power_switch_pub_;
+    rclcpp::Publisher<livelybot_msg::msg::PowerDetect>::SharedPtr power_detect_pub_;
+    rclcpp::Subscription<livelybot_msg::msg::PowerSwitch>::SharedPtr power_switch_sub_;
+    rclcpp::TimerBase::SharedPtr bms_watchdog_;
+    std::atomic<int64_t> last_bms_status_ns_{0};
+    std::unique_ptr<livelybot_can::CAN_Driver> can_;  // must stay last, see constructor
+};
 
 int main(int argc, char **argv)
 {
     rclcpp::init(argc, argv);
-    auto node = std::make_shared<rclcpp::Node>("power_node");
-
-    g_battery_volt_pub  = node->create_publisher<std_msgs::msg::Float32>("battery_voltage", 1);
-    g_battery_curr_pub  = node->create_publisher<std_msgs::msg::Float32>("battery_current", 1);
-    g_battery_temp_pub  = node->create_publisher<std_msgs::msg::Float32>("battery_temperature", 1);
-    g_bms_error_pub     = node->create_publisher<std_msgs::msg::Int8>("bms_error", 1);
-    g_power_switch_pub  = node->create_publisher<livelybot_msg::msg::PowerSwitch>("power_switch_state", 1);
-    g_power_detect_pub  = node->create_publisher<livelybot_msg::msg::PowerDetect>("power_detect_state", 1);
-
-    auto power_switch_sub = node->create_subscription<livelybot_msg::msg::PowerSwitch>(
-        "power_switch_control", 1, power_switch_cmd_callback);
-
-    livelybot_can::CAN_Driver can_handler(CAN_DEVICE_NAME);
-    g_can_handler = &can_handler;
-    can_handler.start_callback(can_recv_parse);
-
-    RCLCPP_INFO(node->get_logger(), "Power node started, listening on %s", CAN_DEVICE_NAME);
-    rclcpp::spin(node);
-
+    int ret = 0;
+    {
+        // All ROS entities must be destroyed before rclcpp::shutdown(). If they outlive
+        // main(), rmw_zenoh closes its session from atexit() and libzenohc aborts.
+        std::shared_ptr<PowerNode> node;
+        try
+        {
+            node = std::make_shared<PowerNode>();
+        }
+        catch (const std::exception &e)
+        {
+            RCLCPP_FATAL(rclcpp::get_logger("power_node"), "%s", e.what());
+            ret = 1;
+        }
+        if (node)
+            rclcpp::spin(node);
+    }
     rclcpp::shutdown();
-    return 0;
+    return ret;
 }
