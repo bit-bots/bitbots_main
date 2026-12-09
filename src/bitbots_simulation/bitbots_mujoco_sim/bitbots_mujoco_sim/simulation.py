@@ -132,10 +132,13 @@ class Simulation(Node):
         self.camera_active = True
         self.early_events = []
         self.events = [
-            {"frequency": 1, "handler": self.publish_clock_event},
-            {"frequency": 4, "handler": lambda: self.publish(lambda robot: robot.publish_ros_joint_states_event())},
-            {"frequency": 4, "handler": lambda: self.publish(lambda robot: robot.publish_imu_event())},
-            {"frequency": 32, "handler": lambda: self.publish(lambda robot: robot.publish_camera_event())},
+            # Publish /clock, sensors, and cameras on aligned step multiples so every
+            # message stamp matches a /clock tick and periodic/sleep-based control loops
+            # divide cleanly without aliasing.
+            {"frequency": 5, "handler": self.publish_clock_event},
+            {"frequency": 5, "handler": lambda: self.publish(lambda robot: robot.publish_ros_joint_states_event())},
+            {"frequency": 5, "handler": lambda: self.publish(lambda robot: robot.publish_imu_event())},
+            {"frequency": 30, "handler": lambda: self.publish(lambda robot: robot.publish_camera_event())},
         ]
 
     def _apply_jersey_overrides(self) -> None:
