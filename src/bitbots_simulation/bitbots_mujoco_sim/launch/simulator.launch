@@ -1,6 +1,6 @@
 <launch>
   <arg name="web" default="true" description="Use web-based mjviser viewer instead of the native MuJoCo viewer"/>
-  <arg name="fieldname" default="" description="Field name whose config provides the default floor profile"/>
+  <arg name="fieldname" default="hsl_kid" description="Field name whose config provides field geometry and default floor profile"/>
   <arg name="floor" default="" description="Floor surface profile override (empty uses field config or simulator default)"/>
 
   <!-- The web viewer runs headless (no X server), so MuJoCo needs to render the cameras via EGL instead of GLFW -->
