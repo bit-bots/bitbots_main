@@ -133,10 +133,10 @@ def main():
     default_settings = provide_config(DEFAULT_SETTING_PATH)
     settings = default_settings.copy()
     settings.update(provide_config(SETTING_PATH))
-    ros_parameters = settings["parameter_blackboard"]["ros__parameters"]
+    ros_parameters = settings["/parameter_blackboard"]["ros__parameters"]
     if ros_parameters is None:
         ros_parameters = {}
-        settings["parameter_blackboard"]["ros__parameters"] = ros_parameters
+        settings["/parameter_blackboard"]["ros__parameters"] = ros_parameters
 
     options = provide_config(OPTIONS_PATH)
 
