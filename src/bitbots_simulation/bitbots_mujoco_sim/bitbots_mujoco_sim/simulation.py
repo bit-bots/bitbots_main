@@ -148,12 +148,12 @@ class Simulation(Node):
         self.camera_active = True
         self.early_events = []
         self.events = [
-            # Publish /clock in lockstep with the fastest sensor topics (joint_states & IMU)
-            # so every sensor stamp matches a /clock tick without waking all subscribers on
-            # intermediate sub-steps that produce no new ROS messages.
-            {"frequency": 4, "handler": self.publish_clock_event},
-            {"frequency": 4, "handler": self._publish_joint_states_and_imu},
-            {"frequency": 32, "handler": self._publish_cameras},
+            # Publish /clock, sensors, and cameras on aligned step multiples so every
+            # message stamp matches a /clock tick and periodic/sleep-based control loops
+            # divide cleanly without aliasing.
+            {"frequency": 5, "handler": self.publish_clock_event},
+            {"frequency": 5, "handler": self._publish_joint_states_and_imu},
+            {"frequency": 30, "handler": self._publish_cameras},
         ]
 
     def _apply_jersey_overrides(self) -> None:
