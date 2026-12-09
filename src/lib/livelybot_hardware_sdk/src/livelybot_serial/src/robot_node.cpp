@@ -5,16 +5,21 @@ int main(int argc, char **argv)
 {
     rclcpp::init(argc, argv);
 
-    // automatically_declare_parameters_from_overrides allows parameters loaded
-    // from a YAML param file (--ros-args --params-file robot.yaml) to be
-    // accessible via get_parameter() without prior declare_parameter() calls.
-    auto node = std::make_shared<rclcpp::Node>(
-        "robot_node",
-        rclcpp::NodeOptions().automatically_declare_parameters_from_overrides(true));
+    {
+        // All ROS entities must be destroyed before rclcpp::shutdown(). If they outlive
+        // main(), rmw_zenoh closes its session from atexit() and libzenohc aborts.
 
-    livelybot_serial::robot robot(node);
+        // automatically_declare_parameters_from_overrides allows parameters loaded
+        // from a YAML param file (--ros-args --params-file robot.yaml) to be
+        // accessible via get_parameter() without prior declare_parameter() calls.
+        auto node = std::make_shared<rclcpp::Node>(
+            "robot_node",
+            rclcpp::NodeOptions().automatically_declare_parameters_from_overrides(true));
 
-    rclcpp::spin(node);
+        livelybot_serial::robot robot(node);
+
+        rclcpp::spin(node);
+    }  // robot (and its timers/subscriptions bound to it) is destroyed before node
     rclcpp::shutdown();
     return 0;
 }
