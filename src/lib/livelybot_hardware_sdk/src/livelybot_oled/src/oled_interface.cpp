@@ -4,6 +4,8 @@
 #include <unistd.h>
 #include <thread>
 #include <chrono>
+#include <algorithm>
+#include <string>
 
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/imu.hpp>
@@ -43,9 +45,11 @@ static void imu_callback(const sensor_msgs::msg::Imu::SharedPtr data)
 
 static void motor_callback(const sensor_msgs::msg::JointState::SharedPtr data)
 {
-    const int total = g_motor_num[0] + g_motor_num[1] + g_motor_num[2] + g_motor_num[3];
+    const size_t total = static_cast<size_t>(g_motor_num[0] + g_motor_num[1] + g_motor_num[2] + g_motor_num[3]);
     unsigned char motor_status[64] = {};
-    for (int i = 0; i < total; i++) {
+    // A JointState may carry fewer joints than configured; missing ones stay 0 (not connected).
+    const size_t n = std::min({total, data->position.size(), sizeof(motor_status)});
+    for (size_t i = 0; i < n; i++) {
         motor_status[i] = (data->position[static_cast<size_t>(i)] < -900.0) ? 0 : 1;
     }
     if (g_status) {
@@ -91,8 +95,12 @@ void oled_mission(rclcpp::Node::SharedPtr node)
     RCLCPP_INFO(node->get_logger(), "Total motors: %d",
                 g_motor_num[0] + g_motor_num[1] + g_motor_num[2] + g_motor_num[3]);
 
+    std::string port;
+    node->get_parameter_or("oled_uart_dev_name", port, std::string(OLED_UART_DEV_NAME));
+    RCLCPP_INFO(node->get_logger(), "OLED serial port: %s", port.c_str());
+
     g_status = new Sensor_actuator_status(g_motor_num[0], g_motor_num[1],
-                                          g_motor_num[2], g_motor_num[3]);
+                                          g_motor_num[2], g_motor_num[3], port);
 
     auto imu_sub = node->create_subscription<sensor_msgs::msg::Imu>(
         "/imu/data", 1, imu_callback);
