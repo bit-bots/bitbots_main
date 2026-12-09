@@ -29,7 +29,7 @@ class TeamDataCapsule(AbstractBlackboardCapsule):
         # Data
         # indexed with one to match robot ids
         self.team_data: dict[int, TeamData] = {}
-        for i in range(1, 7):
+        for i in range(1, 8):
             self.team_data[i] = TeamData()
         self.times_to_ball = dict()
         self.own_time_to_ball = 9999.0

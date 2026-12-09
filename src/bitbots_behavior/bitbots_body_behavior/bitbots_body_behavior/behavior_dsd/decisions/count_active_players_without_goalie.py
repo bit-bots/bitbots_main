@@ -29,6 +29,8 @@ class CountActiveRobotsWithoutGoalie(AbstractDecisionElement):
             return "FIVE"
         elif number_of_active_teammates == 6:
             return "SIX"
+        elif number_of_active_teammates == 7:
+            return "SEVEN"
         else:
             # emergency fall back if something goes wrong
             self.blackboard.node.get_logger().error("Rank to ball had some issues")
