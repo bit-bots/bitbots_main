@@ -325,7 +325,50 @@ class Simulation(Node):
         print("Starting MuJoCo Studio web viewer...")
         sim_node = self
         frame_time = 1.0 / 60.0
-        speed_deadband = 1.0
+        speed_deadband = 0.5
+
+        class _RtfDisplayPlugin(plugin.ViewerPlugin):
+            """Displays measured RTF in MuJoCo Studio's status bar.
+
+            MuJoCo Studio's built-in App currently ignores ``StepControlSnapshot.speed_measured``,
+            leaving the status bar stuck on "Ready". Mirror measured RTF and pause state there.
+            """
+
+            def __init__(self) -> None:
+                self._app: studio_app.App | None = None
+                self._pause_state = studio_sim.PauseState.UNPAUSED
+                self._target_speed = 100.0
+                self._measured_speed = -1.0
+
+            def _update_status(self) -> None:
+                if self._app is None:
+                    return
+                if self._pause_state != studio_sim.PauseState.UNPAUSED:
+                    self._app.status = "Paused"
+                elif self._measured_speed >= 0.0:
+                    rtf = self._measured_speed / 100.0
+                    target = self._target_speed / 100.0
+                    self._app.status = f"RTF: {rtf:.2f}x (target: {target:.2f}x)"
+                else:
+                    self._app.status = "Running"
+
+            @messages.handler
+            def _on_app_init(self, event: studio_app.InitEvent) -> None:
+                self._app = event.app
+                self._update_status()
+
+            @messages.handler
+            def _on_step_control(self, event: messages.StepControlSnapshot) -> None:
+                self._pause_state = event.pause_state
+                self._target_speed = event.speed
+                if event.speed_measured >= 0.0:
+                    self._measured_speed = event.speed_measured
+                self._update_status()
+
+            @messages.handler
+            def _on_pause(self, event: messages.RequestPauseEvent) -> None:
+                self._pause_state = event.pause_state
+                self._update_status()
 
         class _BitBotsStepControl(plugin.SimPlugin):
             """Drives Simulation.step() with real-time pacing and Studio pause/speed controls."""
@@ -355,21 +398,31 @@ class Simulation(Node):
 
             @messages.handler(priority=messages.Priority.INTERNAL)
             def _on_post_model(self, _event: messages.PostModelEvent) -> None:
-                self._last_tick = time.perf_counter()
+                now = time.perf_counter()
+                self._last_tick = now
                 self._budget = 0.0
+                self._stats_steps = 0
+                self._stats_last_time = now
                 self.handle.send_to_viewer(self._snapshot())
 
             @messages.handler(priority=messages.Priority.INTERNAL)
             def _on_reset(self, _event: messages.ResetEvent) -> None:
-                self._last_tick = time.perf_counter()
+                now = time.perf_counter()
+                self._last_tick = now
                 self._budget = 0.0
+                self._stats_steps = 0
+                self._stats_last_time = now
 
             @messages.handler(priority=messages.Priority.INTERNAL)
             def _on_step_control(self, event: messages.StepControlSnapshot) -> bool:
                 self._pause_state = event.pause_state
                 self._speed = max(0.0, float(event.speed))
-                self._last_tick = time.perf_counter()
+                now = time.perf_counter()
+                self._last_tick = now
                 self._budget = 0.0
+                self._stats_steps = 0
+                self._stats_last_time = now
+                self.handle.send_to_viewer(self._snapshot())
                 return True
 
             @messages.handler(priority=messages.Priority.INTERNAL)
@@ -381,8 +434,11 @@ class Simulation(Node):
             def _on_pause(self, event: messages.RequestPauseEvent) -> bool:
                 with self.handle.send_if_changes(self._snapshot):
                     self._pause_state = event.pause_state
-                    self._last_tick = time.perf_counter()
+                    now = time.perf_counter()
+                    self._last_tick = now
                     self._budget = 0.0
+                    self._stats_steps = 0
+                    self._stats_last_time = now
                 return True
 
             @messages.handler(priority=messages.Priority.INTERNAL)
@@ -439,7 +495,10 @@ class Simulation(Node):
             title="Bit-Bots MuJoCo Simulation",
             gfx="web",
         )
-        with launch_web.launch(config, plugins=[studio_app.App(), _BitBotsStepControl()]) as handle:
+        with launch_web.launch(
+            config,
+            plugins=[studio_app.App(), _RtfDisplayPlugin(), _BitBotsStepControl()],
+        ) as handle:
             handle.set_model(self.model, path=self._world_file, data=self.data)
             viewer_handle.run_sim_loop(handle)
 
