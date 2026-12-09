@@ -24,6 +24,8 @@
   <exec_depend>tf2_geometry_msgs</exec_depend>
   <exec_depend>bitbots_tf_buffer</exec_depend>
   <exec_depend>rclpy</exec_depend>
+  <exec_depend>rosbag2_py</exec_depend>
+  <exec_depend>python3-matplotlib</exec_depend>
 
   <export>
     <build_type>ament_python</build_type>

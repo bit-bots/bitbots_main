@@ -1,9 +1,12 @@
 import csv
 import math
+import os
 from datetime import datetime
 
 import numpy as np
+import onnxruntime as rt
 import rclpy
+from ament_index_python import get_package_share_directory
 from rclpy.executors import MultiThreadedExecutor
 from std_msgs.msg import Empty
 
@@ -119,9 +122,29 @@ class MjLabMultiCommandNode(RLNode):
         self._action_log_file = None
         self._action_log_writer = None
 
-        # Loading model.
+        # Per-command specialist models (experiment mode). `enabled` turns it on;
+        # each per-type entry is a model filename (under the package's models/ dir)
+        # or "" to fall back to the default model for that command type.
+        self.declare_parameter("per_command_models.enabled", False)
+        for _name in COMMAND_TYPE_NAMES:
+            self.declare_parameter(f"per_command_models.{_name}", "")
+
+        # Loading model. This sets self._onnx_session and the input/output names
+        # used by the base _timer_callback.
         model = self.get_parameter("model").value
         self.load_model(model)
+
+        # Experiment mode: instead of one policy handling every command type, load a
+        # separate specialist model per command type (each still using the full
+        # multi-command observation interface, so obs() is unchanged) and switch the
+        # active ONNX session by command type at runtime. Types without a dedicated
+        # model fall back to the default `model` above. This is only wired up for
+        # this node; the other RL nodes are unaffected.
+        self._default_session = (self._onnx_session, self._onnx_input_name, self._onnx_output_name)
+        self._per_command_models_enabled = bool(self.get_parameter("per_command_models.enabled").value)
+        self._command_sessions: dict[int, tuple] = {}
+        if self._per_command_models_enabled:
+            self._load_per_command_models()
 
         self._open_action_log()
 
@@ -172,6 +195,45 @@ class MjLabMultiCommandNode(RLNode):
             self._action_log_file.close()
             self._action_log_file = None
         super().destroy_node()
+
+    # ------------------------------------------------------------------ #
+    # per-command specialist models (experiment mode)
+    # ------------------------------------------------------------------ #
+    def _load_session(self, model_file: str) -> tuple:
+        """Load one ONNX session and its input/output names for a model file."""
+        path_to_model = os.path.join(get_package_share_directory("bitbots_rl_motion"), "models", model_file)
+        session = rt.InferenceSession(path_to_model, providers=self.get_parameter("providers").value)
+        input_names = [inp.name for inp in session.get_inputs()]
+        output_names = [out.name for out in session.get_outputs()]
+        return session, input_names, output_names
+
+    def _load_per_command_models(self) -> None:
+        """Load a specialist session per command type that names a model file."""
+        for cmd_type, name in enumerate(COMMAND_TYPE_NAMES):
+            model_name = str(self.get_parameter(f"per_command_models.{name}").value)
+            model_file = os.path.join(get_package_share_directory("bitbots_rl_motion"), "models", model_name)
+            if not os.path.exists(model_file):
+                self.get_logger().warning(
+                    f"Per-command model for '{name}' not found: {model_file}; using default model."
+                )
+                continue
+            self._command_sessions[cmd_type] = self._load_session(model_file)
+            self.get_logger().warning(f"Per-command model for '{name}': {model_file}")
+        if not self._command_sessions:
+            self.get_logger().warning(
+                "per_command_models.enabled is True but no per-type model was given; "
+                "using the default model for every command type."
+            )
+
+    def _select_session(self) -> None:
+        """Point the active ONNX session at the model for the current command type.
+
+        Falls back to the default model for types without a dedicated one.
+        """
+        if not self._per_command_models_enabled:
+            return
+        session = self._command_sessions.get(self._active_type, self._default_session)
+        self._onnx_session, self._onnx_input_name, self._onnx_output_name = session
 
     # ------------------------------------------------------------------ #
     # gait clock (read by the footstep handler)
@@ -240,9 +302,7 @@ class MjLabMultiCommandNode(RLNode):
         kick = np.zeros(KICK_DIM, dtype=np.float32)
 
         if self._active_type == VELOCITY:
-            velocity = np.clip(
-                self._command_handler.get_command(), self._velocity_low, self._velocity_high
-            )
+            velocity = np.clip(self._command_handler.get_command(), self._velocity_low, self._velocity_high)
         elif self._active_type == PATH:
             path = self._path_handler.get_command()
         elif self._active_type == FOOTSTEP:
@@ -302,6 +362,8 @@ class MjLabMultiCommandNode(RLNode):
         if self._active_type == PATH and new_active != PATH:
             self._cancel_pathfinding()
         self._active_type = new_active
+        # In experiment mode, run the specialist model for this command type.
+        self._select_session()
         return True
 
     def _cancel_pathfinding(self) -> None:

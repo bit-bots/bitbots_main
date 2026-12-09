@@ -1,6 +1,21 @@
 mjlab_multi_command_node:
   ros__parameters:
-    model: multi_command.onnx
+    model: 2026-09-14_11-50-18_arms-fair-distribtion-long-stand-boosted-posture.onnx
+
+    # Experiment mode: run a separate specialist model per command type instead of
+    # the single multi-command policy above. Every model must still use the full
+    # multi-command observation interface (same obs -> action shapes); only the
+    # active ONNX session is switched at runtime by command type. Types left as ""
+    # fall back to the default `model`. Disabled by default; the default model is
+    # used for everything. (Only wired up for this node.)
+    per_command_models:
+      enabled: false
+      velocity: multi_command_velocity.onnx
+      path: multi_command_path.onnx
+      footstep: multi_command_footstep.onnx
+      goal_pose: multi_command_goal_pose.onnx
+      kick: multi_command_kick.onnx
+      stand: multi_command.onnx
 
     joints:
       # mjlab joint order (the order the joints appear in the MJCF, which is also
