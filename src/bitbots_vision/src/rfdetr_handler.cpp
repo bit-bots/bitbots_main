@@ -211,7 +211,13 @@ bool RfdetrHandler::verify_webgpu_session(const std::string& onnx_file) {
   try {
     seen_outputs.push_back(run_verification_probe(probe_input));
   } catch (const Ort::Exception& e) {
-    RCLCPP_WARN(logger_, "WebGPU session verification probe failed on initial session (%s) — retrying", e.what());
+    RCLCPP_ERROR(logger_,
+                 "\n========================================================================\n"
+                 "ERROR: WebGPU session verification probe FAILED on initial session!\n"
+                 "  Reason: %s\n"
+                 "  Retrying session creation (known ORT WebGPU/Dawn driver issue).\n"
+                 "========================================================================",
+                 e.what());
   }
 
   for (int attempt = 2; attempt <= kMaxWebGpuVerificationAttempts; ++attempt) {
@@ -228,27 +234,44 @@ bool RfdetrHandler::verify_webgpu_session(const std::string& onnx_file) {
         if (attempt == 2 && seen_outputs.size() == 1) {
           RCLCPP_INFO(logger_, "WebGPU session startup verification passed");
         } else {
-          RCLCPP_WARN(logger_,
-                      "WebGPU session startup verification passed on attempt %d (discarded %d corrupted/failed "
-                      "session(s))",
-                      attempt, attempt - 2);
+          RCLCPP_ERROR(logger_,
+                       "\n========================================================================\n"
+                       "ERROR: WebGPU session corruption was detected on startup!\n"
+                       "  Discarded %d corrupted/failed session(s) before recovering on attempt %d/%d.\n"
+                       "  Vision is running on a verified WebGPU session, but the underlying\n"
+                       "  ORT WebGPU/Dawn driver bug is active on this machine.\n"
+                       "========================================================================",
+                       attempt - 2, attempt, kMaxWebGpuVerificationAttempts);
         }
         return true;
       }
 
-      RCLCPP_WARN(logger_, "WebGPU session probe mismatch on attempt %d/%d — recreating session", attempt,
-                  kMaxWebGpuVerificationAttempts);
+      RCLCPP_ERROR(logger_,
+                   "\n========================================================================\n"
+                   "ERROR: WebGPU session verification FAILED (probe mismatch on attempt %d/%d)!\n"
+                   "  Independently initialized WebGPU sessions produced different outputs,\n"
+                   "  indicating silent GPU weight corruption during session creation.\n"
+                   "  Discarding session and retrying...\n"
+                   "========================================================================",
+                   attempt, kMaxWebGpuVerificationAttempts);
       seen_outputs.push_back(std::move(outputs));
     } catch (const Ort::Exception& e) {
-      RCLCPP_WARN(logger_, "WebGPU session verification attempt %d/%d failed (%s) — retrying", attempt,
-                  kMaxWebGpuVerificationAttempts, e.what());
+      RCLCPP_ERROR(logger_,
+                   "\n========================================================================\n"
+                   "ERROR: WebGPU session verification attempt %d/%d FAILED with exception!\n"
+                   "  Reason: %s\n"
+                   "  Discarding session and retrying...\n"
+                   "========================================================================",
+                   attempt, kMaxWebGpuVerificationAttempts, e.what());
       session_.reset();
     }
   }
 
   RCLCPP_ERROR(logger_,
-               "WebGPU session startup verification failed after %d attempts — falling back to CPU-only inference "
-               "(degraded performance)",
+               "\n========================================================================\n"
+               "ERROR: WebGPU session startup verification FAILED after %d attempts!\n"
+               "  Falling back to CPU-only inference (DEGRADED PERFORMANCE).\n"
+               "========================================================================",
                kMaxWebGpuVerificationAttempts);
   return false;
 }
