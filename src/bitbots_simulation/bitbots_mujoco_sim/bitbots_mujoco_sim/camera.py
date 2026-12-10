@@ -20,6 +20,7 @@ class Camera:
         name: str,
         width: int = CAMERA_WIDTH,
         height: int = CAMERA_HEIGHT,
+        renderer: mujoco.Renderer | None = None,
     ):
         self.model: mujoco.MjModel = model
         self.data: mujoco.MjData = data
@@ -42,7 +43,10 @@ class Camera:
         self.cx: float = (self.width - 1) / 2
         self.cy: float = (self.height - 1) / 2
         self._fov: float | None = None
-        self.renderer = mujoco.Renderer(self.model, height=self.height, width=self.width)
+        self.renderer = (
+            renderer if renderer is not None else mujoco.Renderer(self.model, height=self.height, width=self.width)
+        )
+        self._rgb_buffer = np.empty((self.height, self.width, 3), dtype=np.uint8)
 
     @property
     def fov(self) -> float:
@@ -55,23 +59,10 @@ class Camera:
 
     def render(self) -> bytes:
         """
-        Renders and returns the camera image as raw bytes (BGRA format).
-        Returns Raw image data in BGRA8 format for ROS Image messages.
+        Renders and returns the camera image as raw bytes (RGB8 format).
+        Returns raw image data in RGB8 format for ROS Image messages.
         """
-        # Update renderer with current scene
+        # Update renderer with current scene and render directly into pre-allocated RGB buffer
         self.renderer.update_scene(self.data, camera=self.name)
-
-        # Render the image - returns RGB by default
-        rgb_array = self.renderer.render()
-
-        # Convert RGB to BGRA (standard for ROS Image messages)
-        # MuJoCo returns RGB uint8 array of shape (height, width, 3)
-        # We need to add alpha channel and swap R and B
-        height, width, _ = rgb_array.shape
-        bgra_array = np.zeros((height, width, 4), dtype=np.uint8)
-        bgra_array[:, :, 0] = rgb_array[:, :, 2]  # B
-        bgra_array[:, :, 1] = rgb_array[:, :, 1]  # G
-        bgra_array[:, :, 2] = rgb_array[:, :, 0]  # R
-        bgra_array[:, :, 3] = 255  # A (fully opaque)
-
-        return bgra_array.tobytes()
+        rgb_array = self.renderer.render(out=self._rgb_buffer)
+        return rgb_array.tobytes()
