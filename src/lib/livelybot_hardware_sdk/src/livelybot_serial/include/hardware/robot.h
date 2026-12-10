@@ -67,6 +67,9 @@ private:
     double diag_torque_overload_threshold_;
     double diag_torque_overload_duration_;
     std::thread error_check_thread_;
+    std::atomic<bool> running_{true};
+    std::vector<motor *> retired_motors_;      // from serial reconnects, freed in ~robot
+    std::vector<canport *> retired_canports_;
     rclcpp::TimerBase::SharedPtr state_poll_timer_;
     fun_version fun_v = fun_v1;
     float slave_v = 3.0f;
@@ -119,6 +122,8 @@ public:
 
     void init_ser();
     void check_error();
+    /** Stop the serial receive threads and free ports, CAN ports and motors. Only safe once nothing spins. */
+    void release_hardware();
     int  check_serial_dev_exist(int max_index);
     void set_port_motor_num();
     void send_get_motor_state_cmd();

@@ -10,7 +10,8 @@
 
 #include "serial/serial.h"
 
-#define OLED_UART_DEV_NAME "/dev/ttyS4"
+/** Default OLED UART on the Jetson Orin NX (UART1, 3100000.serial). The vendor's Orange Pi used /dev/ttyS4. */
+#define OLED_UART_DEV_NAME "/dev/ttyTHS0"
 
 /** Connected IMU state snapshot. */
 typedef struct
@@ -42,7 +43,11 @@ public:
     int            suc_flag;
     unsigned char  send_buff[64];
 
-    Sensor_actuator_status(int can1_num, int can2_num, int can3_num, int can4_num);
+    /**
+     * @param port  Serial device. A "/dev/ttyACM" prefix scans for the STM32 VCP (0483:5740).
+     */
+    Sensor_actuator_status(int can1_num, int can2_num, int can3_num, int can4_num,
+                           const std::string &port = OLED_UART_DEV_NAME);
     ~Sensor_actuator_status();
 
     void send_imu_actuator_status(bool imu_exist, float *rpy, unsigned char *m_status);
@@ -57,4 +62,8 @@ public:
 
     /** List all serial-port device paths whose filename starts with @p prefix. */
     std::vector<std::string> list_serial_ports(const std::string &full_prefix);
+
+private:
+    /** Write the frame in send_buff. No-op if the port is not open; never throws. */
+    void write_frame();
 };
