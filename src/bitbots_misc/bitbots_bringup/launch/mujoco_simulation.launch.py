@@ -96,6 +96,7 @@ def launch_setup(context):
     num_robots = sum(teams)  # total robots across all teams
     robot_type = str(LaunchConfiguration("robot_type").perform(context))
     field_name = LaunchConfiguration("fieldname").perform(context)
+    floor = LaunchConfiguration("floor").perform(context)
     use_web = LaunchConfiguration("web").perform(context).lower() == "true"
     start_teamplayer = LaunchConfiguration("teamplayer").perform(context).lower() == "true"
     package_share = get_package_share_directory("bitbots_mujoco_sim")
@@ -109,6 +110,8 @@ def launch_setup(context):
 
     # Get teamplayer argument values - only pass if explicitly set (not empty)
     teamplayer_args = ["sim:=true", f"fieldname:={field_name}"]  # sim is always true for mujoco simulation
+    if floor:
+        teamplayer_args.append(f"floor:={floor}")
     for arg_name, _ in TEAMPLAYER_ARGS:
         value = LaunchConfiguration(arg_name).perform(context)
         if value:  # Only pass if not empty string
@@ -139,7 +142,14 @@ def launch_setup(context):
             name="sim_interface",
             output="screen",
             emulate_tty=True,
-            parameters=[{"world_file": str(world_file), "web": use_web}],
+            parameters=[
+                {
+                    "world_file": str(world_file),
+                    "web": use_web,
+                    "fieldname": field_name,
+                    "floor": floor,
+                }
+            ],
         ),
     )
 
@@ -223,7 +233,12 @@ def generate_launch_description():
         DeclareLaunchArgument(
             "fieldname",
             default_value="hsl_kid",
-            description="Field configuration to use for the simulation",
+            description="Field name whose config provides field geometry and default floor profile",
+        ),
+        DeclareLaunchArgument(
+            "floor",
+            default_value="",
+            description="Floor surface profile override (empty uses field config)",
         ),
         DeclareLaunchArgument(
             "web",

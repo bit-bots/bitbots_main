@@ -13,10 +13,14 @@
     <arg name="world_model" default="true" description="Whether the world model should be started"/>
     <arg name="rl_motion" default="true" description="Whether to use the RL motion system instead of the regular one" />
     <arg name="web" default="true" description="Use web-based mjviser viewer instead of the native MuJoCo viewer"/>
+    <arg name="fieldname" default="hsl_kid" description="Loads field settings" />
+    <arg name="floor" default="" description="Floor surface profile override (empty uses field config)" />
 
     <!-- load the general simulator -->
     <include file="$(find-pkg-share bitbots_mujoco_sim)/launch/simulator.launch" >
         <arg name="web" value="$(var web)" />
+        <arg name="fieldname" value="$(var fieldname)" />
+        <arg name="floor" value="$(var floor)" />
     </include>
 
     <!-- load teamplayer software stack -->
@@ -34,5 +38,7 @@
         <arg name="vision" value="$(var vision)"/>
         <arg name="world_model" value="$(var world_model)"/>
         <arg name="rl_motion" value="$(var rl_motion)"/>
+        <arg name="fieldname" value="$(var fieldname)" />
+        <arg name="floor" value="$(var floor)" />
     </include>
 </launch>

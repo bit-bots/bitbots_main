@@ -28,6 +28,7 @@ def generate_launch_description() -> LaunchDescription:
     def create_node(context, *args, **kwargs):
         in_sim = LaunchConfiguration("sim").perform(context) == "true"
         field_name = LaunchConfiguration("fieldname").perform(context)
+        floor = LaunchConfiguration("floor").perform(context)
 
         parameters = [
             {"simulation_active": in_sim},
@@ -37,6 +38,8 @@ def generate_launch_description() -> LaunchDescription:
             ParameterFile(PathJoinSubstitution([package_share, "config", "global_parameters.yaml"])),
             ParameterFile(PathJoinSubstitution([package_share, "config", "game_settings.yaml"])),
         ]
+        if floor:
+            parameters.append({"field.floor": floor})
 
         # Per-robot game settings can be injected as launch arguments. They are
         # applied after ``game_settings.yaml`` so that explicitly provided values
@@ -69,6 +72,11 @@ def generate_launch_description() -> LaunchDescription:
                 "fieldname",
                 default_value=PythonExpression(["'hsl_kid' if '", sim, "' == 'true' else 'labor'"]),
                 description="Field name to load parameters for.",
+            ),
+            DeclareLaunchArgument(
+                "floor",
+                default_value="",
+                description="Optional floor surface profile override (empty uses field config).",
             ),
             *[
                 DeclareLaunchArgument(
