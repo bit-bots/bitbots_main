@@ -1,7 +1,7 @@
 #include <algorithm>
+#include <array>
 #include <bitbots_vision/rfdetr_processing.hpp>
 #include <cmath>
-#include <cstring>
 #include <opencv2/imgproc.hpp>
 
 namespace bitbots_vision::processing {
@@ -10,26 +10,58 @@ namespace bitbots_vision::processing {
 // preprocess_image_rfdetr
 // ---------------------------------------------------------------------------
 
-std::vector<float> preprocess_image_rfdetr(const cv::Mat& bgr, int net_h, int net_w) {
-  // ImageNet normalization constants, matching demo.py.
-  static constexpr float kMean[3] = {0.485f, 0.456f, 0.406f};
-  static constexpr float kStd[3] = {0.229f, 0.224f, 0.225f};
+std::vector<float> preprocess_image_rfdetr(const cv::Mat& image, int net_h, int net_w, bool is_rgb) {
+  // Precomputed per-channel ImageNet standardization lookup table: (v / 255 - mean) / std
+  // Indexed by RGB channel [0=R, 1=G, 2=B] and uint8 pixel value [0..255].
+  static const auto kLut = []() {
+    static constexpr float kMean[3] = {0.485f, 0.456f, 0.406f};
+    static constexpr float kStd[3] = {0.229f, 0.224f, 0.225f};
+    std::array<std::array<float, 256>, 3> table{};
+    for (int c = 0; c < 3; ++c) {
+      for (int v = 0; v < 256; ++v) {
+        table[static_cast<size_t>(c)][static_cast<size_t>(v)] =
+            (static_cast<float>(v) * (1.0f / 255.0f) - kMean[c]) / kStd[c];
+      }
+    }
+    return table;
+  }();
 
   cv::Mat resized;
-  cv::resize(bgr, resized, cv::Size(net_w, net_h));
+  cv::resize(image, resized, cv::Size(net_w, net_h));
 
-  cv::Mat rgb_float;
-  cv::cvtColor(resized, rgb_float, cv::COLOR_BGR2RGB);
-  rgb_float.convertTo(rgb_float, CV_32FC3, 1.0 / 255.0);
+  const size_t plane_size = static_cast<size_t>(net_h) * static_cast<size_t>(net_w);
+  std::vector<float> tensor(3 * plane_size);
+  float* dst_r = tensor.data();
+  float* dst_g = dst_r + plane_size;
+  float* dst_b = dst_g + plane_size;
 
-  std::vector<cv::Mat> channels(3);
-  cv::split(rgb_float, channels);
+  const auto& lut_r = kLut[0];
+  const auto& lut_g = kLut[1];
+  const auto& lut_b = kLut[2];
 
-  std::vector<float> tensor(3 * net_h * net_w);
-  for (int c = 0; c < 3; ++c) {
-    channels[c] = (channels[c] - kMean[c]) / kStd[c];
-    std::memcpy(tensor.data() + c * net_h * net_w, channels[c].data,
-                static_cast<size_t>(net_h * net_w) * sizeof(float));
+  if (is_rgb) {
+    for (int y = 0; y < net_h; ++y) {
+      const uint8_t* row = resized.ptr<uint8_t>(y);
+      const size_t row_offset = static_cast<size_t>(y) * static_cast<size_t>(net_w);
+      for (int x = 0; x < net_w; ++x) {
+        const size_t idx = row_offset + static_cast<size_t>(x);
+        dst_r[idx] = lut_r[row[3 * x + 0]];
+        dst_g[idx] = lut_g[row[3 * x + 1]];
+        dst_b[idx] = lut_b[row[3 * x + 2]];
+      }
+    }
+  } else {
+    for (int y = 0; y < net_h; ++y) {
+      const uint8_t* row = resized.ptr<uint8_t>(y);
+      const size_t row_offset = static_cast<size_t>(y) * static_cast<size_t>(net_w);
+      for (int x = 0; x < net_w; ++x) {
+        const size_t idx = row_offset + static_cast<size_t>(x);
+        // Input is BGR; write CHW in RGB order.
+        dst_b[idx] = lut_b[row[3 * x + 0]];
+        dst_g[idx] = lut_g[row[3 * x + 1]];
+        dst_r[idx] = lut_r[row[3 * x + 2]];
+      }
+    }
   }
   return tensor;
 }
@@ -55,10 +87,8 @@ std::unordered_map<std::string, std::vector<Candidate>> postprocess_detections_r
     float sum_exp = 0.f;
     int best_class = 0;
     float best_exp = -1.f;
-    std::vector<float> exps(static_cast<size_t>(num_classes));
     for (int64_t c = 0; c < num_classes; ++c) {
       const float e = std::exp(logit_row[c] - max_logit);
-      exps[static_cast<size_t>(c)] = e;
       sum_exp += e;
       if (e > best_exp) {
         best_exp = e;
