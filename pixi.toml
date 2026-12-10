@@ -111,7 +111,6 @@ transforms3d = ">=0.4.2,<0.5"
 yaml-cpp = ">=0.8.0,<0.9"
 regex = ">=2026.4.4,<2027"
 onnxruntime = ">=1.24.2,<2"  # CPU Onnxruntime for python (motion, tts, ...)
-libonnxruntime-webgpu = ">=1.24.3,<2"  # GPU onnxruntime for cpp (self compiled)
 libclang = ">=22.1.8,<23"  # Needed for r2r rust bindings
 libllvm21 = ">=21.1.8,<22"  # Needed for r2r rust bindings
 
@@ -198,6 +197,27 @@ make = ">=4.4.1,<5"  # To avoid issues in the CI
 adwaita-icon-theme = "<40"  # To avoid issues with missing icons, as non-symbolic icons have been removed in newer versions
 ros-jazzy-joy-linux = ">=3.3.0,<4"
 
+[feature.webgpu.dependencies]
+libonnxruntime-webgpu = ">=1.24.3,<2"  # GPU onnxruntime for cpp (self compiled)
+
+[feature.cuda]
+platforms = ["linux-64"]
+
+[feature.cuda.system-requirements]
+cuda = "12.9"
+
+[feature.cuda.dependencies]
+# Capped <1.31 because 1.31+ requires libprotobuf >=7.35, which conflicts with the workspace's libprotobuf 6.x
+onnxruntime-cpp = { version = ">=1.30.0,<1.31", build = "*_cuda129" }
+cuda-version = ">=12.9,<13"
+cudnn = ">=9,<10"
+libcublas = ">=12,<13"
+libcufft = ">=11,<12"
+libcurand = ">=10,<11"
+libcusparse = ">=12,<13"
+cuda-cudart = ">=12,<13"
+cuda-nvrtc = ">=12,<13"
+
 [feature.format.dependencies]
 clang-format = ">=21.1.0,<22"
 cppcheck = ">=2.18.3,<2.20"
@@ -242,6 +262,7 @@ scripts = [
 ]
 
 [environments]
-default = ["ros", "format"]  # Full development environment (excluding robot-only deps)
+default = ["ros", "webgpu", "format"]  # Full development environment (excluding robot-only deps)
+default-cuda = ["ros", "cuda", "format"]  # Default development environment with CUDA ONNX Runtime (NVIDIA linux-64, not for robots)
 format = ["format"]  # Format only environment
-robot = ["ros", "format", "robot"]  # Robot environment with additional robot-only dependencies
+robot = ["ros", "webgpu", "format", "robot"]  # Robot environment with additional robot-only dependencies
