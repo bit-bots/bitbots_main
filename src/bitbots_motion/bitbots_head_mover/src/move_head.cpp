@@ -149,17 +149,9 @@ class HeadMover {
 
     // Bring the goal point into the planning frame
     geometry_msgs::msg::PointStamped rel_head_yaw_point;
+    geometry_msgs::msg::PointStamped rel_camera_point;
     try {
-      rel_head_yaw_point = tf_buffer_->transform(goal->look_at_position, "head_yaw_link", tf2::durationFromSec(0.9));
-    } catch (tf2::TransformException& ex) {
-      RCLCPP_ERROR(node_->get_logger(), "Could not transform goal point: %s", ex.what());
-      return rclcpp_action::GoalResponse::REJECT;
-    }
-
-    geometry_msgs::msg::PointStamped rel_head_pitch_point;
-    try {
-      rel_head_pitch_point =
-          tf_buffer_->transform(goal->look_at_position, "head_pitch_link", tf2::durationFromSec(0.9));
+      transform_to_head_frames(goal->look_at_position, rel_head_yaw_point, rel_camera_point);
     } catch (tf2::TransformException& ex) {
       RCLCPP_ERROR(node_->get_logger(), "Could not transform goal point: %s", ex.what());
       return rclcpp_action::GoalResponse::REJECT;
@@ -171,7 +163,7 @@ class HeadMover {
     // Get the motor goals that are needed to look at the point
     double goal_yaw = 0.0;
     double goal_pitch = 0.0;
-    get_motor_goals_from_point(rel_head_yaw_point.point, rel_head_pitch_point.point, goal_yaw, goal_pitch);
+    get_motor_goals_from_point(rel_head_yaw_point.point, rel_camera_point.point, goal_yaw, goal_pitch);
 
     // Check whether the goal is in range yaw and pitch wise
     bool goal_not_in_range = check_head_collision(goal_yaw, goal_pitch);
@@ -534,27 +526,35 @@ class HeadMover {
   }
 
   /**
+   * @brief Transforms a point into the frames that are used by the inverse kinematics of the head
+   *
+   * @throws tf2::TransformException if the point can not be transformed
+   */
+  void transform_to_head_frames(const geometry_msgs::msg::PointStamped& point,
+                                geometry_msgs::msg::PointStamped& head_yaw_point,
+                                geometry_msgs::msg::PointStamped& camera_point) {
+    head_yaw_point = tf_buffer_->transform(point, "head_yaw_link", tf2::durationFromSec(0.9));
+    camera_point = tf_buffer_->transform(point, "zed_left_camera_optical_frame", tf2::durationFromSec(0.9));
+  }
+
+  /**
    * @brief Calculates the motor goals that are needed to look at a given point using the inverse kinematics
    */
-  void get_motor_goals_from_point(geometry_msgs::msg::Point head_yaw_point, geometry_msgs::msg::Point head_pitch_point,
+  void get_motor_goals_from_point(geometry_msgs::msg::Point head_yaw_point, geometry_msgs::msg::Point camera_point,
                                   double& head_yaw, double& head_pitch) {
-    double yaw_x = head_yaw_point.x;
-    double yaw_y = head_yaw_point.y;
-
-    double rel_head_yaw = atan2(yaw_y, yaw_x);
-
-    double pitch_x = head_pitch_point.x;
-    double pitch_y = head_pitch_point.y;
-    double pitch_z = head_pitch_point.z;
-
-    double rel_head_pitch = -atan2(pitch_z, sqrt(pitch_x * pitch_x + pitch_y * pitch_y));
-
     double current_yaw = 0.0;
     double current_pitch = 0.0;
     get_head_position(current_yaw, current_pitch);
 
-    head_yaw = rel_head_yaw + current_yaw;
-    head_pitch = rel_head_pitch + current_pitch;
+    if (camera_point.z > 0) {
+      head_yaw = current_yaw - atan2(camera_point.x, camera_point.z);
+      head_pitch = current_pitch + atan2(camera_point.y, camera_point.z);
+    } else {
+      // The point is beside or behind the camera, so the angles in the camera frame are not meaningful.
+      // Turn towards the point first, once it is in front of the camera the camera frame is used again.
+      head_yaw = current_yaw + atan2(head_yaw_point.y, head_yaw_point.x);
+      head_pitch = current_pitch;
+    }
   }
 
   /**
@@ -563,16 +563,14 @@ class HeadMover {
   bool look_at(geometry_msgs::msg::PointStamped point, double min_yaw_delta = 0.02, double min_pitch_delta = 0.02) {
     try {
       // Transform the point into the planning frame
-      geometry_msgs::msg::PointStamped rel_head_yaw_point =
-          tf_buffer_->transform(point, "head_yaw_link", tf2::durationFromSec(0.9));
-
-      geometry_msgs::msg::PointStamped rel_head_pitch_point =
-          tf_buffer_->transform(point, "head_pitch_link", tf2::durationFromSec(0.9));
+      geometry_msgs::msg::PointStamped rel_head_yaw_point;
+      geometry_msgs::msg::PointStamped rel_camera_point;
+      transform_to_head_frames(point, rel_head_yaw_point, rel_camera_point);
 
       // Get the motor goals that are needed to look at the point from the inverse kinematics
       double goal_yaw = 0.0;
       double goal_pitch = 0.0;
-      get_motor_goals_from_point(rel_head_yaw_point.point, rel_head_pitch_point.point, goal_yaw, goal_pitch);
+      get_motor_goals_from_point(rel_head_yaw_point.point, rel_camera_point.point, goal_yaw, goal_pitch);
       // Get the current head position
       double current_yaw = 0.0;
       double current_pitch = 0.0;
