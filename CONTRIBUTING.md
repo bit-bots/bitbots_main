@@ -53,6 +53,8 @@ The same format applies to commit subjects, PR titles, and issue titles.
 A [bot](.github/workflows/conventions.yml) comments on issues and PRs whose
 title or branch name does not follow these conventions, using the types and
 scopes from the tables below. The comment disappears once the problem is fixed.
+For PRs from forks or Dependabot, the bot cannot comment and reports the
+problems as warnings in its workflow run instead.
 Run `pixi run install_hooks` once per clone to install git hooks that check
 commit subjects and branch names locally and explain how to fix them.
 
