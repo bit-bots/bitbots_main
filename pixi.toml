@@ -14,6 +14,8 @@ version = "0.1.0"
 zenoh = "ros2 run rmw_zenoh_cpp rmw_zenohd"
 deploy = {cmd = "scripts/deploy_robots.py", description = "Deploys the current environment."}
 
+install_hooks = {cmd = "scripts/install_git_hooks.sh", description = "Installs git hooks that run the pre-commit checks, including the commit and branch conventions."}
+
 # Default stage `pre-commit` enables ruff auto-formatting, stage `manual` disables ruff auto-formatting, only shows diff
 format = {cmd = "sh -c 'pre-commit run --all-files --hook-stage \"${PRE_COMMIT_STAGE:-pre-commit}\"'", description = "Runs code formatting and linting."}
 
@@ -85,9 +87,8 @@ numpy = ">=1.26.4,<2"
 nvidia-ml-py = ">=13.595.45,<14"
 opencv = ">=4.11.0,<5"
 openssh = ">=10.5p1,<11"
-paramiko =   ">=4.0.0,<5"
+paramiko = ">=5.0.1,<6"
 pkg-config = ">=0.29.2,<0.30"
-playsound = ">=1.3.0,<2"
 portaudio = ">=19.7.0,<20"
 protobuf = ">=6.31.1,<7"
 psutil = ">=7.1.3,<8"
@@ -195,6 +196,7 @@ git = ">=2.52.0,<3"  # Otherwise the system git might be used causing ABI issues
 curl = ">=8.17.0,<9"
 make = ">=4.4.1,<5"  # To avoid issues in the CI
 adwaita-icon-theme = "<40"  # To avoid issues with missing icons, as non-symbolic icons have been removed in newer versions
+ros-jazzy-joy-linux = ">=3.3.0,<4"
 
 [feature.format.dependencies]
 clang-format = ">=21.1.0,<22"
@@ -207,6 +209,8 @@ construct = ">=2.10.56, <3"
 syrupy = ">=5.0.0, <6"
 exhale = ">=0.3.7, <0.4"
 mjviser = ">=0.0.12, <0.0.15"
+# conda-forge has no playsound3, but the code imports it instead of the unmaintained playsound
+playsound3 = ">=3.3.2,<4"
 
 [feature.robot.dependencies]
 ros-jazzy-nmea-msgs = ">=2.1.0,<3"

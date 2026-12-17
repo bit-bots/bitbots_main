@@ -280,3 +280,46 @@ TEST(SuppressCandidates, ClampsAtImageBorder_NoCrash) {
   EXPECT_NO_THROW(suppress_candidates(mask, candidates, 5));
   EXPECT_EQ(mask.at<uint8_t>(0, 0), 0);
 }
+
+// ===========================================================================
+// Model I/O shape contract
+// ===========================================================================
+
+TEST(CheckInputShape, AcceptsExpectedAndDynamicDims) {
+  EXPECT_FALSE(check_input_shape({1, 3, 384, 384}).has_value());
+  EXPECT_FALSE(check_input_shape({-1, 3, -1, -1}).has_value());
+}
+
+TEST(CheckInputShape, RejectsWrongRankBatchChannelsOrZeroDims) {
+  EXPECT_TRUE(check_input_shape({1, 3, 384}).has_value());
+  EXPECT_TRUE(check_input_shape({2, 3, 384, 384}).has_value());
+  EXPECT_TRUE(check_input_shape({1, 1, 384, 384}).has_value());
+  EXPECT_TRUE(check_input_shape({1, 3, 0, 384}).has_value());
+}
+
+TEST(CheckDetectionOutputShapes, AcceptsMatchingQueryCounts) {
+  EXPECT_FALSE(check_detection_output_shapes({1, 300, 4}, {1, 300, 5}).has_value());
+  EXPECT_FALSE(check_detection_output_shapes({1, -1, 4}, {1, 300, 5}).has_value());
+}
+
+TEST(CheckDetectionOutputShapes, RejectsMismatchedQueryCounts) {
+  // Postprocessing would read past the end of `labels` here.
+  EXPECT_TRUE(check_detection_output_shapes({1, 100, 4}, {1, 50, 5}).has_value());
+}
+
+TEST(CheckDetectionOutputShapes, RejectsWrongRankBatchOrBoxSize) {
+  EXPECT_TRUE(check_detection_output_shapes({300, 4}, {1, 300, 5}).has_value());
+  EXPECT_TRUE(check_detection_output_shapes({2, 300, 4}, {2, 300, 5}).has_value());
+  EXPECT_TRUE(check_detection_output_shapes({1, 300, 4}, {2, 300, 5}).has_value());
+  EXPECT_TRUE(check_detection_output_shapes({1, 300, 5}, {1, 300, 5}).has_value());
+}
+
+TEST(CheckLineMaskOutputShape, AcceptsSingleBatchSingleChannel) {
+  EXPECT_FALSE(check_line_mask_output_shape({1, 1, 96, 96}).has_value());
+}
+
+TEST(CheckLineMaskOutputShape, RejectsExtraPlanesOrWrongRank) {
+  EXPECT_TRUE(check_line_mask_output_shape({1, 2, 96, 96}).has_value());
+  EXPECT_TRUE(check_line_mask_output_shape({2, 1, 96, 96}).has_value());
+  EXPECT_TRUE(check_line_mask_output_shape({1, 96, 96}).has_value());
+}

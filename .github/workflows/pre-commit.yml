@@ -22,3 +22,8 @@ jobs:
         run: pixi run -e format format
         env:
           PRE_COMMIT_STAGE: manual
+
+      - name: Explain how to run the checks locally
+        if: failure()
+        run: |
+          echo "::error::Code style checks failed. Run 'pixi run format' to fix them locally. Run 'pixi run install_hooks' once to configure git to run these checks before every commit."
