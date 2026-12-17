@@ -3195,6 +3195,7 @@ environments:
       - conda: https://conda.anaconda.org/robostack-jazzy/linux-64/ros-jazzy-web-video-server-3.0.0-np2py312hedab9cf_16.conda
       - conda: https://conda.anaconda.org/robostack-jazzy/linux-64/ros-jazzy-xacro-2.1.1-np2py312h2ed9cc7_16.conda
       - conda: https://conda.anaconda.org/robostack-jazzy/linux-64/ros-jazzy-yaml-cpp-vendor-9.0.1-np2py312h2ed9cc7_16.conda
+      - conda: https://conda.anaconda.org/robostack-jazzy/linux-64/ros-jazzy-zed-description-0.1.2-np2py312h2ed9cc7_16.conda
       - conda: https://conda.anaconda.org/robostack-jazzy/linux-64/ros-jazzy-zenoh-cpp-vendor-0.2.9-np2py312ha80d210_16.conda
       - conda: https://conda.anaconda.org/robostack-jazzy/linux-64/ros-jazzy-zstd-vendor-0.26.9-np2py312h2ed9cc7_16.conda
       - conda: https://conda.anaconda.org/robostack-jazzy/linux-64/ros2-distro-mutex-0.14.0-jazzy_16.conda
@@ -4207,6 +4208,7 @@ environments:
       - conda: https://conda.anaconda.org/robostack-jazzy/linux-aarch64/ros-jazzy-web-video-server-3.0.0-np2py312h6b1b059_16.conda
       - conda: https://conda.anaconda.org/robostack-jazzy/linux-aarch64/ros-jazzy-xacro-2.1.1-np2py312h61f2ce4_16.conda
       - conda: https://conda.anaconda.org/robostack-jazzy/linux-aarch64/ros-jazzy-yaml-cpp-vendor-9.0.1-np2py312h61f2ce4_16.conda
+      - conda: https://conda.anaconda.org/robostack-jazzy/linux-aarch64/ros-jazzy-zed-description-0.1.2-np2py312h61f2ce4_16.conda
       - conda: https://conda.anaconda.org/robostack-jazzy/linux-aarch64/ros-jazzy-zenoh-cpp-vendor-0.2.9-np2py312h1cd77a6_16.conda
       - conda: https://conda.anaconda.org/robostack-jazzy/linux-aarch64/ros-jazzy-zstd-vendor-0.26.9-np2py312h61f2ce4_16.conda
       - conda: https://conda.anaconda.org/robostack-jazzy/linux-aarch64/ros2-distro-mutex-0.14.0-jazzy_16.conda
@@ -29692,6 +29694,24 @@ packages:
   license: Apache-2.0 OR MIT
   size: 22886
   timestamp: 1771181913744
+- conda: https://conda.anaconda.org/robostack-jazzy/linux-64/ros-jazzy-zed-description-0.1.2-np2py312h2ed9cc7_16.conda
+  sha256: 917b6764cacf6d58496ddd9f26b1e6f6e6dbbbbfc2cdd2b97d59fac53a3e2ec0
+  md5: b8ec5d79cb7ccf5fd17282b55b283e6b
+  depends:
+  - python
+  - ros-jazzy-ros-workspace
+  - ros-jazzy-rviz2
+  - ros-jazzy-xacro
+  - ros2-distro-mutex 0.14.* jazzy_*
+  - libstdcxx >=14
+  - libgcc >=14
+  - __glibc >=2.17,<3.0.a0
+  - ros2-distro-mutex >=0.14.0,<0.15.0a0
+  - python_abi 3.12.* *_cp312
+  - numpy >=1.23,<3
+  license: Apache-2.0
+  size: 2220574
+  timestamp: 1781052897222
 - conda: https://conda.anaconda.org/robostack-jazzy/linux-64/ros-jazzy-zenoh-cpp-vendor-0.2.9-np2py312ha80d210_16.conda
   sha256: 33c9c3e2b18f4088356fbb1648498d65e103eb8330eb732b537bb13c8c16cc5d
   md5: 2674623c3542e9dab54048d2c640e3b6
@@ -37612,6 +37632,23 @@ packages:
   license: Apache-2.0 OR MIT
   size: 23045
   timestamp: 1771182272577
+- conda: https://conda.anaconda.org/robostack-jazzy/linux-aarch64/ros-jazzy-zed-description-0.1.2-np2py312h61f2ce4_16.conda
+  sha256: b1e81ae2c7bdcd87c80d3e412f39b47ae3f1247e171caa81266eb9715a1d7ccd
+  md5: 0c5091a21acba3a22e857794879ed9b2
+  depends:
+  - python
+  - ros-jazzy-ros-workspace
+  - ros-jazzy-rviz2
+  - ros-jazzy-xacro
+  - ros2-distro-mutex 0.14.* jazzy_*
+  - libstdcxx >=14
+  - libgcc >=14
+  - numpy >=1.23,<3
+  - ros2-distro-mutex >=0.14.0,<0.15.0a0
+  - python_abi 3.12.* *_cp312
+  license: Apache-2.0
+  size: 2220609
+  timestamp: 1781053109659
 - conda: https://conda.anaconda.org/robostack-jazzy/linux-aarch64/ros-jazzy-zenoh-cpp-vendor-0.2.9-np2py312h1cd77a6_16.conda
   sha256: 7a42a1402334e619aa260fc986166db2ab7f0e87aed89a6267cbf46275482df2
   md5: ae83e338a84944011f341328a4c66a61

@@ -37,3 +37,8 @@
   ips:
     - "172.20.1.16"  # Lab
     - "10.0.6.6"  # Field
+- name: "Kiki"
+  number: 7
+  ips:
+    - "172.20.1.17"  # Lab
+    - "10.0.6.7"  # Field

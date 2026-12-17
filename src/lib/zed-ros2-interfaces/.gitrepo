@@ -1,12 +1,13 @@
 ; DO NOT EDIT (unless you know what you are doing)
 ;
 ; This subdirectory is a git "subrepo", and this file is maintained by the
-; git-subrepo command. See https://github.com/ingydotnet/git-subrepo#readme
+; git-include command (compatible with git-subrepo).
+; See https://github.com/flova/git-include
 ;
 [subrepo]
 	remote = git@github.com:stereolabs/zed-ros2-interfaces.git
-	branch = master
-	commit = b02e35e5d5e030d683b556a7ff02669b660e72d6
+	branch = 5.5.0
+	commit = 24f8d513ac8d4145a3bb6d72258f7e030443c1d8
 	parent = 2ce7cbb097812888f8e92212e4dba1ce42c196b8
 	method = merge
-	cmdver = 0.4.9
+	cmdver = git-include/0.1.5
