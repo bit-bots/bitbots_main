@@ -80,6 +80,19 @@ repos:
         always_run: true
         stages:
           - pre-commit
+      # The checkout has already happened when this runs, so failing cannot
+      # prevent it. It would only make `git worktree add` report an error, which
+      # breaks tools that create a worktree first and rename its branch later.
+      # Commits on a badly named branch are still rejected by the hook above.
+      - id: branch-name-warning
+        name: branch name follows CONTRIBUTING.md (warning only)
+        entry: .github/scripts/check_conventions.py branch --warn-only
+        language: python
+        pass_filenames: false
+        always_run: true
+        # Without this, pre-commit hides the output of successful hooks.
+        verbose: true
+        stages:
           - post-checkout
       - id: commit-subject
         name: commit subject follows CONTRIBUTING.md

@@ -244,13 +244,15 @@ def main() -> int:
     subcommands = parser.add_subparsers(dest="command", required=True)
     commit_msg = subcommands.add_parser("commit-msg", help="Check the subject of a commit message file.")
     commit_msg.add_argument("message_file", type=Path)
-    subcommands.add_parser("branch", help="Check the name of the current branch.")
+    branch = subcommands.add_parser("branch", help="Check the name of the current branch.")
+    branch.add_argument("--warn-only", action="store_true", help="Report problems, but exit successfully.")
     args = parser.parse_args()
 
     conventions = load_conventions(Path(git("rev-parse", "--show-toplevel")))
     if args.command == "commit-msg":
         return run_commit_msg(args.message_file, conventions)
-    return run_branch(conventions)
+    status = run_branch(conventions)
+    return 0 if args.warn_only else status
 
 
 if __name__ == "__main__":
