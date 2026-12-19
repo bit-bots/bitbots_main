@@ -286,7 +286,14 @@ TEST(ConvertFloat16ToFloat32, ConvertsTypeAttributesOfStandardOpsOnly) {
   field_bytes(graph, 1, custom);
   const auto result = convert_float16_to_float32(wrap_graph(graph));
   EXPECT_EQ(result.num_tensors, 0);
-  EXPECT_EQ(result.num_types, 2);  // dtype and stash_type, but neither the axis nor the custom op
+  EXPECT_EQ(result.num_types, 2);
+  const auto contains = [&result](const std::string& attribute) {
+    return result.model.find(attribute) != std::string::npos;
+  };
+  EXPECT_TRUE(contains(int_attribute("dtype", kFloat)));
+  EXPECT_TRUE(contains(int_attribute("stash_type", kFloat)));
+  EXPECT_TRUE(contains(int_attribute("axis", kFloat16)));  // same number, but not an element type
+  EXPECT_TRUE(contains(int_attribute("to", kFloat16)));    // op of a custom domain
 }
 
 TEST(ConvertFloat16ToFloat32, ConvertsSparseAndTypeProtoAttributes) {
@@ -325,6 +332,11 @@ TEST(ConvertFloat16ToFloat32, ConvertsSubgraphsAndFunctions) {
   const auto result = convert_float16_to_float32(wrap_graph(graph, function));
   EXPECT_EQ(result.num_tensors, 2);  // initializer of the subgraph + default value of the function attribute
   EXPECT_EQ(result.num_types, 2);    // Cast "to" + value info, both of the function
+}
+
+TEST(ConvertFloat16ToFloat32, ConvertsTensorWithoutElements) {
+  const auto result = convert_float16_to_float32(wrap_graph(graph_with_initializer(half_tensor("empty", {}, false))));
+  EXPECT_EQ(result.num_tensors, 1);
 }
 
 TEST(ConvertFloat16ToFloat32, EmptyModelThrows) { EXPECT_THROW(convert_float16_to_float32(""), std::runtime_error); }

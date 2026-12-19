@@ -60,7 +60,9 @@ void convert_tensor(pb::TensorProto& tensor, Counts& counts) {
       throw std::runtime_error("ONNX float16 conversion: tensor '" + tensor.name() + "' has truncated data");
     }
     halves.resize(raw.size() / sizeof(uint16_t));
-    std::memcpy(halves.data(), raw.data(), halves.size() * sizeof(uint16_t));
+    if (!halves.empty()) {
+      std::memcpy(halves.data(), raw.data(), raw.size());
+    }
   } else {
     halves.reserve(static_cast<size_t>(tensor.int32_data_size()));
     for (const int32_t bits : tensor.int32_data()) {

@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstring>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -126,6 +127,7 @@ struct LayerNormSpec {
   bool with_bias{true};
   bool with_mean_output{false};
   uint64_t elem_type{kFloat};
+  uint64_t opset{17};
 };
 
 constexpr int64_t kDim0 = 2;
@@ -198,7 +200,7 @@ std::string build_model(const LayerNormSpec& spec) {
 
   std::string opset;
   field_bytes(opset, 1, "");
-  field_varint(opset, 2, 17);
+  field_varint(opset, 2, spec.opset);
 
   std::string model;
   field_varint(model, 1, 8);  // ir_version
@@ -277,6 +279,10 @@ TEST(DecomposeLayerNormalization, WithoutBiasMatchesNativeOp) { expect_equivalen
 
 TEST(DecomposeLayerNormalization, MultipleTrailingAxesMatchNativeOp) { expect_equivalent({-2, 1e-5f, true, false}); }
 
+TEST(DecomposeLayerNormalization, AxesAsReduceMeanInputMatchesNativeOp) {
+  expect_equivalent({-2, 1e-5f, true, false, kFloat, 18});  // ReduceMean takes the axes as input since opset 18
+}
+
 TEST(DecomposeLayerNormalization, Float16ComputesInFloat32AndMatchesFloatReference) {
   LayerNormSpec spec{-1, 1e-6f, true, false};
   const auto reference = run(build_model(spec));
@@ -324,6 +330,29 @@ TEST(DecomposeLayerNormalization, UsedMeanOutputIsLeftUnchanged) {
   EXPECT_EQ(result.num_decomposed, 0);
   EXPECT_EQ(result.num_skipped, 1);
   EXPECT_EQ(result.model, original);
+}
+
+TEST(DecomposeLayerNormalization, OmittedBiasDoesNotDetermineTheType) {
+  // The types of X and scale are unknown. The omitted bias is encoded as an
+  // empty name and must not be matched with the unnamed initializer.
+  std::string ln;
+  for (const char* input : {"X", "scale", ""}) {
+    field_bytes(ln, 1, input);
+  }
+  field_bytes(ln, 2, "Y");
+  field_bytes(ln, 4, "LayerNormalization");
+  std::string graph;
+  field_bytes(graph, 1, ln);
+  field_bytes(graph, 5, tensor("", {1}, {1.0f}, kFloat));
+  std::string model;
+  field_bytes(model, 7, graph);
+  const auto result = decompose_layer_normalization(model);
+  EXPECT_EQ(result.num_decomposed, 0);
+  EXPECT_EQ(result.num_skipped, 1);
+}
+
+TEST(DecomposeLayerNormalization, EmptyModelThrows) {
+  EXPECT_THROW(decompose_layer_normalization(""), std::runtime_error);
 }
 
 TEST(DecomposeLayerNormalization, MalformedModelThrows) {

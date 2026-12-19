@@ -111,6 +111,9 @@ TypeMap collect_types(const pb::GraphProto& graph) {
 /// share one type, so any of them identifies it.
 std::optional<int32_t> layer_norm_type(const pb::NodeProto& node, const TypeMap& types) {
   for (const std::string& input : node.input()) {
+    if (input.empty()) {
+      continue;  // an omitted optional input
+    }
     const auto it = types.find(input);
     if (it != types.end()) {
       return it->second;

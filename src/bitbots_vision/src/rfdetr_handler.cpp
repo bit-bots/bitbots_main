@@ -5,7 +5,6 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
-#include <iterator>
 #include <optional>
 #include <rclcpp/logging.hpp>
 #include <stdexcept>
@@ -29,8 +28,8 @@ std::optional<std::string> load_model_as_float32(const std::string& onnx_file, c
     if (!file.is_open()) {
       throw std::runtime_error("cannot open " + onnx_file);
     }
-    const std::string model_bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-    if (file.bad()) {
+    std::string model_bytes(std::filesystem::file_size(onnx_file), '\0');
+    if (!file.read(model_bytes.data(), static_cast<std::streamsize>(model_bytes.size()))) {
       throw std::runtime_error("cannot read " + onnx_file);
     }
     auto float32 = onnx_rewrite::convert_float16_to_float32(model_bytes);
