@@ -148,9 +148,11 @@ $IsPenalized
         SET --> $WhistleDetected
             DETECTED --> $SecondaryStateTeamDecider
                 OUR --> #PlayingBehavior
-                OTHER --> $ReachedAndAlignedToConfigRolePosition
-                    YES --> #StandAndLook
-                    NO --> #PositioningReady
+                OTHER --> $KickOffOver
+                    NO --> $ReachedAndAlignedToConfigRolePosition
+                        YES --> #StandAndLook
+                        NO --> #PositioningReady
+                    YES --> #PlayingBehavior
                 ELSE --> #PlayingBehavior
             NOT_DETECTED --> $SecondaryStateDecider
                 PENALTYSHOOT --> $SecondaryStateTeamDecider
