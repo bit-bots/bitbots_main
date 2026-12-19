@@ -13,7 +13,7 @@ using bitbots_vision::onnx_rewrite::decompose_layer_normalization;
 
 // ===========================================================================
 // Minimal ONNX model builder (protobuf wire format, field numbers from
-// onnx.proto), so the tests do not need an ONNX / protobuf library.
+// onnx.proto), so the tests are independent of the vendored schema.
 // ===========================================================================
 
 namespace {

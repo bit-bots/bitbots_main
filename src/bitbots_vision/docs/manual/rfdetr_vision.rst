@@ -82,10 +82,9 @@ whether FP16 or FP32 is used.
 **LayerNormalization decomposition**: the RF-DETR export uses an ONNX opset in which PyTorch emits
 ``LayerNormalization`` as a single op. TensorRT only gained an importer for it in TensorRT 8.6, so the older
 parser on JetPack 5 rejects the model. Before parsing, ``TensorRtHandler`` therefore rewrites
-every such node into primitive ops (``onnx_layernorm_decomposition.hpp``/``.cpp``). The rewrite works on the
-protobuf wire format directly, so it needs no ONNX or protobuf library. Like the ONNX op, the decomposition
-computes in float32 (float16 inputs are cast and the result is cast back). In FP16 engines the variance
-computation of each decomposed LayerNormalization is kept in FP32
+every such node into primitive ops (``onnx_layernorm_decomposition.hpp``/``.cpp``), see "ONNX model rewriting"
+below. Like the ONNX op, the decomposition computes in float32 (float16 inputs are cast and the result is cast
+back). In FP16 engines the variance computation of each decomposed LayerNormalization is kept in FP32
 (``onnx_rewrite::is_precision_sensitive_layer``): in FP16 it breaks the detections, while pinning more of the
 decomposition only costs speed without measurably improving accuracy. The LayerNormalizations of the
 line-segmentation head are the exception and stay entirely in FP16: pinning them costs measurable time per
@@ -107,6 +106,14 @@ places, and only TensorRT/CUDA-specific headers (found nowhere else) fall throug
 this wrong manifests as build failures deep inside ``<mutex>``/``<memory>`` (e.g. "'__PTHREAD_SPINS' was not
 declared in this scope") in *any* translation unit in this target, not just ones touching TensorRT -- a
 surprising failure mode if you don't know to look for it.
+
+ONNX model rewriting
+--------------------
+
+Both the float32 conversion and the LayerNormalization decomposition modify the serialized model in memory
+before it is loaded. An ``.onnx`` file is a serialized protobuf message, so they parse it with C++ classes
+generated at build time from ``proto/onnx-ml.proto``, a vendored copy of the official ONNX schema (see the
+notes at the top of that file before updating it).
 
 Model directory layout
 -----------------------
