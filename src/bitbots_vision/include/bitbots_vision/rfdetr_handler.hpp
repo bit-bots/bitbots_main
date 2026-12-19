@@ -9,6 +9,7 @@
 #include <bitbots_vision/rfdetr_processing.hpp>
 #include <memory>
 #include <opencv2/core.hpp>
+#include <optional>
 #include <rclcpp/clock.hpp>
 #include <rclcpp/logger.hpp>
 #include <string>
@@ -16,6 +17,13 @@
 #include <vector>
 
 namespace bitbots_vision {
+
+/// Reads an ONNX model and converts its float16 parts to float32.
+///
+/// This is only an attempt to make the model run on more GPUs, so it never
+/// throws: if the file cannot be read or converted, or has no float16 parts,
+/// the reason is logged and nullopt is returned.
+std::optional<std::string> load_model_as_float32(const std::string& onnx_file, const rclcpp::Logger& logger);
 
 /// ONNX-Runtime-based RF-DETR inference handler.
 ///
@@ -101,9 +109,14 @@ class RfdetrHandler : public RfdetrHandlerInterface {
 
   // ----- Helpers -----
   void init_session(const std::string& model_path);
-  // Builds a fresh SessionOptions with execution providers registered in
-  // priority order (TensorRT -> CUDA -> WebGPU), or CPU-only if force_cpu is set.
-  Ort::SessionOptions build_session_options(bool force_cpu) const;
+  // Creates the session with the GPU execution providers, with the original
+  // model or else the float32-converted one. Returns nullptr if neither works.
+  std::unique_ptr<Ort::Session> create_gpu_session(const std::string& onnx_file);
+  // Session options without any GPU execution provider, i.e. for CPU-only inference.
+  Ort::SessionOptions build_session_options() const;
+  // Registers the available GPU execution providers in priority order
+  // (TensorRT -> CUDA -> WebGPU). Returns false if none could be registered.
+  bool register_gpu_providers(Ort::SessionOptions& session_options) const;
   void preprocess(const cv::Mat& bgr_image);
   void run_inference();
 };

@@ -12,10 +12,14 @@
 ///
 /// Converted are: float16 initializers and tensor attributes (e.g. Constant
 /// values), the element types of graph inputs / outputs / value infos, and
-/// the target type of Cast and of the ops with a `dtype` attribute. This is
-/// applied recursively to subgraphs and model-local functions. The model is
-/// parsed with the classes generated from the vendored ONNX schema
-/// (proto/onnx-ml.proto, protobuf lite runtime).
+/// the element types selected by attributes of standard ops (e.g. the target
+/// type of Cast). This is applied recursively to subgraphs and model-local
+/// functions. The model is parsed with the classes generated from the
+/// vendored ONNX schema (proto/onnx-ml.proto).
+///
+/// Not converted are element types that are passed as integer attributes to
+/// model-local functions or to ops of other domains, since only the function
+/// or op itself knows their meaning.
 namespace bitbots_vision::onnx_rewrite {
 
 struct Float16ConversionResult {
@@ -28,8 +32,9 @@ struct Float16ConversionResult {
   int num_types{0};
 };
 
-/// Throws std::runtime_error if the model cannot be parsed or stores a float16
-/// tensor in an external data file.
+/// Throws std::runtime_error if the model cannot be parsed, contains no graph,
+/// has malformed float16 data or stores a float16 tensor in an external data
+/// file.
 Float16ConversionResult convert_float16_to_float32(const std::string& serialized_model);
 
 }  // namespace bitbots_vision::onnx_rewrite

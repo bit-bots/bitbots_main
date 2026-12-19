@@ -124,8 +124,8 @@ endif()
 generate_parameter_library(vision_parameters config/vision_parameters.yaml)
 
 # ---------------------------------------------------------------------------
-# C++ classes of the vendored ONNX schema (protobuf lite runtime), used to
-# rewrite serialized models (see onnx_float16_conversion.hpp)
+# C++ classes of the vendored ONNX schema, used to rewrite serialized models
+# (see onnx_float16_conversion.hpp and onnx_layernorm_decomposition.hpp)
 # ---------------------------------------------------------------------------
 add_library(bitbots_vision_onnx_proto STATIC proto/onnx-ml.proto)
 # protoc does not create its output directory
@@ -143,8 +143,10 @@ set_target_properties(bitbots_vision_onnx_proto
                       PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(bitbots_vision_onnx_proto
                            PUBLIC ${CMAKE_CURRENT_BINARY_DIR}/proto)
-target_link_libraries(bitbots_vision_onnx_proto
-                      PUBLIC protobuf::libprotobuf-lite)
+# The classes only need the lite runtime, but the full library is linked on
+# purpose: it contains the same symbols as libprotobuf-lite, so having both in
+# one process (e.g. through OpenCV, which uses the full one) is not safe.
+target_link_libraries(bitbots_vision_onnx_proto PUBLIC protobuf::libprotobuf)
 # Generated code: do not apply the warning flags of the workspace
 target_compile_options(bitbots_vision_onnx_proto PRIVATE -w)
 

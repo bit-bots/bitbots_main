@@ -1,18 +1,16 @@
-#include <onnx-ml.pb.h>  // generated from proto/onnx-ml.proto
-
 #include <bitbots_vision/onnx_float16_conversion.hpp>
 #include <cstdint>
 #include <cstring>
 #include <stdexcept>
 #include <string>
-#include <string_view>
+#include <utility>
 #include <vector>
+
+#include "onnx_model.hpp"
 
 namespace bitbots_vision::onnx_rewrite {
 
 namespace {
-
-namespace pb = bitbots_vision::onnx;
 
 float half_to_float(uint16_t h) {
   const uint32_t sign = static_cast<uint32_t>(h & 0x8000) << 16;
@@ -58,6 +56,9 @@ void convert_tensor(pb::TensorProto& tensor, Counts& counts) {
   std::vector<uint16_t> halves;
   if (tensor.has_raw_data()) {
     const std::string& raw = tensor.raw_data();
+    if (raw.size() % sizeof(uint16_t) != 0) {
+      throw std::runtime_error("ONNX float16 conversion: tensor '" + tensor.name() + "' has truncated data");
+    }
     halves.resize(raw.size() / sizeof(uint16_t));
     std::memcpy(halves.data(), raw.data(), halves.size() * sizeof(uint16_t));
   } else {
@@ -78,23 +79,27 @@ void convert_tensor(pb::TensorProto& tensor, Counts& counts) {
   ++counts.tensors;
 }
 
-void convert_elem_type(int32_t& elem_type, Counts& counts) {
-  if (elem_type == pb::TensorProto::FLOAT16) {
-    elem_type = pb::TensorProto::FLOAT;
+void convert_sparse_tensor(pb::SparseTensorProto& sparse, Counts& counts) {
+  if (sparse.has_values()) {
+    convert_tensor(*sparse.mutable_values(), counts);
+  }
+}
+
+/// Converts the element type of a `TypeProto.Tensor` or `TypeProto.SparseTensor`.
+template <typename TensorType>
+void convert_elem_type(TensorType& type, Counts& counts) {
+  if (type.elem_type() == pb::TensorProto::FLOAT16) {
+    type.set_elem_type(pb::TensorProto::FLOAT);
     ++counts.types;
   }
 }
 
 void convert_type(pb::TypeProto& type, Counts& counts) {
   if (type.has_tensor_type()) {
-    int32_t elem_type = type.tensor_type().elem_type();
-    convert_elem_type(elem_type, counts);
-    type.mutable_tensor_type()->set_elem_type(elem_type);
+    convert_elem_type(*type.mutable_tensor_type(), counts);
   }
   if (type.has_sparse_tensor_type()) {
-    int32_t elem_type = type.sparse_tensor_type().elem_type();
-    convert_elem_type(elem_type, counts);
-    type.mutable_sparse_tensor_type()->set_elem_type(elem_type);
+    convert_elem_type(*type.mutable_sparse_tensor_type(), counts);
   }
   if (type.has_sequence_type() && type.sequence_type().has_elem_type()) {
     convert_type(*type.mutable_sequence_type()->mutable_elem_type(), counts);
@@ -113,42 +118,53 @@ void convert_value_info(pb::ValueInfoProto& value_info, Counts& counts) {
   }
 }
 
-/// Whether the integer attribute `name` of an op of type `op_type` holds a target element type.
-bool is_type_attribute(std::string_view op_type, std::string_view name) {
-  if (op_type == "Cast") {
-    return name == "to";
-  }
-  if (name != "dtype") {
-    return false;
-  }
-  for (const char* op : {"EyeLike", "RandomNormal", "RandomNormalLike", "RandomUniform", "RandomUniformLike",
-                         "Bernoulli", "Multinomial"}) {
-    if (op_type == op) {
+/// Whether an integer attribute with this name holds an element type. The
+/// standard ops use these names for nothing else.
+bool is_type_attribute(const std::string& name) {
+  for (const char* type_attribute :
+       {"to", "dtype", "stash_type", "output_dtype", "output_datatype", "precision", "softmax_precision"}) {
+    if (name == type_attribute) {
       return true;
     }
   }
   return false;
 }
 
+void convert_attribute(pb::AttributeProto& attribute, bool is_standard_op, Counts& counts) {
+  if (is_standard_op && attribute.has_i() && attribute.i() == pb::TensorProto::FLOAT16 &&
+      is_type_attribute(attribute.name())) {
+    attribute.set_i(pb::TensorProto::FLOAT);
+    ++counts.types;
+  }
+  if (attribute.has_t()) {
+    convert_tensor(*attribute.mutable_t(), counts);
+  }
+  for (pb::TensorProto& tensor : *attribute.mutable_tensors()) {
+    convert_tensor(tensor, counts);
+  }
+  if (attribute.has_sparse_tensor()) {
+    convert_sparse_tensor(*attribute.mutable_sparse_tensor(), counts);
+  }
+  for (pb::SparseTensorProto& sparse : *attribute.mutable_sparse_tensors()) {
+    convert_sparse_tensor(sparse, counts);
+  }
+  if (attribute.has_tp()) {
+    convert_type(*attribute.mutable_tp(), counts);
+  }
+  for (pb::TypeProto& type : *attribute.mutable_type_protos()) {
+    convert_type(type, counts);
+  }
+  if (attribute.has_g()) {
+    convert_graph(*attribute.mutable_g(), counts);
+  }
+  for (pb::GraphProto& graph : *attribute.mutable_graphs()) {
+    convert_graph(graph, counts);
+  }
+}
+
 void convert_node(pb::NodeProto& node, Counts& counts) {
   for (pb::AttributeProto& attribute : *node.mutable_attribute()) {
-    if (attribute.has_i() && attribute.i() == pb::TensorProto::FLOAT16 &&
-        is_type_attribute(node.op_type(), attribute.name())) {
-      attribute.set_i(pb::TensorProto::FLOAT);
-      ++counts.types;
-    }
-    if (attribute.has_t()) {
-      convert_tensor(*attribute.mutable_t(), counts);
-    }
-    for (pb::TensorProto& tensor : *attribute.mutable_tensors()) {
-      convert_tensor(tensor, counts);
-    }
-    if (attribute.has_g()) {
-      convert_graph(*attribute.mutable_g(), counts);
-    }
-    for (pb::GraphProto& graph : *attribute.mutable_graphs()) {
-      convert_graph(graph, counts);
-    }
+    convert_attribute(attribute, is_default_domain(node.domain()), counts);
   }
 }
 
@@ -160,9 +176,7 @@ void convert_graph(pb::GraphProto& graph, Counts& counts) {
     convert_tensor(tensor, counts);
   }
   for (pb::SparseTensorProto& sparse : *graph.mutable_sparse_initializer()) {
-    if (sparse.has_values()) {
-      convert_tensor(*sparse.mutable_values(), counts);
-    }
+    convert_sparse_tensor(sparse, counts);
   }
   for (auto* value_infos : {graph.mutable_input(), graph.mutable_output(), graph.mutable_value_info()}) {
     for (pb::ValueInfoProto& value_info : *value_infos) {
@@ -171,35 +185,35 @@ void convert_graph(pb::GraphProto& graph, Counts& counts) {
   }
 }
 
+void convert_function(pb::FunctionProto& function, Counts& counts) {
+  for (pb::NodeProto& node : *function.mutable_node()) {
+    convert_node(node, counts);
+  }
+  // Default values of the function's attributes. The function body gives them
+  // their meaning, so integers are not interpreted as element types here.
+  for (pb::AttributeProto& attribute : *function.mutable_attribute_proto()) {
+    convert_attribute(attribute, false, counts);
+  }
+  for (pb::ValueInfoProto& value_info : *function.mutable_value_info()) {
+    convert_value_info(value_info, counts);
+  }
+}
+
 }  // namespace
 
 Float16ConversionResult convert_float16_to_float32(const std::string& serialized_model) {
-  pb::ModelProto model;
-  if (!model.ParseFromString(serialized_model)) {
-    throw std::runtime_error("ONNX float16 conversion: the model could not be parsed");
-  }
+  pb::ModelProto model = parse_model(serialized_model);
 
   Counts counts;
-  if (model.has_graph()) {
-    convert_graph(*model.mutable_graph(), counts);
-  }
-  // Model-local functions can contain float16 nodes as well
+  convert_graph(*model.mutable_graph(), counts);
   for (pb::FunctionProto& function : *model.mutable_functions()) {
-    for (pb::NodeProto& node : *function.mutable_node()) {
-      convert_node(node, counts);
-    }
+    convert_function(function, counts);
   }
 
   Float16ConversionResult result;
   result.num_tensors = counts.tensors;
   result.num_types = counts.types;
-  if (counts.tensors > 0 || counts.types > 0) {
-    if (!model.SerializeToString(&result.model)) {
-      throw std::runtime_error("ONNX float16 conversion: the converted model could not be serialized");
-    }
-  } else {
-    result.model = serialized_model;
-  }
+  result.model = counts.tensors > 0 || counts.types > 0 ? serialize_model(model) : serialized_model;
   return result;
 }
 

@@ -6,9 +6,11 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <optional>
 #include <rclcpp/logging.hpp>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 namespace bitbots_vision {
 
@@ -20,6 +22,28 @@ bool cpu_fallback_forced() {
   return val != nullptr && std::string(val) != "0" && std::string(val) != "";
 }
 }  // namespace
+
+std::optional<std::string> load_model_as_float32(const std::string& onnx_file, const rclcpp::Logger& logger) {
+  try {
+    std::ifstream file(onnx_file, std::ios::binary);
+    if (!file.is_open()) {
+      throw std::runtime_error("cannot open " + onnx_file);
+    }
+    const std::string model_bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    if (file.bad()) {
+      throw std::runtime_error("cannot read " + onnx_file);
+    }
+    auto float32 = onnx_rewrite::convert_float16_to_float32(model_bytes);
+    if (float32.num_tensors == 0 && float32.num_types == 0) {
+      RCLCPP_INFO(logger, "The model has no float16 parts, so there is no float32 version to try");
+      return std::nullopt;
+    }
+    return std::move(float32.model);
+  } catch (const std::exception& e) {
+    RCLCPP_WARN(logger, "Converting the model to float32 failed: %s", e.what());
+    return std::nullopt;
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Construction
@@ -37,63 +61,100 @@ RfdetrHandler::RfdetrHandler(const std::string& model_path, const ModelConfig& m
 // init_session – builds the ONNX session with provider fallback chain
 // ---------------------------------------------------------------------------
 
-Ort::SessionOptions RfdetrHandler::build_session_options(bool force_cpu) const {
+Ort::SessionOptions RfdetrHandler::build_session_options() const {
   Ort::SessionOptions session_options;
   session_options.SetIntraOpNumThreads(1);
   session_options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
+  // CPU is always the implicit fallback — no explicit registration needed.
+  return session_options;
+}
 
-  // Register execution providers in priority order.
+bool RfdetrHandler::register_gpu_providers(Ort::SessionOptions& session_options) const {
   // Ort::GetAvailableProviders() returns providers compiled into this ORT build.
   // CUDA and TensorRT require typed registration APIs; other providers use the generic API.
   const auto available = Ort::GetAvailableProviders();
   auto has_ep = [&](const std::string& name) {
     return std::find(available.begin(), available.end(), name) != available.end();
   };
+  bool registered = false;
 
-  if (force_cpu) {
-    RCLCPP_WARN(logger_, "Skipping all GPU execution providers, using CPU only");
-  } else {
-    // TRT and CUDA use typed registration APIs and dynamically load their provider shared
-    // libraries at registration time. Wrap in try/catch so a missing system library
-    // (e.g. libcublasLt.so) causes graceful fallback rather than a crash.
-    if (has_ep("TensorrtExecutionProvider")) {
-      try {
-        OrtTensorRTProviderOptions trt_opts{};
-        session_options.AppendExecutionProvider_TensorRT(trt_opts);
-        RCLCPP_INFO(logger_, "ONNX Runtime: registered TensorrtExecutionProvider");
-      } catch (const Ort::Exception& e) {
-        RCLCPP_WARN(logger_, "TensorrtExecutionProvider unavailable: %s", e.what());
-      }
-    }
-
-    if (has_ep("CUDAExecutionProvider")) {
-      try {
-        OrtCUDAProviderOptions cuda_opts{};
-        session_options.AppendExecutionProvider_CUDA(cuda_opts);
-        RCLCPP_INFO(logger_, "ONNX Runtime: registered CUDAExecutionProvider");
-      } catch (const Ort::Exception& e) {
-        RCLCPP_WARN(logger_, "CUDAExecutionProvider unavailable: %s", e.what());
-      }
-    }
-
-    if (has_ep("WebGpuExecutionProvider")) {
-      try {
-        session_options.AppendExecutionProvider("WebGPU", {});
-        RCLCPP_INFO(logger_, "ONNX Runtime: registered WebGpuExecutionProvider");
-      } catch (const Ort::Exception& e) {
-        RCLCPP_WARN(logger_, "WebGpuExecutionProvider unavailable: %s", e.what());
-      }
+  // TRT and CUDA use typed registration APIs and dynamically load their provider shared
+  // libraries at registration time. Wrap in try/catch so a missing system library
+  // (e.g. libcublasLt.so) causes graceful fallback rather than a crash.
+  if (has_ep("TensorrtExecutionProvider")) {
+    try {
+      OrtTensorRTProviderOptions trt_opts{};
+      session_options.AppendExecutionProvider_TensorRT(trt_opts);
+      RCLCPP_INFO(logger_, "ONNX Runtime: registered TensorrtExecutionProvider");
+      registered = true;
+    } catch (const Ort::Exception& e) {
+      RCLCPP_WARN(logger_, "TensorrtExecutionProvider unavailable: %s", e.what());
     }
   }
 
-  // List available providers for debugging
-  RCLCPP_INFO(logger_, "Available ONNX Runtime execution providers:");
-  for (const auto& ep : available) {
-    RCLCPP_INFO(logger_, "  %s", ep.c_str());
+  if (has_ep("CUDAExecutionProvider")) {
+    try {
+      OrtCUDAProviderOptions cuda_opts{};
+      session_options.AppendExecutionProvider_CUDA(cuda_opts);
+      RCLCPP_INFO(logger_, "ONNX Runtime: registered CUDAExecutionProvider");
+      registered = true;
+    } catch (const Ort::Exception& e) {
+      RCLCPP_WARN(logger_, "CUDAExecutionProvider unavailable: %s", e.what());
+    }
   }
 
-  // CPU is always the implicit fallback — no explicit registration needed.
-  return session_options;
+  if (has_ep("WebGpuExecutionProvider")) {
+    try {
+      session_options.AppendExecutionProvider("WebGPU", {});
+      RCLCPP_INFO(logger_, "ONNX Runtime: registered WebGpuExecutionProvider");
+      registered = true;
+    } catch (const Ort::Exception& e) {
+      RCLCPP_WARN(logger_, "WebGpuExecutionProvider unavailable: %s", e.what());
+    }
+  }
+
+  return registered;
+}
+
+std::unique_ptr<Ort::Session> RfdetrHandler::create_gpu_session(const std::string& onnx_file) {
+  Ort::SessionOptions session_options = build_session_options();
+  if (!register_gpu_providers(session_options)) {
+    RCLCPP_WARN(logger_, "No GPU execution provider could be registered");
+    return nullptr;
+  }
+
+  // A registered GPU EP can fail not just at registration time but also
+  // later, when ORT actually compiles the graph for it during session
+  // creation (e.g. a WebGPU shader requiring f16 on a device without f16
+  // support). That failure throws out of the Session constructor itself,
+  // so it has to be caught here rather than around AppendExecutionProvider.
+  try {
+    return std::make_unique<Ort::Session>(env_, onnx_file.c_str(), session_options);
+  } catch (const Ort::Exception& e) {
+    RCLCPP_WARN(logger_, "Session creation with GPU execution providers failed (%s)", e.what());
+  }
+
+  // The usual cause is a float16 model on a device whose GPU provider cannot
+  // run float16 kernels (e.g. WebGPU without shader-f16), so retry the GPU
+  // providers with the model converted to float32.
+  const auto float32_model = load_model_as_float32(onnx_file, logger_);
+  if (!float32_model) {
+    return nullptr;
+  }
+  RCLCPP_INFO(logger_, "Retrying the GPU execution providers with the model converted to float32");
+  try {
+    Ort::SessionOptions retry_options = build_session_options();
+    if (!register_gpu_providers(retry_options)) {
+      RCLCPP_WARN(logger_, "No GPU execution provider could be registered for the retry");
+      return nullptr;
+    }
+    auto session = std::make_unique<Ort::Session>(env_, float32_model->data(), float32_model->size(), retry_options);
+    RCLCPP_WARN(logger_, "Using the model converted to float32 with the GPU execution providers");
+    return session;
+  } catch (const Ort::Exception& e) {
+    RCLCPP_WARN(logger_, "The model converted to float32 failed as well (%s)", e.what());
+    return nullptr;
+  }
 }
 
 void RfdetrHandler::init_session(const std::string& model_path) {
@@ -102,48 +163,23 @@ void RfdetrHandler::init_session(const std::string& model_path) {
     throw std::runtime_error("ONNX model file not found: " + onnx_file);
   }
 
-  const bool force_cpu = cpu_fallback_forced();
-  if (force_cpu) {
-    RCLCPP_WARN(logger_, "BITBOTS_VISION_FORCE_CPU is set — forcing CPU-only inference");
+  // List available providers for debugging
+  RCLCPP_INFO(logger_, "Available ONNX Runtime execution providers:");
+  for (const auto& ep : Ort::GetAvailableProviders()) {
+    RCLCPP_INFO(logger_, "  %s", ep.c_str());
   }
 
   RCLCPP_INFO(logger_, "Loading ONNX model: %s", onnx_file.c_str());
-  try {
-    Ort::SessionOptions session_options = build_session_options(force_cpu);
-    session_ = std::make_unique<Ort::Session>(env_, onnx_file.c_str(), session_options);
-  } catch (const Ort::Exception& e) {
-    if (force_cpu) {
-      throw;  // Already CPU-only — nothing left to fall back to.
-    }
-    // A registered GPU EP can fail not just at registration time but also
-    // later, when ORT actually compiles the graph for it during session
-    // creation (e.g. a WebGPU shader requiring f16 on a device without f16
-    // support). That failure throws out of the Session constructor itself,
-    // so it has to be caught here rather than around AppendExecutionProvider.
-    RCLCPP_WARN(logger_, "Session creation with GPU execution providers failed (%s)", e.what());
-
-    // The usual cause is a float16 model on a device whose GPU provider cannot
-    // run float16 kernels (e.g. WebGPU without shader-f16), so first retry the
-    // GPU providers with the model converted to float32.
-    std::ifstream file(onnx_file, std::ios::binary);
-    const std::string model_bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-    const auto float32 = onnx_rewrite::convert_float16_to_float32(model_bytes);
-    if (float32.num_tensors > 0 || float32.num_types > 0) {
-      RCLCPP_INFO(logger_, "Retrying the GPU execution providers with the model converted to float32");
-      try {
-        Ort::SessionOptions session_options = build_session_options(false);
-        session_ = std::make_unique<Ort::Session>(env_, float32.model.data(), float32.model.size(), session_options);
-        RCLCPP_INFO(logger_, "Running the float32-converted model on the GPU execution providers");
-      } catch (const Ort::Exception& e32) {
-        RCLCPP_WARN(logger_, "The float32-converted model failed as well (%s)", e32.what());
-      }
-    }
-
+  if (cpu_fallback_forced()) {
+    RCLCPP_WARN(logger_, "BITBOTS_VISION_FORCE_CPU is set — forcing CPU-only inference");
+  } else {
+    session_ = create_gpu_session(onnx_file);
     if (!session_) {
-      RCLCPP_ERROR(logger_, "No GPU execution provider can run the model — falling back to CPU-only inference");
-      Ort::SessionOptions cpu_only_options = build_session_options(true);
-      session_ = std::make_unique<Ort::Session>(env_, onnx_file.c_str(), cpu_only_options);
+      RCLCPP_WARN(logger_, "No GPU execution provider can run the model — falling back to CPU-only inference");
     }
+  }
+  if (!session_) {
+    session_ = std::make_unique<Ort::Session>(env_, onnx_file.c_str(), build_session_options());
   }
 
   // ---- Introspect model I/O ----
