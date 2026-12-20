@@ -1,11 +1,11 @@
 <launch>
-  <arg name="web" default="true" description="Use web-based mjviser viewer instead of the native MuJoCo viewer"/>
+  <arg name="viewer" default="mjviser" description="Simulation viewer backend: mjviser, native, or studio"/>
 
-  <!-- The web viewer runs headless (no X server), so MuJoCo needs to render the cameras via EGL instead of GLFW -->
-  <set_env name="MUJOCO_GL" value="egl" if="$(var web)"/>
+  <!-- Headless web viewers (mjviser, studio) run without an X server, so MuJoCo needs EGL for camera rendering -->
+  <set_env name="MUJOCO_GL" value="egl" if="$(eval '&quot;$(var viewer)&quot; != &quot;native&quot;')"/>
 
   <node pkg="bitbots_mujoco_sim" exec="sim" name="sim_interface" output="screen">
     <param name="use_namespace" value="false"/>
-    <param name="web" value="$(var web)"/>
+    <param name="viewer" value="$(var viewer)"/>
   </node>
 </launch>

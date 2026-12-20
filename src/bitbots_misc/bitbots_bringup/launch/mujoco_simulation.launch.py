@@ -96,8 +96,11 @@ def launch_setup(context):
     num_robots = sum(teams)  # total robots across all teams
     robot_type = str(LaunchConfiguration("robot_type").perform(context))
     field_name = LaunchConfiguration("fieldname").perform(context)
-    use_web = LaunchConfiguration("web").perform(context).lower() == "true"
     start_teamplayer = LaunchConfiguration("teamplayer").perform(context).lower() == "true"
+    viewer_mode = LaunchConfiguration("viewer").perform(context).lower()
+    valid_viewers = ("mjviser", "native", "studio")
+    if viewer_mode not in valid_viewers:
+        raise ValueError(f"Invalid 'viewer' argument '{viewer_mode}'. Expected one of: {', '.join(valid_viewers)}.")
     package_share = get_package_share_directory("bitbots_mujoco_sim")
     blackboard_share = get_package_share_directory("bitbots_parameter_blackboard")
     bridge_config_dir = Path(package_share) / "config" / "domain_bridges"
@@ -129,8 +132,12 @@ def launch_setup(context):
 
     actions = []
 
+    sim_env = {}
+    if viewer_mode != "native" and "MUJOCO_GL" not in os.environ:
+        # Headless web viewers (mjviser, studio) need EGL instead of GLFW for camera rendering
+        sim_env["MUJOCO_GL"] = "egl"
     actions.append(
-        LogInfo(msg=f"Starting MuJoCo simulation with {num_robots} robot(s)"),
+        LogInfo(msg=f"Starting MuJoCo simulation with {num_robots} robot(s) (viewer={viewer_mode})"),
     )
     actions.append(
         Node(
@@ -139,7 +146,8 @@ def launch_setup(context):
             name="sim_interface",
             output="screen",
             emulate_tty=True,
-            parameters=[{"world_file": str(world_file), "web": use_web}],
+            additional_env=sim_env,
+            parameters=[{"world_file": str(world_file), "viewer": viewer_mode}],
         ),
     )
 
@@ -226,9 +234,10 @@ def generate_launch_description():
             description="Field configuration to use for the simulation",
         ),
         DeclareLaunchArgument(
-            "web",
-            default_value="true",
-            description="Use web-based mjviser viewer instead of the native MuJoCo viewer",
+            "viewer",
+            default_value="mjviser",
+            choices=["mjviser", "native", "studio"],
+            description="Simulation viewer backend: mjviser, native, or studio",
         ),
     ]
 
