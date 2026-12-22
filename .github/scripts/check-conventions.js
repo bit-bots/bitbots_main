@@ -99,6 +99,24 @@ async function run({ github, context, core }) {
   }
 
   const repo = context.payload.repository;
+  // PRs from forks and from Dependabot run with a read-only token, so the
+  // comment cannot be written. Report the problems as job warnings instead.
+  const readOnly =
+    pr && (pr.head.repo?.full_name !== repo.full_name || context.actor === "dependabot[bot]");
+  if (readOnly) {
+    for (const problem of problems) {
+      core.warning(problem);
+    }
+    if (problems.length === 0) {
+      core.info(`#${item.number} follows the conventions.`);
+    } else {
+      core.warning(
+        `#${item.number} runs with a read-only token, so the problems are reported here instead of in a comment.`,
+      );
+    }
+    return;
+  }
+
   const guide = `${repo.html_url}/blob/${repo.default_branch}/CONTRIBUTING.md`;
   const body = [
     MARKER,
