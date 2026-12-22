@@ -6,7 +6,6 @@
 
 #include <Eigen/Geometry>
 #include <biped_interfaces/msg/phase.hpp>
-#include <bitbots_odometry/odometry_parameters.hpp>
 #include <bitbots_utils/utils.hpp>
 #include <limits>
 #include <nav_msgs/msg/odometry.hpp>
@@ -41,11 +40,7 @@ class MotionOdometry : public rclcpp::Node {
   rclcpp::Publisher<biped_interfaces::msg::Phase>::SharedPtr pub_support_state_;
   rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr imu_sub_;
   sensor_msgs::msg::Imu::SharedPtr imu_data_;
-  sensor_msgs::msg::Imu::SharedPtr last_processed_imu_;
   bool tf_available_{false};
-
-  motion_odometry::ParamListener param_listener_;
-  motion_odometry::Params config_;
 
   // Returns {lowest_corner_l, lowest_corner_r, support_state}, where support_state indicates the foot that is lower
   // right now
@@ -68,8 +63,6 @@ MotionOdometry::MotionOdometry()
       odom_to_base_link_(tf2::Transform::getIdentity()),
       previous_odom_to_base_link_internal_(tf2::Transform::getIdentity()),
       previous_imu_orientation_in_base_link_(tf2::Quaternion::getIdentity()),
-      param_listener_(get_node_parameters_interface()),
-      config_(param_listener_.get_params()),
       tf_buffer_(this->get_clock()),
       tf_listener_(tf_buffer_, this),
       br_(std::make_unique<tf2_ros::TransformBroadcaster>(this)) {
@@ -118,16 +111,6 @@ void MotionOdometry::loop() {
   if (!imu_data_) {
     RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 1000, "No IMU data received");
     return;
-  }
-
-  // Skip duplicate ticks when no new IMU message has arrived since the previous update
-  if (imu_data_ == last_processed_imu_) {
-    return;
-  }
-  last_processed_imu_ = imu_data_;
-
-  if (param_listener_.is_old(config_)) {
-    config_ = param_listener_.get_params();
   }
 
   auto target_time = imu_data_->header.stamp;
