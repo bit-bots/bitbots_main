@@ -7,7 +7,7 @@
 
 // All devices have to be able to store half precision floats, but some are not able to calculate with them. Therefore,
 // kernels only do this if it is an advantage, and there is an alternative for these devices.
-#if defined(HALF_ARITHMETIC) || defined(COOPMAT_KHR) || defined(COOPMAT_NV)
+#if defined(HALF_ARITHMETIC) || defined(COOPMAT2) || defined(COOPMAT_KHR) || defined(COOPMAT_NV)
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #define real4 f16vec4
 #else
@@ -44,6 +44,23 @@
 // Only scalar elements are allowed here, so there must be a scalar alias of the buffer with the suffix 1
 #define load_rows4(m, buf, element, stride) load_rows(m, buf##1, element, stride)
 #define load_cols4(m, buf, element, stride) load_cols(m, buf##1, element, stride)
+#endif
+
+// Cooperative matrices of any size, which are distributed among the whole workgroup. The driver loads them from buffers
+// without staging them in shared memory.
+#ifdef COOPMAT2
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_NV_cooperative_matrix2 : require
+#extension GL_EXT_buffer_reference : require
+#define matrix(type, rows, columns, use) coopmat<type, gl_ScopeWorkgroup, rows, columns, gl_MatrixUse##use>
+
+// Layout of a matrix in a buffer with consecutive columns
+tensorLayoutNV<2> matrix_layout(uint rows, uint columns, uint stride) {
+    tensorLayoutNV<2> l = createTensorLayoutNV(2);
+    l = setTensorLayoutDimensionNV(l, rows, columns);
+    return setTensorLayoutStrideNV(l, stride, 1);
+}
+#define TRANSPOSE createTensorViewNV(2, false, 1, 0)
 #endif
 
 // Rounds to the nearest value with the precision of a half precision float (Veltkamp's algorithm). Devices are allowed to

@@ -407,7 +407,7 @@ TEST_F(RfdetrEngineTest, VulkanRejectsUnsupportedDimensions) {
   EXPECT_THROW(create_engine(RfdetrModel(path_), device, no_warnings), std::runtime_error);
 }
 
-INSTANTIATE_TEST_SUITE_P(Kernels, VulkanVariantTest, ::testing::Values("fp32", "fp16", "khr", "nv"),
+INSTANTIATE_TEST_SUITE_P(Kernels, VulkanVariantTest, ::testing::Values("fp32", "fp16", "khr", "nv", "cm2"),
                          [](const auto& info) { return std::string(info.param); });
 
 // ===========================================================================

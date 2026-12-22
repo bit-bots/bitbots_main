@@ -78,6 +78,7 @@ void ggml_backend_vk_get_device_caps(ggml_backend_t backend, ggml_vk_device_caps
     caps->uma                       = device->uma;
     caps->fp16                      = device->fp16;
     caps->coopmat_khr               = device->coopmat_support && device->coopmat_support_16x16x16_f32acc;
+    caps->coopmat2                  = device->coopmat2;
     caps->subgroup_size_control     = device->subgroup_size_control;
     caps->subgroup_size             = device->subgroup_size;
     caps->subgroup_min_size         = device->subgroup_size_control ? device->subgroup_min_size : device->subgroup_size;

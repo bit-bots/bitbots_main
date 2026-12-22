@@ -50,6 +50,8 @@ struct ggml_vk_device_caps {
     bool     fp16;
     bool     coopmat_khr;        // VK_KHR_cooperative_matrix with 16x16x16 f16 * f16 -> f32 in subgroup scope
     bool     coopmat_nv;         // the same for VK_NV_cooperative_matrix
+    bool     coopmat2;           // VK_NV_cooperative_matrix2 with f16 * f16 -> f32 and workgroups with 128 (32x16x16) and 256
+                                 // (32x32x16) invocations, where the sizes of the matrices are multiples of these
     bool     subgroup_size_control;
     uint32_t subgroup_size;
     uint32_t subgroup_min_size;

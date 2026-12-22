@@ -21,6 +21,8 @@ constexpr size_t kMaxNodes = 512;
 constexpr int kTile = 16;
 /// Number of invocations of the workgroups which don't use cooperative matrices
 constexpr uint32_t kLocalSize = 32;
+/// The same for matrices in workgroup scope, supported by all devices that provide them
+constexpr uint32_t kFlexibleLocalSize = 128;
 /// Shared memory in bytes, which allows the kernels to process larger parts of their inputs at once
 constexpr uint32_t kLargeSharedMemory = 32768;
 
@@ -113,6 +115,8 @@ class VulkanEngine : public RfdetrEngine {
     int tiles_m, tiles_n;  ///< Tiles per subgroup
     int chunk;             ///< Inputs that are processed at once
     int parts;             ///< Parts of the workgroup that process different inputs
+    int unroll;            ///< Unrolled iterations, only used with matrices in workgroup scope
+    bool flexible;         ///< Use matrices in workgroup scope
   };
 
   struct Upload {
@@ -135,14 +139,16 @@ class VulkanEngine : public RfdetrEngine {
   void select_shaders() {
     const bool khr = caps_.fp16 && caps_.coopmat_khr;
     const bool nv = caps_.fp16 && caps_.coopmat_nv;
+    const bool cm2 = khr && caps_.coopmat2;
     // Allows to test all variants on the same device
     const char* requested = std::getenv("BITBOTS_VISION_KERNELS");
     const std::string kernels = requested != nullptr ? requested
+                                : cm2                ? "cm2"
                                 : khr                ? "khr"
                                 : nv                 ? "nv"
                                 : caps_.fp16         ? "fp16"
                                                      : "fp32";
-    if (kernels == "khr" && khr) {
+    if ((kernels == "khr" && khr) || (kernels == "cm2" && cm2)) {
       cooperative_ = true;
       linear_ = SHADER(linear_khr);
       linear_extra_ = SHADER(linear_extra_khr);
@@ -150,6 +156,14 @@ class VulkanEngine : public RfdetrEngine {
       linear_extra_split_ = SHADER(linear_extra_split_khr);
       attention_ = SHADER(attention_khr);
       variant_ = "KHR cooperative matrices";
+      if (kernels == "cm2") {
+        // Small layers still use matrices in subgroup scope
+        flexible_ = true;
+        linear_flexible_ = SHADER(linear_cm2);
+        linear_extra_flexible_ = SHADER(linear_extra_cm2);
+        attention_flexible_ = SHADER(attention_cm2);
+        variant_ = "NV cooperative matrices 2";
+      }
     } else if (kernels == "nv" && nv) {
       cooperative_ = true;
       linear_ = SHADER(linear_nv);
@@ -301,16 +315,48 @@ class VulkanEngine : public RfdetrEngine {
     return result;
   }
 
+  /// The same for matrices in workgroup scope. Returns false if the layer is too small for them.
+  bool flexible_layout(int outputs, const Linear& l, LinearLayout& layout) const {
+    const int large = 4 * kTile;
+    const int small = 2 * kTile;
+    const auto fits = [&](int block) { return outputs % block == 0 && l.rows >= block; };
+    // Small blocks need more memory bandwidth, but they utilize more cores
+    const int workgroups = groups(outputs, large) * groups(l.rows, large);
+    const bool utilized = workgroups * 3 > static_cast<int>(caps_.shader_cores) * 2;
+    const int block = fits(large) && (utilized || !fits(small)) ? large : small;
+    // Loading many columns at once is much faster
+    const int chunk = 4 * kTile;
+    if (!fits(block) || l.inputs % chunk != 0 || l.convolution_channels % chunk != 0) {
+      return false;
+    }
+    layout.flexible = true;
+    layout.local_size = kFlexibleLocalSize;
+    layout.block_m = layout.block_n = block;
+    layout.tiles_m = layout.tiles_n = layout.parts = 1;
+    layout.chunk = chunk;
+    layout.unroll = 8;
+    while (l.inputs / chunk % layout.unroll != 0) {
+      --layout.unroll;
+    }
+    return true;
+  }
+
   /// Determines how a matrix multiplication is distributed. Large blocks need less memory bandwidth, but they don't
   /// utilize all cores of large GPUs. These values were determined by measurements.
-  LinearLayout linear_layout(int outputs, int inputs, int rows) const {
+  LinearLayout linear_layout(int outputs, const Linear& l) const {
+    const int inputs = l.inputs;
+    const int rows = l.rows;
     LinearLayout layout{};
+    if (flexible_ && flexible_layout(outputs, l, layout)) {
+      return layout;
+    }
     layout.tiles_m = outputs % (2 * kTile) == 0 ? 2 : 1;
     layout.tiles_n = 2;
     layout.block_m = layout.tiles_m * kTile;
     layout.block_n = layout.tiles_n * kTile;
     layout.chunk = kTile;
     layout.parts = 1;
+    layout.unroll = 1;
     // Deep multiplications are limited by the latency of the memory
     const int deep = 1024;
     if (inputs >= deep && inputs % (2 * kTile) == 0 && caps_.max_shared_memory >= kLargeSharedMemory) {
@@ -367,7 +413,7 @@ class VulkanEngine : public RfdetrEngine {
     const Tensor weight = l.weight != nullptr ? l.weight : matrix(weights, l.inputs);
     const Tensor bias = l.bias != nullptr ? l.bias : l.bias_mode == Linear::kNoBias ? weight : vector(biases);
     const int outputs = static_cast<int>(weight->ne[1]);
-    const LinearLayout layout = linear_layout(outputs, l.inputs, l.rows);
+    const LinearLayout layout = linear_layout(outputs, l);
     require(l.rows >= layout.block_n, l.names.front() + " has too few rows");
     require(l.inputs % layout.chunk == 0, l.names.front() + " has an unsupported number of inputs");
     std::vector<Tensor> sources{weight, l.x, bias};
@@ -378,14 +424,15 @@ class VulkanEngine : public RfdetrEngine {
       sources.push_back(l.scale.empty() ? bias : vector({l.scale}));
     }
     const int stride = l.stride > 0 ? l.stride : l.inputs;
-    const Shader& shader =
-        layout.parts > 1 ? (extra != 0 ? linear_extra_split_ : linear_split_) : (extra != 0 ? linear_extra_ : linear_);
+    const Shader& shader = layout.flexible    ? (extra != 0 ? linear_extra_flexible_ : linear_flexible_)
+                           : layout.parts > 1 ? (extra != 0 ? linear_extra_split_ : linear_split_)
+                                              : (extra != 0 ? linear_extra_ : linear_);
     return kernel(
         shader, l.names.front(), layout.local_size,
         {uint32_t(layout.block_m), uint32_t(layout.block_n), uint32_t(l.inputs), uint32_t(stride), uint32_t(outputs),
          uint32_t(l.activation), extra, uint32_t(l.offset), uint32_t(l.convolution_channels),
          uint32_t(l.convolution_width), uint32_t(l.bias_mode), uint32_t(l.rows), uint32_t(layout.chunk),
-         uint32_t(layout.tiles_m), uint32_t(layout.tiles_n), uint32_t(layout.parts)},
+         uint32_t(layout.tiles_m), uint32_t(layout.tiles_n), uint32_t(layout.parts), uint32_t(layout.unroll)},
         {outputs / layout.block_m, groups(l.rows, layout.block_n), 1}, sources, nullptr, GGML_TYPE_F16, outputs,
         l.rows);
   }
@@ -408,6 +455,15 @@ class VulkanEngine : public RfdetrEngine {
     const bool large = caps_.max_shared_memory >= kLargeSharedMemory;
     require(dim / heads % kTile == 0, name + " has an unsupported head dimension");
     require(rows >= 2 * kTile, name + " has too few rows");
+    const int flexible_queries = 2 * kTile;
+    const int flexible_keys = 5 * kTile;
+    if (flexible_ && rows >= flexible_keys) {
+      return kernel(
+          attention_flexible_, name, kFlexibleLocalSize,
+          {uint32_t(dim / heads), uint32_t(rows), uint32_t(qk->ne[0]), uint32_t(v->ne[0]), uint32_t(dim), uint32_t(dim),
+           uint32_t(value_offset), bits(scale), uint32_t(flexible_queries), uint32_t(flexible_keys)},
+          {groups(rows, flexible_queries), heads, windows}, {qk, v}, nullptr, GGML_TYPE_F16, dim, rows * windows);
+    }
     const int query_block = cooperative_ || large ? 2 * kTile : kTile;
     const int key_block = cooperative_ ? std::min(large ? 5 : 2, rows / kTile) * kTile : kTile;
     // The keys are distributed among two subgroups, if this does not result in additional steps without any keys
@@ -710,6 +766,10 @@ class VulkanEngine : public RfdetrEngine {
   Shader linear_extra_{};
   Shader linear_split_{};
   Shader linear_extra_split_{};
+  Shader linear_flexible_{};
+  Shader linear_extra_flexible_{};
+  Shader attention_flexible_{};
+  bool flexible_{false};
   Shader attention_{};
 
   ContextPtr weight_context_;

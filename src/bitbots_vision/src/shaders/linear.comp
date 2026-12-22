@@ -8,6 +8,8 @@
 //
 // With SPLIT, the input columns are also distributed among multiple parts of the workgroup, whose results are added. This
 // is faster if there are not enough workgroups to utilize the device, but it needs more shared memory.
+//
+// With COOPMAT2, the block is a single matrix. The driver loads the inputs without staging.
 #include "common.glsl"
 
 layout(constant_id = 0) const uint LOCAL_SIZE = 32;
@@ -27,6 +29,7 @@ layout(constant_id = 13) const uint CHUNK = 16;       // Number of staged column
 layout(constant_id = 14) const uint TILES_M = 2;      // Tiles per subgroup, only used with cooperative matrices
 layout(constant_id = 15) const uint TILES_N = 2;
 layout(constant_id = 16) const uint PARTS = 1;        // Only used if SPLIT is defined, see below
+layout(constant_id = 17) const uint UNROLL = 1;       // Unrolled iterations, only used with COOPMAT2
 
 layout(local_size_x_id = 0) in;
 
@@ -44,6 +47,10 @@ layout(binding = 3) writeonly buffer Out { float16_t result[]; };
 layout(binding = 3) writeonly buffer Out4 { f16vec4 result4[]; };
 #endif
 
+#ifdef COOPMAT2
+layout(binding = 0) readonly buffer Weight1 { float16_t weight1[]; };
+layout(binding = 1) readonly buffer X1 { float16_t x1[]; };
+#else
 #ifdef COOPMAT
 // Two buffers, one is filled while the other one is used
 shared float16_t stage_w[PARTS * 2 * BLOCK_M * CHUNK];
@@ -63,6 +70,7 @@ shared real4 stage_w[2 * BLOCK_M * CHUNK / 4];
 shared real4 stage_x[2 * BLOCK_N * CHUNK / 4];
 #define STORE(array, i, value) array[i] = value;
 #endif
+#endif
 
 // Position of the input element that is multiplied with weight column k for output row n
 uint x_position(uint n, uint k) {
@@ -74,6 +82,7 @@ uint x_position(uint n, uint k) {
     return OFFSET_X + (n + (tap / 3) * CONV_WIDTH + tap % 3) * STRIDE_X + k % CONV_CHANNELS;
 }
 
+#ifndef COOPMAT2
 void stage_inputs(uint m0, uint n0, uint k, uint buf) {
     [[unroll]] for (uint i = PART_ID; i < BLOCK_M * CHUNK / 4; i += PART_SIZE) {
         const uint column = k + i % (CHUNK / 4) * 4;
@@ -91,6 +100,8 @@ void stage_inputs(uint m0, uint n0, uint k, uint buf) {
         STORE(stage_x, buf * (BLOCK_N * CHUNK / 4) + i, v);
     }
 }
+
+#endif
 
 // Applies the element-wise operations to elements with arbitrary positions
 vec4 finish(vec4 v, uvec4 m, uvec4 n) {
@@ -115,13 +126,42 @@ vec4 finish(vec4 v, uvec4 m, uvec4 n) {
     return round_half(v);
 }
 
+#ifdef COOPMAT2
+float finish_element(const in uint row, const in uint column, const in float value, const in uint m0,
+                     const in uint n0) {
+    return finish(vec4(value), uvec4(m0 + row), uvec4(n0 + column)).x;
+}
+#endif
+
 void main() {
     const uint m0 = gl_WorkGroupID.x * BLOCK_M;
     // The last block is moved, so that it never accesses more than the existing rows. It recomputes some rows identically.
     const uint n0 = min(gl_WorkGroupID.y * BLOCK_N, ROWS - BLOCK_N);
     const uint id = gl_LocalInvocationIndex;
 
-#ifdef COOPMAT
+#ifdef COOPMAT2
+    matrix(float, BLOCK_M, BLOCK_N, Accumulator) acc = matrix(float, BLOCK_M, BLOCK_N, Accumulator)(0.0);
+    [[dont_unroll]] for (uint k0 = 0; k0 < K; k0 += UNROLL * CHUNK) {
+        [[unroll]] for (uint u = 0; u < UNROLL; u++) {
+            const uint k = k0 + u * CHUNK;
+            matrix(float16_t, BLOCK_M, CHUNK, A) w;
+            matrix(float16_t, CHUNK, BLOCK_N, B) v;
+            coopMatLoadTensorNV(w, weight1, m0 * K + k, matrix_layout(BLOCK_M, CHUNK, K));
+            coopMatLoadTensorNV(v, x1, x_position(n0, k), matrix_layout(BLOCK_N, CHUNK, STRIDE_X), TRANSPOSE);
+#ifdef EXTRA_INPUTS
+            if (EXTRA == 3) {
+                matrix(float16_t, CHUNK, BLOCK_N, B) second;
+                coopMatLoadTensorNV(second, extra, n0 * STRIDE_X + k, matrix_layout(BLOCK_N, CHUNK, STRIDE_X), TRANSPOSE);
+                v += second;
+            }
+#endif
+            acc = coopMatMulAdd(w, v, acc);
+        }
+    }
+    coopMatPerElementNV(acc, acc, finish_element, m0, n0);
+    coopMatStoreTensorNV(matrix(float16_t, BLOCK_M, BLOCK_N, Accumulator)(acc), result, n0 * STRIDE_OUT + m0,
+                         matrix_layout(BLOCK_N, BLOCK_M, STRIDE_OUT), TRANSPOSE);
+#elif defined(COOPMAT)
     const uint TILES = TILES_M * TILES_N;
     const uint SUBGROUPS_M = BLOCK_M / (TILES_M * 16);
     const uint SUBGROUPS = SUBGROUPS_M * BLOCK_N / (TILES_N * 16);

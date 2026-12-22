@@ -44,7 +44,10 @@ Matrix multiplications
 Most of the time is spent in matrix multiplications, so their shaders exist in multiple variants. The best one is
 selected based on the capabilities of the device:
 
-* ``VK_KHR_cooperative_matrix``: matrix cores of current GPUs and drivers
+* ``VK_NV_cooperative_matrix2``: matrix cores of NVIDIA GPUs with recent drivers. The matrices are distributed among a
+  whole workgroup, and the driver loads them directly into the registers. This also makes the softmax of the attention much
+  faster. Layers that are too small for it use the next variant.
+* ``VK_KHR_cooperative_matrix``: matrix cores of other current GPUs and drivers
 * ``VK_NV_cooperative_matrix``: older extension with the same purpose, intended for the drivers of older JetPack versions
 * Plain compute shaders with half precision inputs for other GPUs
 * Plain compute shaders with full precision for GPUs that can store half precision floats, but not calculate with them.
@@ -82,7 +85,8 @@ Debugging
 These environment variables influence the engine:
 
 * ``BITBOTS_VISION_DEVICE``: name of the device, e.g. ``CPU`` or ``Vulkan0``. There is no fallback to other devices.
-* ``BITBOTS_VISION_KERNELS``: variant of the matrix multiplication (``khr``, ``nv``, ``fp16`` or ``fp32``)
+* ``BITBOTS_VISION_KERNELS``: variant of the matrix multiplication (``cm2``, ``khr``, ``nv``, ``fp16`` or
+  ``fp32``)
 * ``GGML_VK_PROGRAM_TIMINGS``: enables measurements of every kernel, which are printed by the benchmark
 
 The benchmark measures the speed on the current machine and compares the results with the CPU. Use it to check a new
