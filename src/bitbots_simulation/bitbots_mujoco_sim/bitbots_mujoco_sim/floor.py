@@ -1,179 +1,185 @@
-"""Floor surface profile loading, resolution, and application to MuJoCo models."""
+"""Floor surface preset loading, ROS parameter declaration, and MuJoCo contact pair setup."""
 
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 import mujoco
 import yaml
 from ament_index_python.packages import get_package_share_directory
+from rclpy.node import Node
+
+from bitbots_mujoco_sim.world import load_field_config
 
 BALL_FLOOR_PAIR_NAME = "pitch_ball"
+_REQUIRED_KEYS = ("sliding_friction", "torsional_friction", "rolling_friction", "solref", "solimp")
 
 
-@dataclass(frozen=True)
-class FloorProfile:
-    """Ball-pitch contact parameters for a named floor surface."""
+def resolve_floor_name(
+    *,
+    floor_name: str,
+    fieldname: str,
+    blackboard_share_dir: Path | str | None = None,
+) -> tuple[str, str]:
+    """Resolve the active floor preset name from explicit `floor.name` or `field.floor`."""
+    override = floor_name.strip()
+    if override:
+        return override, "floor.name parameter"
 
-    name: str
-    sliding_friction: float
-    torsional_friction: float
-    rolling_friction: float
-    solref: tuple[float, float]
-    solimp: tuple[float, float, float, float, float]
+    field_name = fieldname.strip()
+    if not field_name:
+        raise ValueError("Cannot resolve floor profile: both 'floor.name' and 'fieldname' are empty")
 
-
-@dataclass(frozen=True)
-class FloorCatalog:
-    """Collection of named floor profiles and the simulator default."""
-
-    default_floor: str
-    floors: dict[str, FloorProfile]
-
-
-def _parse_float(value: Any, *, field_name: str, context: str, allow_zero: bool = False) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ValueError(f"{context}: '{field_name}' must be a number, got {value!r}")
-    result = float(value)
-    if not math.isfinite(result):
-        raise ValueError(f"{context}: '{field_name}' must be finite, got {value!r}")
-    if allow_zero:
-        if result < 0.0:
-            raise ValueError(f"{context}: '{field_name}' must be non-negative, got {result}")
-    elif result <= 0.0:
-        raise ValueError(f"{context}: '{field_name}' must be positive, got {result}")
-    return result
+    field_cfg = load_field_config(field_name, blackboard_share_dir=blackboard_share_dir)
+    selected = field_cfg.get("floor")
+    if not isinstance(selected, str) or not selected.strip():
+        raise ValueError(f"Field config for '{field_name}' is missing a valid 'field.floor' string (got {selected!r})")
+    return selected.strip(), f"field config '{field_name}'"
 
 
-def _parse_float_vector(value: Any, *, length: int, field_name: str, context: str) -> tuple[float, ...]:
-    if not isinstance(value, (list, tuple)) or len(value) != length:
-        raise ValueError(f"{context}: '{field_name}' must be a sequence of {length} numbers, got {value!r}")
-    out: list[float] = []
-    for elem in value:
-        if isinstance(elem, bool) or not isinstance(elem, (int, float)) or not math.isfinite(float(elem)):
-            raise ValueError(f"{context}: '{field_name}' contains invalid number {elem!r}")
-        out.append(float(elem))
-    return tuple(out)
+def load_floor_preset(
+    floor_name: str,
+    sim_share_dir: Path | str | None = None,
+    *,
+    source: str = "",
+) -> dict[str, Any]:
+    """Load a plain YAML floor preset from `config/floors/<floor_name>.yaml`."""
+    floors_dir = Path(sim_share_dir or get_package_share_directory("bitbots_mujoco_sim")) / "config" / "floors"
+    preset_path = floors_dir / f"{floor_name}.yaml"
+    if not preset_path.is_file():
+        available = sorted(p.stem for p in floors_dir.glob("*.yaml")) if floors_dir.is_dir() else []
+        via = f" (from {source})" if source else ""
+        raise ValueError(f"Unknown floor profile '{floor_name}'{via}: {preset_path} not found. Available: {available}")
 
-
-def load_floor_catalog(config_path: Path) -> FloorCatalog:
-    """Load and validate floor surface presets from a YAML file."""
-    if not config_path.is_file():
-        raise FileNotFoundError(f"Floor configuration file not found: {config_path}")
-
-    with config_path.open(encoding="utf-8") as handle:
+    with preset_path.open(encoding="utf-8") as handle:
         raw = yaml.safe_load(handle)
 
     if not isinstance(raw, dict):
-        raise ValueError(f"Floor configuration {config_path} must be a YAML mapping")
+        raise ValueError(f"Floor preset {preset_path} must be a YAML mapping")
 
-    raw_floors = raw.get("floors")
-    if not isinstance(raw_floors, dict) or not raw_floors:
-        raise ValueError(f"Floor configuration {config_path} must define a non-empty 'floors' mapping")
-
-    floors: dict[str, FloorProfile] = {}
-    for name, entry in raw_floors.items():
-        if not isinstance(name, str) or not name.strip():
-            raise ValueError(f"Floor configuration {config_path} contains invalid floor name {name!r}")
-        if not isinstance(entry, dict):
-            raise ValueError(f"Floor profile '{name}' in {config_path} must be a YAML mapping")
-        ctx = f"Floor profile '{name}' in {config_path}"
-        solref = _parse_float_vector(entry.get("solref"), length=2, field_name="solref", context=ctx)
-        solimp = _parse_float_vector(entry.get("solimp"), length=5, field_name="solimp", context=ctx)
-        floors[name] = FloorProfile(
-            name=name,
-            sliding_friction=_parse_float(entry.get("sliding_friction"), field_name="sliding_friction", context=ctx),
-            torsional_friction=_parse_float(
-                entry.get("torsional_friction"), field_name="torsional_friction", context=ctx, allow_zero=True
-            ),
-            rolling_friction=_parse_float(entry.get("rolling_friction"), field_name="rolling_friction", context=ctx),
-            solref=(solref[0], solref[1]),
-            solimp=(solimp[0], solimp[1], solimp[2], solimp[3], solimp[4]),
-        )
-
-    default_floor = raw.get("default_floor")
-    if not isinstance(default_floor, str) or default_floor not in floors:
-        raise ValueError(
-            f"Floor configuration {config_path} has invalid 'default_floor' ({default_floor!r}); "
-            f"expected one of {sorted(floors)}"
-        )
-
-    return FloorCatalog(default_floor=default_floor, floors=floors)
-
-
-def read_floor_from_field_config(fieldname: str, blackboard_share_dir: Path | None = None) -> str:
-    """Read `field.floor` from a `bitbots_parameter_blackboard` field config file."""
-    share_dir = blackboard_share_dir or Path(get_package_share_directory("bitbots_parameter_blackboard"))
-    field_config_path = share_dir / "config" / "fields" / fieldname / "config.yaml"
-    if not field_config_path.is_file():
-        raise FileNotFoundError(f"Field config for '{fieldname}' not found: {field_config_path}")
-
-    with field_config_path.open(encoding="utf-8") as handle:
-        raw = yaml.safe_load(handle)
+    missing = [key for key in _REQUIRED_KEYS if key not in raw]
+    if missing:
+        raise ValueError(f"Floor preset {preset_path} is missing required key(s): {missing}")
 
     try:
-        floor_name = raw["parameter_blackboard"]["ros__parameters"]["field"]["floor"]
-    except (KeyError, TypeError) as exc:
-        raise ValueError(f"Field config {field_config_path} does not define 'field.floor'") from exc
+        sliding = float(raw["sliding_friction"])
+        torsional = float(raw["torsional_friction"])
+        rolling = float(raw["rolling_friction"])
+        solref = [float(x) for x in raw["solref"]]
+        solimp = [float(x) for x in raw["solimp"]]
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Floor preset {preset_path} contains invalid numeric value(s): {exc}") from exc
 
-    if not isinstance(floor_name, str) or not floor_name.strip():
-        raise ValueError(f"Field config {field_config_path} has invalid 'field.floor': {floor_name!r}")
+    _validate_contact_values(
+        sliding_friction=sliding,
+        torsional_friction=torsional,
+        rolling_friction=rolling,
+        solref=solref,
+        solimp=solimp,
+        context=f"Floor preset {preset_path}",
+    )
+    return {
+        "sliding_friction": sliding,
+        "torsional_friction": torsional,
+        "rolling_friction": rolling,
+        "solref": solref,
+        "solimp": solimp,
+    }
 
-    return floor_name.strip()
 
-
-def resolve_floor_profile(
-    catalog: FloorCatalog,
+def _validate_contact_values(
     *,
-    floor: str = "",
-    fieldname: str = "",
-    blackboard_share_dir: Path | None = None,
-) -> tuple[FloorProfile, str]:
-    """Resolve the active floor profile from explicit floor override, field config, or default."""
-    floor_clean = floor.strip()
-    fieldname_clean = fieldname.strip()
-
-    if floor_clean:
-        selected_name = floor_clean
-        source = "floor parameter"
-    elif fieldname_clean:
-        selected_name = read_floor_from_field_config(fieldname_clean, blackboard_share_dir=blackboard_share_dir)
-        source = f"field config '{fieldname_clean}'"
-    else:
-        selected_name = catalog.default_floor
-        source = "default floor"
-
-    profile = catalog.floors.get(selected_name)
-    if profile is None:
+    sliding_friction: float,
+    torsional_friction: float,
+    rolling_friction: float,
+    solref: Sequence[float],
+    solimp: Sequence[float],
+    context: str,
+) -> None:
+    if not math.isfinite(sliding_friction) or sliding_friction <= 0.0:
+        raise ValueError(f"{context}: 'sliding_friction' must be a positive finite number, got {sliding_friction!r}")
+    if not math.isfinite(torsional_friction) or torsional_friction < 0.0:
         raise ValueError(
-            f"Unknown floor profile '{selected_name}' (from {source}). Available profiles: {sorted(catalog.floors)}"
+            f"{context}: 'torsional_friction' must be a non-negative finite number, got {torsional_friction!r}"
         )
+    if not math.isfinite(rolling_friction) or rolling_friction <= 0.0:
+        raise ValueError(f"{context}: 'rolling_friction' must be a positive finite number, got {rolling_friction!r}")
+    if len(solref) != 2 or not all(math.isfinite(x) for x in solref):
+        raise ValueError(f"{context}: 'solref' must have 2 finite elements, got {list(solref)!r}")
+    if len(solimp) != 5 or not all(math.isfinite(x) for x in solimp):
+        raise ValueError(f"{context}: 'solimp' must have 5 finite elements, got {list(solimp)!r}")
 
-    return profile, source
 
-
-def apply_floor_profile(
+def apply_floor_params(
     model: mujoco.MjModel,
-    profile: FloorProfile,
     *,
+    sliding_friction: float,
+    torsional_friction: float,
+    rolling_friction: float,
+    solref: Sequence[float],
+    solimp: Sequence[float],
     pair_name: str = BALL_FLOOR_PAIR_NAME,
 ) -> None:
-    """Apply a floor profile's contact parameters to the ball-pitch contact pair."""
+    """Validate and apply floor contact parameters to the ball-pitch contact pair."""
+    _validate_contact_values(
+        sliding_friction=sliding_friction,
+        torsional_friction=torsional_friction,
+        rolling_friction=rolling_friction,
+        solref=solref,
+        solimp=solimp,
+        context="Floor parameters",
+    )
+
     pair_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_PAIR, pair_name)
     if pair_id < 0:
-        raise ValueError(
-            f"Contact pair '{pair_name}' not found in MuJoCo model; cannot apply floor profile '{profile.name}'."
-        )
+        raise ValueError(f"Contact pair '{pair_name}' not found in MuJoCo model.")
 
     model.pair_friction[pair_id] = [
-        profile.sliding_friction,
-        profile.sliding_friction,
-        profile.torsional_friction,
-        profile.rolling_friction,
-        profile.rolling_friction,
+        sliding_friction,
+        sliding_friction,
+        torsional_friction,
+        rolling_friction,
+        rolling_friction,
     ]
-    model.pair_solref[pair_id] = list(profile.solref)
-    model.pair_solimp[pair_id] = list(profile.solimp)
+    model.pair_solref[pair_id] = [solref[0], solref[1]]
+    model.pair_solimp[pair_id] = [solimp[0], solimp[1], solimp[2], solimp[3], solimp[4]]
+
+
+def configure_floor_from_node(
+    model: mujoco.MjModel,
+    node: Node,
+    *,
+    fieldname: str,
+    sim_share_dir: Path | str | None = None,
+    blackboard_share_dir: Path | str | None = None,
+    pair_name: str = BALL_FLOOR_PAIR_NAME,
+) -> tuple[str, str]:
+    """Declare `floor.*` ROS parameters on `node` with preset defaults and apply to `model`."""
+    node.declare_parameter("floor.name", "")
+
+    floor_name, source = resolve_floor_name(
+        floor_name=node.get_parameter("floor.name").get_parameter_value().string_value,
+        fieldname=fieldname,
+        blackboard_share_dir=blackboard_share_dir,
+    )
+    preset = load_floor_preset(floor_name, sim_share_dir=sim_share_dir, source=source)
+
+    node.declare_parameter("floor.sliding_friction", preset["sliding_friction"])
+    node.declare_parameter("floor.torsional_friction", preset["torsional_friction"])
+    node.declare_parameter("floor.rolling_friction", preset["rolling_friction"])
+    node.declare_parameter("floor.solref", preset["solref"])
+    node.declare_parameter("floor.solimp", preset["solimp"])
+
+    apply_floor_params(
+        model,
+        sliding_friction=node.get_parameter("floor.sliding_friction").get_parameter_value().double_value,
+        torsional_friction=node.get_parameter("floor.torsional_friction").get_parameter_value().double_value,
+        rolling_friction=node.get_parameter("floor.rolling_friction").get_parameter_value().double_value,
+        solref=list(node.get_parameter("floor.solref").get_parameter_value().double_array_value),
+        solimp=list(node.get_parameter("floor.solimp").get_parameter_value().double_array_value),
+        pair_name=pair_name,
+    )
+    return floor_name, source

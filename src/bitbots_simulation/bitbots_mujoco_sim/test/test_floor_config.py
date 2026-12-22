@@ -1,4 +1,4 @@
-"""Tests for floor surface presets, field config integration, and MuJoCo rolling physics."""
+"""Tests for floor surface presets, node-side ROS parameter loading, and MuJoCo rolling physics."""
 
 from __future__ import annotations
 
@@ -9,19 +9,48 @@ from pathlib import Path
 import mujoco
 import numpy as np
 import pytest
+import rclpy
 import yaml
 from bitbots_mujoco_sim.floor import (
     BALL_FLOOR_PAIR_NAME,
-    apply_floor_profile,
-    load_floor_catalog,
-    read_floor_from_field_config,
-    resolve_floor_profile,
+    configure_floor_from_node,
+    load_floor_preset,
+    resolve_floor_name,
 )
+from bitbots_mujoco_sim.world import load_field_config
+from rclpy.context import Context
+from rclpy.node import Node
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[1]
-FLOORS_CONFIG_PATH = PACKAGE_ROOT / "config" / "floors.yaml"
+FLOORS_DIR = PACKAGE_ROOT / "config" / "floors"
 XML_DIR = PACKAGE_ROOT / "xml"
 BLACKBOARD_ROOT = PACKAGE_ROOT.parents[1] / "bitbots_misc" / "bitbots_parameter_blackboard"
+
+
+def _configure_floor_via_node(
+    model: mujoco.MjModel,
+    extra_args: list[str] | None = None,
+    *,
+    sim_share_dir: Path = PACKAGE_ROOT,
+    blackboard_share_dir: Path = BLACKBOARD_ROOT,
+) -> tuple[str, str]:
+    """Instantiate a real rclpy Node with CLI args and run `configure_floor_from_node`."""
+    args = ["--ros-args", *(extra_args or [])]
+    ctx = Context()
+    rclpy.init(args=args, context=ctx)
+    node = Node("sim_interface", context=ctx)
+    node.declare_parameter("fieldname", "hsl_kid")
+    try:
+        return configure_floor_from_node(
+            model,
+            node,
+            fieldname=node.get_parameter("fieldname").get_parameter_value().string_value,
+            sim_share_dir=sim_share_dir,
+            blackboard_share_dir=blackboard_share_dir,
+        )
+    finally:
+        node.destroy_node()
+        rclpy.shutdown(context=ctx)
 
 
 def _load_field_model(xml_name: str, *, include_robots: bool = False) -> mujoco.MjModel:
@@ -54,7 +83,7 @@ def _simulate_center_kick_distance(model: mujoco.MjModel, v0: float) -> float:
     qvel_adr = int(model.jnt_dofadr[ball_jnt_id])
     radius = float(model.geom_size[ball_geom_id, 0])
 
-    # Place ball far from the goals along +x (goals sit at +-4.5 m; kick along -y/away or shift start to x=-3.5).
+    # Place ball far from the goals along +x (goals sit at +-4.5 m; shift start to x=-3.5).
     data = mujoco.MjData(model)
     data.qpos[qpos_adr : qpos_adr + 3] = [-3.5, 0.0, radius]
     for _ in range(30):
@@ -74,66 +103,83 @@ def _simulate_center_kick_distance(model: mujoco.MjModel, v0: float) -> float:
     return float(data.qpos[qpos_adr] - x0)
 
 
-def test_load_default_floors_catalog():
-    catalog = load_floor_catalog(FLOORS_CONFIG_PATH)
-    assert catalog.default_floor == "new_lab_grass"
-    assert {"old_lab_grass", "new_lab_grass", "lab_carpet"}.issubset(catalog.floors)
+def test_default_floor_presets_exist_and_order_rolling_friction():
+    available = {p.stem for p in FLOORS_DIR.glob("*.yaml")}
+    assert {"old_lab_grass", "new_lab_grass", "lab_carpet"}.issubset(available)
+
+    presets = {name: load_floor_preset(name, PACKAGE_ROOT) for name in ("old_lab_grass", "new_lab_grass", "lab_carpet")}
     assert (
-        catalog.floors["old_lab_grass"].rolling_friction
-        > catalog.floors["new_lab_grass"].rolling_friction
-        > catalog.floors["lab_carpet"].rolling_friction
+        presets["old_lab_grass"]["rolling_friction"]
+        > presets["new_lab_grass"]["rolling_friction"]
+        > presets["lab_carpet"]["rolling_friction"]
         > 0.0
     )
 
 
-def test_all_field_configs_define_valid_floor():
-    catalog = load_floor_catalog(FLOORS_CONFIG_PATH)
-    field_dirs = sorted((BLACKBOARD_ROOT / "config" / "fields").iterdir())
-    assert field_dirs, "Expected field configs in bitbots_parameter_blackboard"
-    for field_dir in field_dirs:
-        if not field_dir.is_dir():
-            continue
-        floor_name = read_floor_from_field_config(field_dir.name, blackboard_share_dir=BLACKBOARD_ROOT)
-        assert floor_name in catalog.floors, f"Field '{field_dir.name}' references unknown floor '{floor_name}'"
+def test_standalone_node_uses_field_config_and_allows_param_overrides(tmp_path: Path):
+    model = _load_field_model("kid_field.xml", include_robots=False)
+    pair_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_PAIR, BALL_FLOOR_PAIR_NAME)
 
+    # 1. No CLI args (ros2 run path) resolves hsl_kid -> field.floor -> preset
+    floor_name, source = _configure_floor_via_node(model)
+    expected_floor = load_field_config("hsl_kid", BLACKBOARD_ROOT)["floor"]
+    expected_preset = load_floor_preset(expected_floor, PACKAGE_ROOT)
+    assert floor_name == expected_floor
+    assert "hsl_kid" in source
+    assert math.isclose(float(model.pair_friction[pair_id, 3]), expected_preset["rolling_friction"])
 
-def test_resolve_floor_precedence(tmp_path: Path):
-    catalog = load_floor_catalog(FLOORS_CONFIG_PATH)
-
-    # Create a fake parameter_blackboard field config selecting lab_carpet
+    # 2. Custom field config selects lab_carpet when floor.name is empty
     field_cfg_dir = tmp_path / "config" / "fields" / "custom_field"
     field_cfg_dir.mkdir(parents=True)
     (field_cfg_dir / "config.yaml").write_text(
         yaml.safe_dump({"parameter_blackboard": {"ros__parameters": {"field": {"floor": "lab_carpet"}}}}),
         encoding="utf-8",
     )
-
-    # 1. Explicit floor parameter wins over fieldname
-    profile, source = resolve_floor_profile(
-        catalog, floor="old_lab_grass", fieldname="custom_field", blackboard_share_dir=tmp_path
+    floor_name, source = _configure_floor_via_node(
+        model, extra_args=["-p", "fieldname:=custom_field"], blackboard_share_dir=tmp_path
     )
-    assert profile.name == "old_lab_grass"
-    assert source == "floor parameter"
-
-    # 2. Field config used when floor parameter is empty
-    profile, source = resolve_floor_profile(catalog, floor="", fieldname="custom_field", blackboard_share_dir=tmp_path)
-    assert profile.name == "lab_carpet"
+    assert floor_name == "lab_carpet"
     assert "custom_field" in source
 
-    # 3. Default floor used when both are empty
-    profile, source = resolve_floor_profile(catalog, floor="", fieldname="", blackboard_share_dir=tmp_path)
-    assert profile.name == catalog.default_floor
-    assert source == "default floor"
+    # 3. Explicit floor.name overrides field config
+    floor_name, source = _configure_floor_via_node(
+        model,
+        extra_args=["-p", "fieldname:=custom_field", "-p", "floor.name:=old_lab_grass"],
+        blackboard_share_dir=tmp_path,
+    )
+    assert floor_name == "old_lab_grass"
+    assert source == "floor.name parameter"
+
+    # 4. Individual physics parameter override wins over preset default
+    _configure_floor_via_node(
+        model,
+        extra_args=["-p", "floor.name:=new_lab_grass", "-p", "floor.rolling_friction:=0.005"],
+    )
+    assert math.isclose(float(model.pair_friction[pair_id, 3]), 0.005)
+
+
+def test_all_field_configs_define_valid_floor():
+    field_dirs = sorted((BLACKBOARD_ROOT / "config" / "fields").iterdir())
+    assert field_dirs, "Expected field configs in bitbots_parameter_blackboard"
+    for field_dir in field_dirs:
+        if not field_dir.is_dir():
+            continue
+        floor_name, _ = resolve_floor_name(
+            floor_name="", fieldname=field_dir.name, blackboard_share_dir=BLACKBOARD_ROOT
+        )
+        load_floor_preset(floor_name, PACKAGE_ROOT)
 
 
 def test_invalid_floor_and_config_errors(tmp_path: Path):
-    catalog = load_floor_catalog(FLOORS_CONFIG_PATH)
+    model = _load_field_model("kid_field.xml", include_robots=False)
 
-    with pytest.raises(ValueError, match="Unknown floor profile"):
-        resolve_floor_profile(catalog, floor="ice_rink")
+    # Unknown preset fails loudly
+    with pytest.raises(ValueError, match="Unknown floor profile 'ice_rink'"):
+        _configure_floor_via_node(model, extra_args=["-p", "floor.name:=ice_rink"])
 
+    # Missing field config fails loudly
     with pytest.raises(FileNotFoundError):
-        resolve_floor_profile(catalog, fieldname="nonexistent_field", blackboard_share_dir=tmp_path)
+        resolve_floor_name(floor_name="", fieldname="nonexistent_field", blackboard_share_dir=tmp_path)
 
     # Field config missing field.floor fails loudly
     broken_field_dir = tmp_path / "config" / "fields" / "broken_field"
@@ -143,33 +189,29 @@ def test_invalid_floor_and_config_errors(tmp_path: Path):
         encoding="utf-8",
     )
     with pytest.raises(ValueError, match="field.floor"):
-        resolve_floor_profile(catalog, fieldname="broken_field", blackboard_share_dir=tmp_path)
+        resolve_floor_name(floor_name="", fieldname="broken_field", blackboard_share_dir=tmp_path)
 
-    # Malformed floors.yaml fails loudly
-    bad_floors = tmp_path / "bad_floors.yaml"
-    bad_floors.write_text(
-        yaml.safe_dump(
-            {
-                "default_floor": "grass",
-                "floors": {
-                    "grass": {
-                        "sliding_friction": 0.4,
-                        "torsional_friction": 0.01,
-                        "rolling_friction": -0.001,
-                        "solref": [-5000.0, -20.0],
-                        "solimp": [0.99, 0.999, 0.001, 0.5, 2.0],
-                    }
-                },
-            }
-        ),
-        encoding="utf-8",
-    )
-    with pytest.raises(ValueError, match="must be positive"):
-        load_floor_catalog(bad_floors)
+    # Preset missing a required key names both file and key
+    bad_floors_dir = tmp_path / "config" / "floors"
+    bad_floors_dir.mkdir(parents=True)
+    missing_key_yaml = bad_floors_dir / "incomplete.yaml"
+    missing_key_yaml.write_text(yaml.safe_dump({"sliding_friction": 0.4}), encoding="utf-8")
+    with pytest.raises(ValueError, match=r"incomplete\.yaml.*rolling_friction"):
+        load_floor_preset("incomplete", tmp_path)
+
+    # Wrong-length solref / solimp names the offending parameter
+    with pytest.raises(ValueError, match="solref"):
+        _configure_floor_via_node(model, extra_args=["-p", "floor.solref:=[1.0, 2.0, 3.0]"])
+
+    with pytest.raises(ValueError, match="solimp"):
+        _configure_floor_via_node(model, extra_args=["-p", "floor.solimp:=[0.9, 0.99]"])
+
+    # Negative friction fails loudly naming the parameter
+    with pytest.raises(ValueError, match="rolling_friction"):
+        _configure_floor_via_node(model, extra_args=["-p", "floor.rolling_friction:=-0.001"])
 
 
 def test_kid_field_hollow_ball_and_pair_isolation():
-    catalog = load_floor_catalog(FLOORS_CONFIG_PATH)
     model = _load_field_model("kid_field.xml", include_robots=False)
 
     ball_geom_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_GEOM, "ball")
@@ -186,51 +228,47 @@ def test_kid_field_hollow_ball_and_pair_isolation():
     assert np.allclose(model.body_inertia[ball_body_id], expected_inertia, rtol=1e-3)
 
     pitch_friction_before = model.geom_friction[pitch_geom_id].copy()
-    carpet = catalog.floors["lab_carpet"]
-    apply_floor_profile(model, carpet)
+    carpet = load_floor_preset("lab_carpet", PACKAGE_ROOT)
+    _configure_floor_via_node(model, extra_args=["-p", "floor.name:=lab_carpet"])
 
     assert np.allclose(
         model.pair_friction[pair_id],
         [
-            carpet.sliding_friction,
-            carpet.sliding_friction,
-            carpet.torsional_friction,
-            carpet.rolling_friction,
-            carpet.rolling_friction,
+            carpet["sliding_friction"],
+            carpet["sliding_friction"],
+            carpet["torsional_friction"],
+            carpet["rolling_friction"],
+            carpet["rolling_friction"],
         ],
     )
-    assert np.allclose(model.pair_solref[pair_id], carpet.solref)
-    assert np.allclose(model.pair_solimp[pair_id], carpet.solimp)
+    assert np.allclose(model.pair_solref[pair_id], carpet["solref"])
+    assert np.allclose(model.pair_solimp[pair_id], carpet["solimp"])
     # Changing the floor profile must not alter the pitch geom friction seen by robot feet.
     assert np.array_equal(model.geom_friction[pitch_geom_id], pitch_friction_before)
 
 
 def test_adult_field_supports_floor_profile():
-    catalog = load_floor_catalog(FLOORS_CONFIG_PATH)
     model = _load_field_model("adult_field.xml", include_robots=False)
-    apply_floor_profile(model, catalog.floors["old_lab_grass"])
+    old_grass = load_floor_preset("old_lab_grass", PACKAGE_ROOT)
+    _configure_floor_via_node(model, extra_args=["-p", "floor.name:=old_lab_grass"])
     pair_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_PAIR, BALL_FLOOR_PAIR_NAME)
-    assert math.isclose(
-        float(model.pair_friction[pair_id, 3]), catalog.floors["old_lab_grass"].rolling_friction, rel_tol=1e-6
-    )
+    assert math.isclose(float(model.pair_friction[pair_id, 3]), old_grass["rolling_friction"], rel_tol=1e-6)
 
 
 def test_apply_floor_profile_fails_without_contact_pair():
-    catalog = load_floor_catalog(FLOORS_CONFIG_PATH)
     minimal = mujoco.MjModel.from_xml_string(
         '<mujoco><worldbody><geom name="pitch" type="plane" size="5 5 1"/></worldbody></mujoco>'
     )
     with pytest.raises(ValueError, match=BALL_FLOOR_PAIR_NAME):
-        apply_floor_profile(minimal, catalog.floors["new_lab_grass"])
+        _configure_floor_via_node(minimal)
 
 
 def test_rolling_distance_ordering_matches_measured_floors():
-    catalog = load_floor_catalog(FLOORS_CONFIG_PATH)
     model = _load_field_model("kid_field.xml", include_robots=False)
 
     distances = {}
     for floor_name in ("old_lab_grass", "new_lab_grass", "lab_carpet"):
-        apply_floor_profile(model, catalog.floors[floor_name])
+        _configure_floor_via_node(model, extra_args=["-p", f"floor.name:={floor_name}"])
         distances[floor_name] = _simulate_center_kick_distance(model, v0=1.5)
 
     assert distances["old_lab_grass"] < distances["new_lab_grass"] < distances["lab_carpet"]

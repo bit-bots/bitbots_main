@@ -5,7 +5,6 @@ from pathlib import Path
 
 import mujoco
 import numpy as np
-import yaml
 from ament_index_python.packages import get_package_share_directory
 from mujoco import viewer
 from rclpy.node import Node
@@ -19,9 +18,9 @@ from transforms3d.quaternions import qmult
 
 from bitbots_msgs.msg import JointCommand
 from bitbots_msgs.srv import MoveBall, SimulatorPush
-from bitbots_mujoco_sim.floor import apply_floor_profile, load_floor_catalog, resolve_floor_profile
+from bitbots_mujoco_sim.floor import configure_floor_from_node
 from bitbots_mujoco_sim.robot import Robot
-from bitbots_mujoco_sim.world import generate_world_xml
+from bitbots_mujoco_sim.world import generate_world_xml, load_field_config
 
 BALL_JOINT_NAME = "ball-root"
 
@@ -32,8 +31,6 @@ class Simulation(Node):
     def __init__(self):
         super().__init__("sim_interface")
         self.declare_parameter("world_file", "")
-        self.declare_parameter("floor", "")
-        self.declare_parameter("floors_config", "")
         self.declare_parameter("use_namespace", True)
         self.declare_parameter("web", False)
         self.declare_parameter("fieldname", "hsl_kid")
@@ -78,23 +75,17 @@ class Simulation(Node):
         self._rng = np.random.default_rng()
 
         self.model: mujoco.MjModel = mujoco.MjModel.from_xml_path(world_file)
-        floors_config = self.get_parameter("floors_config").get_parameter_value().string_value
-        floors_config_path = (
-            Path(floors_config) if floors_config else Path(self.package_path) / "config" / "floors.yaml"
-        )
-        floor_catalog = load_floor_catalog(floors_config_path)
-        floor_profile, floor_source = resolve_floor_profile(
-            floor_catalog,
-            floor=self.get_parameter("floor").get_parameter_value().string_value,
+        floor_name, floor_source = configure_floor_from_node(
+            self.model,
+            self,
             fieldname=self.get_parameter("fieldname").get_parameter_value().string_value,
+            sim_share_dir=self.package_path,
         )
-        apply_floor_profile(self.model, floor_profile)
-        self.floor_profile = floor_profile
         self.get_logger().info(
-            f"Using floor profile '{floor_profile.name}' (from {floor_source}): "
-            f"sliding={floor_profile.sliding_friction}, "
-            f"torsional={floor_profile.torsional_friction}, "
-            f"rolling={floor_profile.rolling_friction}"
+            f"Using floor profile '{floor_name}' (from {floor_source}): "
+            f"sliding={self.get_parameter('floor.sliding_friction').value}, "
+            f"torsional={self.get_parameter('floor.torsional_friction').value}, "
+            f"rolling={self.get_parameter('floor.rolling_friction').value}"
         )
         self._apply_jersey_overrides()
         self.data: mujoco.MjData = mujoco.MjData(self.model)
@@ -203,12 +194,7 @@ class Simulation(Node):
 
     def _generate_default_world(self) -> str:
         field_name = self.get_parameter("fieldname").get_parameter_value().string_value
-        blackboard_share = get_package_share_directory("bitbots_parameter_blackboard")
-        field_config_path = Path(blackboard_share) / "config" / "fields" / field_name / "config.yaml"
-        with open(field_config_path) as field_config_file:
-            field_config = yaml.safe_load(field_config_file)
-            field_size = field_config["parameter_blackboard"]["ros__parameters"]["field"]["size"]
-
+        field_size = load_field_config(field_name)["size"]
         return str(generate_world_xml((1, 0), self.package_path, "piplus", field_size["x"], field_size["y"]))
 
     def _find_robot_indices(self) -> list[int]:

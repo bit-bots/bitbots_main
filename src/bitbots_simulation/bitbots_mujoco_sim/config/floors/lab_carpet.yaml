@@ -1,0 +1,6 @@
+# Floor surface profile: lab_carpet (see README.txt for parameter descriptions and units).
+sliding_friction: 0.4
+torsional_friction: 0.01
+rolling_friction: 0.00099
+solref: [-5000.0, -20.0]
+solimp: [0.99, 0.999, 0.001, 0.5, 2.0]
