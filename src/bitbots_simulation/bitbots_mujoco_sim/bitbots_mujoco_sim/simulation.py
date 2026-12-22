@@ -732,20 +732,14 @@ class RobotSimulation:
             joint.position = command.positions[i]
 
     def publish_ros_joint_states_event(self) -> None:
-        pub = self.node_publishers["joint_states"]
-        if pub.get_subscription_count() == 0:
-            return
         js = self._js_msg
         js.header.stamp = self.simulation.time_message
         js.position = self.data.qpos[self._qpos_indices].tolist()
         js.velocity = self.data.qvel[self._dof_indices].tolist()
         js.effort = self.data.actuator_force[self._act_indices].tolist()
-        pub.publish(js)
+        self.node_publishers["joint_states"].publish(js)
 
     def publish_imu_event(self) -> None:
-        pub = self.node_publishers["imu"]
-        if pub.get_subscription_count() == 0:
-            return
         imu = self._imu_msg
         imu.header.stamp = self.simulation.time_message
 
@@ -767,28 +761,19 @@ class RobotSimulation:
         imu.orientation.x = float(orient[1])
         imu.orientation.y = float(orient[2])
         imu.orientation.z = float(orient[3])
-        pub.publish(imu)
+        self.node_publishers["imu"].publish(imu)
 
     def publish_camera_event(self) -> None:
         if not self.simulation.camera_active:
             return
 
-        cam_pub = self.node_publishers["camera_proc"]
-        info_pub = self.node_publishers["camera_info"]
-        has_img_sub = cam_pub.get_subscription_count() > 0
-        has_info_sub = info_pub.get_subscription_count() > 0
-        if not has_img_sub and not has_info_sub:
-            return
-
         stamp = self.simulation.time_message
-        if has_img_sub:
-            self._img_msg.header.stamp = stamp
-            self._img_msg.data = self.robot.camera.render()
-            cam_pub.publish(self._img_msg)
+        self._img_msg.header.stamp = stamp
+        self._img_msg.data = self.robot.camera.render()
+        self.node_publishers["camera_proc"].publish(self._img_msg)
 
-        if has_info_sub:
-            self._cam_info_msg.header.stamp = stamp
-            info_pub.publish(self._cam_info_msg)
+        self._cam_info_msg.header.stamp = stamp
+        self.node_publishers["camera_info"].publish(self._cam_info_msg)
 
     def simulator_push_callback(
         self, request: SimulatorPush.Request, response: SimulatorPush.Response

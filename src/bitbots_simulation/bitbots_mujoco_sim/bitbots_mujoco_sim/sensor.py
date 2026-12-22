@@ -54,20 +54,20 @@ class NoisySensor(Sensor):
         self.bias_stddev = bias_stddev
         self._rng = rng if rng is not None else np.random.default_rng()
         self._has_noise = gaussian_stddev > 0.0
-        self._has_bias = False
+        self._fixed_bias: np.ndarray | None = None
 
         self.reset_fixed_bias(fixed_bias)
 
     @property
-    def fixed_bias(self) -> np.ndarray:
-        """Gets the fixed bias sampled at simulation start."""
+    def fixed_bias(self) -> np.ndarray | None:
+        """Gets the fixed bias sampled at simulation start, or None if unbiased."""
         return self._fixed_bias
 
     @property
     def noisy_data(self) -> np.ndarray:
         """Gets the sensor reading with fixed bias and additive Gaussian noise."""
         value = self.data
-        if self._has_bias:
+        if self._fixed_bias is not None:
             value = value + self._fixed_bias
         if self._has_noise:
             value = value + self._rng.normal(scale=self.gaussian_stddev, size=self._dim)
@@ -76,14 +76,12 @@ class NoisySensor(Sensor):
     def reset_fixed_bias(self, fixed_bias: np.ndarray | None = None) -> None:
         """Resets the fixed bias for this sensor."""
         if fixed_bias is not None:
-            self._fixed_bias = np.asarray(fixed_bias, dtype=float)
-            self._has_bias = bool(np.any(self._fixed_bias != 0.0))
+            bias = np.asarray(fixed_bias, dtype=float)
+            self._fixed_bias = bias if np.any(bias != 0.0) else None
         elif self.bias_stddev > 0:
             self._fixed_bias = self._rng.normal(scale=self.bias_stddev, size=self._dim)
-            self._has_bias = True
         else:
-            self._fixed_bias = np.zeros(self._dim, dtype=float)
-            self._has_bias = False
+            self._fixed_bias = None
 
 
 _IDENTITY_QUAT = np.array([1.0, 0.0, 0.0, 0.0], dtype=float)
@@ -94,7 +92,7 @@ class QuaternionNoisySensor(NoisySensor):
 
     @property
     def noisy_data(self) -> np.ndarray:
-        if not self._has_noise and not self._has_bias:
+        if not self._has_noise and self._fixed_bias is None:
             data = self.data
             if data[0] == 0.0 and data[1] == 0.0 and data[2] == 0.0 and data[3] == 0.0:
                 return _IDENTITY_QUAT
