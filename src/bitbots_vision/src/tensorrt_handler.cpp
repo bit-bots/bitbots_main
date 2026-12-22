@@ -449,7 +449,14 @@ void TensorRtHandler::reconfigure(const RfdetrConfig& cfg) { cfg_ = cfg; }
 void TensorRtHandler::set_image(const cv::Mat& bgr_image) {
   det_results_.clear();
   line_mask_result_ = cv::Mat();
-  preprocess(bgr_image);
+  preprocess(bgr_image, false);
+  prediction_is_fresh_ = false;
+}
+
+void TensorRtHandler::set_rgb_image(const cv::Mat& rgb_image) {
+  det_results_.clear();
+  line_mask_result_ = cv::Mat();
+  preprocess(rgb_image, true);
   prediction_is_fresh_ = false;
 }
 
@@ -478,10 +485,10 @@ const std::vector<std::string>& TensorRtHandler::detection_class_names() const {
 // Preprocessing (shared, backend-agnostic implementation)
 // ---------------------------------------------------------------------------
 
-void TensorRtHandler::preprocess(const cv::Mat& bgr_image) {
-  orig_h_ = bgr_image.rows;
-  orig_w_ = bgr_image.cols;
-  const std::vector<float> input = processing::preprocess_image_rfdetr(bgr_image, net_h_, net_w_);
+void TensorRtHandler::preprocess(const cv::Mat& image, bool is_rgb) {
+  orig_h_ = image.rows;
+  orig_w_ = image.cols;
+  const std::vector<float> input = processing::preprocess_image_rfdetr(image, net_h_, net_w_, is_rgb);
   std::memcpy(h_input_, input.data(), input_size_ * sizeof(float));
 }
 
