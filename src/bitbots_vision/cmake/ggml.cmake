@@ -35,3 +35,9 @@ foreach(target ggml ggml-base ggml-cpu ggml-vulkan)
     target_include_directories(${target} SYSTEM INTERFACE ${directories})
   endif()
 endforeach()
+
+# A function of the Vulkan backend is too large for the tracking of variables in
+# the debug information. GCC would print a note and compile it a second time.
+target_compile_options(
+  ggml-vulkan
+  PRIVATE $<$<COMPILE_LANG_AND_ID:CXX,GNU>:-fno-var-tracking-assignments>)
