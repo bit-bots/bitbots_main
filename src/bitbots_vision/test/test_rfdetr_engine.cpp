@@ -27,6 +27,7 @@ class ModelWriter {
   static constexpr int kDim = 64;  // Encoder
   static constexpr int kHeads = 2;
   static constexpr int kDecoderDim = 128;
+  static constexpr int kFeedForwardDim = 1024;  // Large enough to split the inputs on devices with many cores
   static constexpr int kGrid = 12;
   static constexpr int kPatch = 16;
   static constexpr int kWindows = 2;
@@ -183,8 +184,8 @@ class ModelWriter {
       linear(layer + "cross.weights", kDecoderDim, 4 * 2);
       linear(layer + "cross.v", kDecoderDim, kDecoderDim);
       linear(layer + "cross.out", kDecoderDim, kDecoderDim);
-      linear(layer + "fc1", kDecoderDim, kDecoderDim * 4);
-      linear(layer + "fc2", kDecoderDim * 4, kDecoderDim);
+      linear(layer + "fc1", kDecoderDim, kFeedForwardDim);
+      linear(layer + "fc2", kFeedForwardDim, kDecoderDim);
       for (int j = 1; j <= 3; ++j) {
         norm(layer + "norm" + std::to_string(j), kDecoderDim);
       }

@@ -5,6 +5,9 @@
 //
 // A workgroup computes a block of the output. The speed is mostly limited by the memory bandwidth, so the inputs are staged
 // in shared memory, where they are used by all invocations.
+//
+// With SPLIT, the input columns are also distributed among multiple parts of the workgroup, whose results are added. This
+// is faster if there are not enough workgroups to utilize the device, but it needs more shared memory.
 #include "common.glsl"
 
 layout(constant_id = 0) const uint LOCAL_SIZE = 32;
@@ -23,6 +26,7 @@ layout(constant_id = 12) const uint ROWS = 32;        // Number of output rows
 layout(constant_id = 13) const uint CHUNK = 16;       // Number of staged columns
 layout(constant_id = 14) const uint TILES_M = 2;      // Tiles per subgroup, only used with cooperative matrices
 layout(constant_id = 15) const uint TILES_N = 2;
+layout(constant_id = 16) const uint PARTS = 1;        // Only used if SPLIT is defined, see below
 
 layout(local_size_x_id = 0) in;
 
@@ -42,11 +46,19 @@ layout(binding = 3) writeonly buffer Out4 { f16vec4 result4[]; };
 
 #ifdef COOPMAT
 // Two buffers, one is filled while the other one is used
-shared float16_t stage_w[2 * BLOCK_M * CHUNK];
-shared float16_t stage_x[2 * BLOCK_N * CHUNK];
-shared float stage_position[256];
-#define STORE(array, i, value) { const f16vec4 v4 = value; array[(i) * 4] = v4.x; array[(i) * 4 + 1] = v4.y; array[(i) * 4 + 2] = v4.z; array[(i) * 4 + 3] = v4.w; }
+shared float16_t stage_w[PARTS * 2 * BLOCK_M * CHUNK];
+shared float16_t stage_x[PARTS * 2 * BLOCK_N * CHUNK];
+#ifdef SPLIT
+shared float partial[PARTS * BLOCK_M * BLOCK_N];  // [part][row][output]
 #else
+shared float stage_position[256];
+#endif
+#define STORE(array, i, value) { const f16vec4 v4 = value; array[(i) * 4] = v4.x; array[(i) * 4 + 1] = v4.y; array[(i) * 4 + 2] = v4.z; array[(i) * 4 + 3] = v4.w; }
+const uint PART_SIZE = LOCAL_SIZE / PARTS;
+#define PART_ID ((gl_SubgroupID * gl_SubgroupSize + gl_SubgroupInvocationID) % PART_SIZE)
+#else
+#define PART_SIZE LOCAL_SIZE
+#define PART_ID gl_LocalInvocationIndex
 shared real4 stage_w[2 * BLOCK_M * CHUNK / 4];
 shared real4 stage_x[2 * BLOCK_N * CHUNK / 4];
 #define STORE(array, i, value) array[i] = value;
@@ -63,11 +75,11 @@ uint x_position(uint n, uint k) {
 }
 
 void stage_inputs(uint m0, uint n0, uint k, uint buf) {
-    [[unroll]] for (uint i = gl_LocalInvocationIndex; i < BLOCK_M * CHUNK / 4; i += LOCAL_SIZE) {
+    [[unroll]] for (uint i = PART_ID; i < BLOCK_M * CHUNK / 4; i += PART_SIZE) {
         const uint column = k + i % (CHUNK / 4) * 4;
         STORE(stage_w, buf * (BLOCK_M * CHUNK / 4) + i, real4(weight[((m0 + i / (CHUNK / 4)) * K + column) / 4]));
     }
-    [[unroll]] for (uint i = gl_LocalInvocationIndex; i < BLOCK_N * CHUNK / 4; i += LOCAL_SIZE) {
+    [[unroll]] for (uint i = PART_ID; i < BLOCK_N * CHUNK / 4; i += PART_SIZE) {
         const uint n = n0 + i / (CHUNK / 4);
         const uint column = k + i % (CHUNK / 4) * 4;
         real4 v = real4(x[x_position(n, column) / 4]);
@@ -112,9 +124,12 @@ void main() {
 #ifdef COOPMAT
     const uint TILES = TILES_M * TILES_N;
     const uint SUBGROUPS_M = BLOCK_M / (TILES_M * 16);
+    const uint SUBGROUPS = SUBGROUPS_M * BLOCK_N / (TILES_N * 16);
+    const uint part = gl_SubgroupID / SUBGROUPS;
     const uint own_m = gl_SubgroupID % SUBGROUPS_M * TILES_M * 16;
-    const uint own_n = gl_SubgroupID / SUBGROUPS_M * TILES_N * 16;
+    const uint own_n = gl_SubgroupID % SUBGROUPS / SUBGROUPS_M * TILES_N * 16;
 
+#ifndef SPLIT
     // The assignment of matrix components to invocations is up to the driver. Load a matrix of positions to query it.
     // It can differ between matrix types, so this has to be the same type as the result.
     for (uint i = id; i < 256; i += LOCAL_SIZE) {
@@ -123,17 +138,19 @@ void main() {
     barrier();
     mat_acc positions;
     load_cols(positions, stage_position, 0, 16);
+#endif
 
     mat_acc acc[TILES];
     [[unroll]] for (uint i = 0; i < TILES; i++) {
         acc[i] = mat_acc(0.0);
     }
-    stage_inputs(m0, n0, 0, 0);
-    [[dont_unroll]] for (uint k = 0; k < K; k += CHUNK) {
-        const uint buf = k / CHUNK % 2;
+    const uint STEP = PARTS * CHUNK;
+    stage_inputs(m0, n0, part * CHUNK, part * 2);
+    [[dont_unroll]] for (uint k = 0; k < K; k += STEP) {
+        const uint buf = part * 2 + k / STEP % 2;
         barrier();
-        if (k + CHUNK < K) {
-            stage_inputs(m0, n0, k + CHUNK, 1 - buf);
+        if (k + STEP < K) {
+            stage_inputs(m0, n0, k + STEP + part * CHUNK, part * 2 + 1 - k / STEP % 2);
         }
         [[unroll]] for (uint c = 0; c < CHUNK; c += 16) {
             mat_a w[TILES_M];
@@ -149,6 +166,23 @@ void main() {
             }
         }
     }
+#ifdef SPLIT
+    [[unroll]] for (uint t = 0; t < TILES; t++) {
+        const uint row = part * BLOCK_N + own_n + t / TILES_M * 16;
+        store_cols(acc[t], partial, row * BLOCK_M + own_m + t % TILES_M * 16, BLOCK_M);
+    }
+    barrier();
+    [[unroll]] for (uint i = id; i < BLOCK_M * BLOCK_N / 4; i += LOCAL_SIZE) {
+        vec4 sum = vec4(0.0);
+        [[unroll]] for (uint p = 0; p < PARTS; p++) {
+            const uint o = p * BLOCK_M * BLOCK_N + i * 4;
+            sum += vec4(partial[o], partial[o + 1], partial[o + 2], partial[o + 3]);
+        }
+        const uint m = m0 + i * 4 % BLOCK_M;
+        const uint n = n0 + i * 4 / BLOCK_M;
+        result4[(n * STRIDE_OUT + m) / 4] = f16vec4(finish(sum, m + uvec4(0, 1, 2, 3), uvec4(n)));
+    }
+#else
     [[unroll]] for (uint t = 0; t < TILES; t++) {
         const uint m = m0 + own_m + t % TILES_M * 16;
         const uint n = n0 + own_n + t / TILES_M * 16;
@@ -164,6 +198,7 @@ void main() {
             result[position.w] = v.w;
         }
     }
+#endif
 #else
     // Every invocation computes a cell of 8x8 outputs. This is limited by the bandwidth of the shared memory, which is
     // utilized best by large cells.

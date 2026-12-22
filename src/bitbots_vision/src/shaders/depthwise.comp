@@ -1,11 +1,11 @@
 #version 460
-// Depthwise 3x3 convolution followed by a layer normalization. A workgroup computes a single pixel.
+// Depthwise 3x3 convolution followed by a layer normalization. A workgroup computes a block of 4x4 pixels, which share most
+// of their inputs. Every invocation processes four channels of all pixels.
 #include "common.glsl"
 
-layout(constant_id = 0) const uint LOCAL_SIZE = 32;
-layout(constant_id = 1) const uint CHANNELS = 256;
-layout(constant_id = 2) const uint SIZE = 96;
-layout(constant_id = 3) const float EPS = 1e-6;
+layout(constant_id = 0) const uint LOCAL_SIZE = 64;  // A quarter of the channels
+layout(constant_id = 1) const uint SIZE = 96;
+layout(constant_id = 2) const float EPS = 1e-6;
 
 layout(local_size_x_id = 0) in;
 
@@ -16,53 +16,67 @@ layout(binding = 3) readonly buffer Weight { vec4 weight[]; };
 layout(binding = 4) readonly buffer Bias { vec4 bias[]; };
 layout(binding = 5) writeonly buffer Out { f16vec4 result[]; };
 
-const uint COUNT = CHANNELS / 4;
-const uint PER_INVOCATION = COUNT / LOCAL_SIZE;
+const uint BLOCK = 4;
+const uint COUNT = LOCAL_SIZE;
 
-shared vec2 partial[LOCAL_SIZE];
+shared mat4 partial[LOCAL_SIZE];
+
+// Sums of the values of all invocations, the components belong to the pixels
+mat4 workgroup_sum(mat4 value) {
+    [[unroll]] for (uint i = 0; i < BLOCK; i++) {
+        partial[gl_SubgroupID][i] = subgroupAdd(value[i]);
+    }
+    barrier();
+    mat4 sum = mat4(0.0);
+    for (uint i = 0; i < gl_NumSubgroups; i++) {
+        sum += partial[i];
+    }
+    barrier();
+    return sum;
+}
 
 void main() {
-    const ivec2 center = ivec2(gl_WorkGroupID.xy);
-    const uint id = gl_LocalInvocationIndex;
-    vec4 v[PER_INVOCATION];
-    [[unroll]] for (uint i = 0; i < PER_INVOCATION; i++) {
-        v[i] = kernel_bias[id + i * LOCAL_SIZE];
+    const ivec2 corner = ivec2(gl_WorkGroupID.xy * BLOCK);
+    const uint c = gl_LocalInvocationIndex;
+
+    vec4 taps[9];
+    [[unroll]] for (uint i = 0; i < 9; i++) {
+        taps[i] = kernel[i * COUNT + c];
     }
-    [[unroll]] for (int tap = 0; tap < 9; tap++) {
-        const ivec2 p = center + ivec2(tap % 3, tap / 3) - 1;
-        if (all(greaterThanEqual(p, ivec2(0))) && all(lessThan(p, ivec2(SIZE)))) {
-            [[unroll]] for (uint i = 0; i < PER_INVOCATION; i++) {
-                const uint c = id + i * LOCAL_SIZE;
-                v[i] += vec4(x[(uint(p.y) * SIZE + uint(p.x)) * COUNT + c]) * kernel[uint(tap) * COUNT + c];
+    vec4 v[BLOCK * BLOCK];
+    [[unroll]] for (uint i = 0; i < BLOCK * BLOCK; i++) {
+        v[i] = kernel_bias[c];
+    }
+    // Add every input to all pixels in its neighborhood
+    [[unroll]] for (int y = -1; y <= int(BLOCK); y++) {
+        [[unroll]] for (int px = -1; px <= int(BLOCK); px++) {
+            const ivec2 p = corner + ivec2(px, y);
+            const bool inside = all(greaterThanEqual(p, ivec2(0))) && all(lessThan(p, ivec2(SIZE)));
+            const vec4 value = inside ? vec4(x[(uint(p.y) * SIZE + uint(p.x)) * COUNT + c]) : vec4(0.0);
+            [[unroll]] for (int dy = -1; dy <= 1; dy++) {
+                [[unroll]] for (int dx = -1; dx <= 1; dx++) {
+                    const ivec2 target = ivec2(px + dx, y + dy);
+                    if (target.x >= 0 && target.x < int(BLOCK) && target.y >= 0 && target.y < int(BLOCK)) {
+                        v[target.y * int(BLOCK) + target.x] += value * taps[(1 - dy) * 3 + 1 - dx];
+                    }
+                }
             }
         }
     }
 
-    float sum = 0.0;
-    [[unroll]] for (uint i = 0; i < PER_INVOCATION; i++) {
-        sum += dot(v[i], vec4(1.0));
+    mat4 sums;
+    [[unroll]] for (uint i = 0; i < BLOCK * BLOCK; i++) {
+        sums[i / BLOCK][i % BLOCK] = dot(v[i], vec4(1.0));
     }
-    partial[gl_SubgroupID].x = subgroupAdd(sum);
-    barrier();
-    float mean = 0.0;
-    for (uint i = 0; i < gl_NumSubgroups; i++) {
-        mean += partial[i].x;
+    const mat4 mean = workgroup_sum(sums) / float(COUNT * 4);
+    [[unroll]] for (uint i = 0; i < BLOCK * BLOCK; i++) {
+        v[i] -= mean[i / BLOCK][i % BLOCK];
+        sums[i / BLOCK][i % BLOCK] = dot(v[i], v[i]);
     }
-    mean /= CHANNELS;
-    sum = 0.0;
-    [[unroll]] for (uint i = 0; i < PER_INVOCATION; i++) {
-        v[i] -= mean;
-        sum += dot(v[i], v[i]);
-    }
-    partial[gl_SubgroupID].y = subgroupAdd(sum);
-    barrier();
-    float variance = 0.0;
-    for (uint i = 0; i < gl_NumSubgroups; i++) {
-        variance += partial[i].y;
-    }
-    const float factor = inversesqrt(variance / CHANNELS + EPS);
-    [[unroll]] for (uint i = 0; i < PER_INVOCATION; i++) {
-        const uint c = id + i * LOCAL_SIZE;
-        result[(uint(center.y) * SIZE + uint(center.x)) * COUNT + c] = f16vec4(round_half(v[i] * factor * weight[c] + bias[c]));
+    const mat4 variance = workgroup_sum(sums) / float(COUNT * 4);
+    [[unroll]] for (uint i = 0; i < BLOCK * BLOCK; i++) {
+        const float factor = inversesqrt(variance[i / BLOCK][i % BLOCK] + EPS);
+        const uvec2 p = uvec2(corner) + uvec2(i % BLOCK, i / BLOCK);
+        result[(p.y * SIZE + p.x) * COUNT + c] = f16vec4(round_half(v[i] * factor * weight[c] + bias[c]));
     }
 }

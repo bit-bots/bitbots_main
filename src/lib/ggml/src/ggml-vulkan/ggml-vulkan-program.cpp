@@ -84,6 +84,7 @@ void ggml_backend_vk_get_device_caps(ggml_backend_t backend, ggml_vk_device_caps
     caps->subgroup_max_size         = device->subgroup_size_control ? device->subgroup_max_size : device->subgroup_size;
     caps->max_workgroup_invocations = device->properties.limits.maxComputeWorkGroupInvocations;
     caps->max_shared_memory         = device->properties.limits.maxComputeSharedMemorySize;
+    caps->shader_cores              = device->shader_core_count;
 
     if (device->coopmat_nv) {
         auto get_properties = (PFN_vkGetPhysicalDeviceCooperativeMatrixPropertiesNV)

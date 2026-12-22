@@ -30,7 +30,7 @@ GGML_BACKEND_API ggml_backend_reg_t ggml_backend_vk_reg(void);
 // replayed with a single submission per evaluation. The nodes of the graph must be GGML_OP_CUSTOM nodes that were created
 // with ggml_vk_kernel_node, or views. The sources are bound to the bindings 0..n-1 and the node itself to binding n.
 
-#define GGML_VK_KERNEL_MAX_SPEC 16
+#define GGML_VK_KERNEL_MAX_SPEC 24
 #define GGML_VK_KERNEL_MAX_PUSH 128
 
 struct ggml_vk_kernel {
@@ -56,6 +56,7 @@ struct ggml_vk_device_caps {
     uint32_t subgroup_max_size;
     uint32_t max_workgroup_invocations;
     uint32_t max_shared_memory;
+    uint32_t shader_cores;       // 0 if unknown
 };
 
 typedef struct ggml_vk_program * ggml_vk_program_t;

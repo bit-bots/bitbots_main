@@ -53,6 +53,9 @@ foreach(extension KHR NV)
   add_shader(linear_${suffix} linear -DCOOPMAT_${extension})
   add_shader(linear_extra_${suffix} linear -DCOOPMAT_${extension}
              -DEXTRA_INPUTS)
+  add_shader(linear_split_${suffix} linear -DCOOPMAT_${extension} -DSPLIT)
+  add_shader(linear_extra_split_${suffix} linear -DCOOPMAT_${extension}
+             -DEXTRA_INPUTS -DSPLIT)
   add_shader(attention_${suffix} attention -DCOOPMAT_${extension})
 endforeach()
 
