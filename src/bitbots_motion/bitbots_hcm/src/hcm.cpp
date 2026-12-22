@@ -263,11 +263,11 @@ int main(int argc, char** argv) {
   std::thread thread_obj(thread_spin, exec);
 
   auto last_time = node->get_clock()->now();
-  const rclcpp::Duration tick_period = rclcpp::Duration::from_seconds(1.0 / 100.0);
+  rclcpp::Rate rate(100.0, node->get_clock());
   while (rclcpp::ok()) {
     // Pace on the node's clock (sim time in simulation, wall time on hardware)
-    // without a 1 ms busy-polling loop.
-    node->get_clock()->sleep_for(tick_period);
+    // without a 1 ms busy-polling loop, accounting for tick() execution time.
+    rate.sleep();
     if (!rclcpp::ok()) {
       break;
     }
