@@ -5,9 +5,7 @@
 
 namespace bitbots_vision {
 
-/// Configuration shared by every RF-DETR inference backend (ONNX Runtime,
-/// TensorRT, ...), so callers can build one config and hand it to whichever
-/// backend was compiled in.
+/// Thresholds that are applied to the results of the RF-DETR model.
 struct RfdetrConfig {
   /// Per-class-name softmax-confidence thresholds (e.g. "ball" -> 0.98).
   /// Classes not present here fall back to `default_conf_threshold`.

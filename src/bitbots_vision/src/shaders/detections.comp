@@ -1,0 +1,34 @@
+#version 460
+// Writes the final boxes [queries][4], followed by the class scores [queries][classes]
+#include "common.glsl"
+
+layout(constant_id = 0) const uint LOCAL_SIZE = 32;
+layout(constant_id = 1) const uint QUERIES = 300;
+layout(constant_id = 2) const uint CLASSES = 5;
+layout(constant_id = 3) const uint STRIDE_IN = 16;
+layout(constant_id = 4) const uint STRIDE_REFERENCE = 260;  // In units of float
+
+layout(local_size_x_id = 0) in;
+
+layout(binding = 0) readonly buffer Delta { f16vec4 delta[]; };
+layout(binding = 1) readonly buffer Scores { float16_t scores[]; };
+layout(binding = 2) readonly buffer Reference { float reference[]; };
+layout(binding = 3) writeonly buffer Out { float result[]; };
+
+void main() {
+    const uint query = gl_GlobalInvocationID.x;
+    if (query >= QUERIES) {
+        return;
+    }
+    const uint box = (query + 1) * STRIDE_REFERENCE - 4;
+    const vec2 center = vec2(reference[box], reference[box + 1]);
+    const vec2 size = vec2(reference[box + 2], reference[box + 3]);
+    const vec4 d = vec4(delta[query * (STRIDE_IN / 4)]);
+    const vec4 decoded = vec4(d.xy * size + center, exp(d.zw) * size);
+    [[unroll]] for (uint i = 0; i < 4; i++) {
+        result[query * 4 + i] = decoded[i];
+    }
+    [[unroll]] for (uint i = 0; i < CLASSES; i++) {
+        result[QUERIES * 4 + query * CLASSES + i] = float(scores[query * STRIDE_IN + i]);
+    }
+}

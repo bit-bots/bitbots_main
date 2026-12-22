@@ -11,58 +11,70 @@ using namespace bitbots_vision::processing;
 using bitbots_vision::Candidate;
 
 // ===========================================================================
-// preprocess_image_rfdetr
+// PatchPreprocessor
 // ===========================================================================
 
-TEST(PreprocessImageRfdetr, OutputSizeIsNetHxNetW) {
-  cv::Mat bgr(100, 100, CV_8UC3, cv::Scalar(128, 64, 32));
-  auto tensor = preprocess_image_rfdetr(bgr, 384, 384);
-  EXPECT_EQ(static_cast<int>(tensor.size()), 3 * 384 * 384);
+namespace {
+
+constexpr float kMean[3] = {0.485f, 0.456f, 0.406f};
+constexpr float kStd[3] = {0.229f, 0.224f, 0.225f};
+constexpr uint16_t kUntouched = 0x1234;
+
+/// Runs the preprocessing and returns the rows [tokens][values] as full precision floats
+std::vector<float> preprocess(const cv::Mat& bgr, int image_size, int patch_size, int windows) {
+  const int patches = image_size / patch_size;
+  const int rows = patches * patches + windows * windows;
+  cv::Mat half(rows, patch_size * patch_size * 3, CV_16U, cv::Scalar(kUntouched));
+  PatchPreprocessor(image_size, patch_size, windows).write_patches(bgr, half.ptr<uint16_t>());
+  cv::Mat full;
+  cv::Mat(rows, half.cols, CV_16F, half.data).convertTo(full, CV_32F);
+  return {full.begin<float>(), full.end<float>()};
 }
 
-TEST(PreprocessImageRfdetr, DirectResize_NonSquareInput_NoBlackBorders) {
-  // A solid-colour non-square image should stay solid-colour after
-  // preprocessing — unlike YOEO, RF-DETR uses a direct resize with no
-  // aspect-ratio padding, so there must be no black (zero) border pixels.
-  cv::Mat bgr(100, 200, CV_8UC3, cv::Scalar(200, 200, 200));
-  auto tensor = preprocess_image_rfdetr(bgr, 32, 32);
+}  // namespace
 
-  // A padded border would introduce pixels normalized towards the
-  // BGR2RGB(0,0,0) ImageNet-normalized value, i.e. -mean/std, which is very
-  // different (very negative) from the solid grey value's normalized result.
-  // Every value should be close to the single expected normalized value per
-  // channel since the whole image is solid colour.
-  const float expected[3] = {
-      (200.f / 255.f - 0.485f) / 0.229f,  // R
-      (200.f / 255.f - 0.456f) / 0.224f,  // G
-      (200.f / 255.f - 0.406f) / 0.225f,  // B
-  };
-  const int hw = 32 * 32;
-  for (int c = 0; c < 3; ++c) {
-    for (int i = 0; i < hw; ++i) {
-      EXPECT_NEAR(tensor[c * hw + i], expected[c], 1e-2f);
+TEST(PatchPreprocessor, NormalizesAndConvertsToRgb) {
+  // The resize ignores the aspect ratio, so there must not be a border
+  const cv::Mat bgr(100, 200, CV_8UC3, cv::Scalar(0, 128, 255));
+  const auto values = preprocess(bgr, 32, 16, 1);
+  const int row = 16 * 16 * 3;
+  ASSERT_EQ(values.size(), static_cast<size_t>(5 * row));
+  const float rgb[3] = {1.0f, 128.0f / 255.0f, 0.0f};
+  for (size_t i = row; i < values.size(); ++i) {
+    ASSERT_NEAR(values[i], (rgb[i % 3] - kMean[i % 3]) / kStd[i % 3], 2e-3f);
+  }
+}
+
+TEST(PatchPreprocessor, OrdersPixelsByWindowPatchAndLine) {
+  // 8x8 pixels, which consist of 2x2 windows of 2x2 patches of 2x2 pixels. The red channel identifies the pixel.
+  cv::Mat bgr(8, 8, CV_8UC3);
+  for (int y = 0; y < 8; ++y) {
+    for (int x = 0; x < 8; ++x) {
+      bgr.at<cv::Vec3b>(y, x) = cv::Vec3b(0, 0, static_cast<uint8_t>(y * 8 + x));
     }
   }
+  const auto values = preprocess(bgr, 8, 2, 2);
+  const auto pixel = [&](int window, int patch, int index) {
+    const float value = values[((window * 5 + 1 + patch) * 4 + index) * 3];
+    return static_cast<int>(std::lround((value * kStd[0] + kMean[0]) * 255.0f));
+  };
+  EXPECT_EQ(pixel(0, 0, 0), 0);
+  EXPECT_EQ(pixel(0, 0, 1), 1);   // Next column
+  EXPECT_EQ(pixel(0, 0, 2), 8);   // Next line
+  EXPECT_EQ(pixel(0, 1, 0), 2);   // Next patch
+  EXPECT_EQ(pixel(0, 2, 0), 16);  // Next row of patches
+  EXPECT_EQ(pixel(1, 0, 0), 4);   // Next window
+  EXPECT_EQ(pixel(2, 0, 0), 32);  // Next row of windows
+  EXPECT_EQ(pixel(3, 3, 3), 63);  // Last pixel
 }
 
-TEST(PreprocessImageRfdetr, ImageNetNormalization_KnownColor) {
-  // BGR = (0, 128, 255) -> RGB = (255, 128, 0)
-  cv::Mat bgr(2, 2, CV_8UC3, cv::Scalar(0, 128, 255));
-  auto tensor = preprocess_image_rfdetr(bgr, 2, 2);
-
-  const float r = 1.f;  // 255.f / 255.f
-  const float g = 128.f / 255.f;
-  const float b = 0.f / 255.f;
-  const float expected_r = (r - 0.485f) / 0.229f;
-  const float expected_g = (g - 0.456f) / 0.224f;
-  const float expected_b = (b - 0.406f) / 0.225f;
-
-  ASSERT_EQ(static_cast<int>(tensor.size()), 3 * 4);
-  for (int px = 0; px < 4; ++px) {
-    EXPECT_NEAR(tensor[0 * 4 + px], expected_r, 1e-2f);
-    EXPECT_NEAR(tensor[1 * 4 + px], expected_g, 1e-2f);
-    EXPECT_NEAR(tensor[2 * 4 + px], expected_b, 1e-2f);
+TEST(PatchPreprocessor, DoesNotModifyClassTokens) {
+  std::vector<uint16_t> rows(5 * 16 * 16 * 3, kUntouched);
+  PatchPreprocessor(32, 16, 1).write_patches(cv::Mat(32, 32, CV_8UC3, cv::Scalar(9, 9, 9)), rows.data());
+  for (int i = 0; i < 16 * 16 * 3; ++i) {
+    ASSERT_EQ(rows[i], kUntouched);
   }
+  EXPECT_NE(rows[16 * 16 * 3], kUntouched);
 }
 
 // ===========================================================================
@@ -279,47 +291,4 @@ TEST(SuppressCandidates, ClampsAtImageBorder_NoCrash) {
 
   EXPECT_NO_THROW(suppress_candidates(mask, candidates, 5));
   EXPECT_EQ(mask.at<uint8_t>(0, 0), 0);
-}
-
-// ===========================================================================
-// Model I/O shape contract
-// ===========================================================================
-
-TEST(CheckInputShape, AcceptsExpectedAndDynamicDims) {
-  EXPECT_FALSE(check_input_shape({1, 3, 384, 384}).has_value());
-  EXPECT_FALSE(check_input_shape({-1, 3, -1, -1}).has_value());
-}
-
-TEST(CheckInputShape, RejectsWrongRankBatchChannelsOrZeroDims) {
-  EXPECT_TRUE(check_input_shape({1, 3, 384}).has_value());
-  EXPECT_TRUE(check_input_shape({2, 3, 384, 384}).has_value());
-  EXPECT_TRUE(check_input_shape({1, 1, 384, 384}).has_value());
-  EXPECT_TRUE(check_input_shape({1, 3, 0, 384}).has_value());
-}
-
-TEST(CheckDetectionOutputShapes, AcceptsMatchingQueryCounts) {
-  EXPECT_FALSE(check_detection_output_shapes({1, 300, 4}, {1, 300, 5}).has_value());
-  EXPECT_FALSE(check_detection_output_shapes({1, -1, 4}, {1, 300, 5}).has_value());
-}
-
-TEST(CheckDetectionOutputShapes, RejectsMismatchedQueryCounts) {
-  // Postprocessing would read past the end of `labels` here.
-  EXPECT_TRUE(check_detection_output_shapes({1, 100, 4}, {1, 50, 5}).has_value());
-}
-
-TEST(CheckDetectionOutputShapes, RejectsWrongRankBatchOrBoxSize) {
-  EXPECT_TRUE(check_detection_output_shapes({300, 4}, {1, 300, 5}).has_value());
-  EXPECT_TRUE(check_detection_output_shapes({2, 300, 4}, {2, 300, 5}).has_value());
-  EXPECT_TRUE(check_detection_output_shapes({1, 300, 4}, {2, 300, 5}).has_value());
-  EXPECT_TRUE(check_detection_output_shapes({1, 300, 5}, {1, 300, 5}).has_value());
-}
-
-TEST(CheckLineMaskOutputShape, AcceptsSingleBatchSingleChannel) {
-  EXPECT_FALSE(check_line_mask_output_shape({1, 1, 96, 96}).has_value());
-}
-
-TEST(CheckLineMaskOutputShape, RejectsExtraPlanesOrWrongRank) {
-  EXPECT_TRUE(check_line_mask_output_shape({1, 2, 96, 96}).has_value());
-  EXPECT_TRUE(check_line_mask_output_shape({2, 1, 96, 96}).has_value());
-  EXPECT_TRUE(check_line_mask_output_shape({1, 96, 96}).has_value());
 }

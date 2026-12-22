@@ -1,0 +1,56 @@
+#version 460
+// Samples the values of the deformable cross attention. A workgroup computes a single query.
+#include "common.glsl"
+
+layout(constant_id = 0) const uint LOCAL_SIZE = 32;
+layout(constant_id = 1) const uint HEADS = 16;
+layout(constant_id = 2) const uint POINTS = 2;
+layout(constant_id = 3) const uint CHANNELS = 256;
+layout(constant_id = 4) const uint GRID = 24;
+layout(constant_id = 5) const uint STRIDE_SAMPLING = 96;
+layout(constant_id = 6) const uint STRIDE_REFERENCE = 260;  // In units of float
+
+layout(local_size_x_id = 0) in;
+
+// Offsets of all points [heads][points][2], followed by their weights [heads][points] before the softmax
+layout(binding = 0) readonly buffer Sampling { float16_t sampling[]; };
+layout(binding = 1) readonly buffer Reference { float reference[]; };
+layout(binding = 2) readonly buffer Values { f16vec4 values[]; };
+layout(binding = 3) writeonly buffer Out { f16vec4 result[]; };
+
+vec4 value(ivec2 p, uint channel) {
+    const bool inside = all(greaterThanEqual(p, ivec2(0))) && all(lessThan(p, ivec2(GRID)));
+    return inside ? vec4(values[(uint(p.y) * GRID + uint(p.x)) * (CHANNELS / 4) + channel]) : vec4(0.0);
+}
+
+void main() {
+    const uint query = gl_WorkGroupID.x;
+    const uint box = (query + 1) * STRIDE_REFERENCE - 4;
+    const vec2 center = vec2(reference[box], reference[box + 1]);
+    const vec2 size = vec2(reference[box + 2], reference[box + 3]);
+
+    for (uint c = gl_LocalInvocationIndex; c < CHANNELS / 4; c += LOCAL_SIZE) {
+        const uint head = c / (CHANNELS / 4 / HEADS);
+        const uint row = query * STRIDE_SAMPLING;
+        const uint weights = row + HEADS * POINTS * 2 + head * POINTS;
+        float largest = -1e30;
+        [[unroll]] for (uint p = 0; p < POINTS; p++) {
+            largest = max(largest, float(sampling[weights + p]));
+        }
+        vec4 sum = vec4(0.0);
+        float total = 0.0;
+        [[unroll]] for (uint p = 0; p < POINTS; p++) {
+            const uint offset = row + (head * POINTS + p) * 2;
+            const vec2 delta = vec2(float(sampling[offset]), float(sampling[offset + 1])) * size * (0.5 / POINTS);
+            const vec2 position = (center + delta) * GRID - 0.5;
+            const vec2 corner = floor(position);
+            const vec2 f = position - corner;
+            const ivec2 i = ivec2(clamp(corner, -2.0, float(GRID)));
+            const float weight = exp(float(sampling[weights + p]) - largest);
+            total += weight;
+            sum += weight * mix(mix(value(i, c), value(i + ivec2(1, 0), c), f.x),
+                                mix(value(i + ivec2(0, 1), c), value(i + ivec2(1, 1), c), f.x), f.y);
+        }
+        result[query * (CHANNELS / 4) + c] = f16vec4(round_half(sum / total));
+    }
+}
