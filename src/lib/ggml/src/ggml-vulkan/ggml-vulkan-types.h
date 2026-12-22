@@ -823,6 +823,7 @@ struct vk_device_struct {
     uint32_t max_workgroup_size_log2 {};
 
     bool coopmat_support;
+    bool coopmat_nv {}; // VK_NV_cooperative_matrix, only used by programs
     bool coopmat_acc_f32_support {};
     bool coopmat_acc_f16_support {};
     bool coopmat_bf16_support {};

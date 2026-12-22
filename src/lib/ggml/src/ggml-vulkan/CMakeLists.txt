@@ -15,8 +15,11 @@ if (MSVC AND CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
     string(APPEND CMAKE_CXX_FLAGS " -D_ITERATOR_DEBUG_LEVEL=0")
 endif()
 
-include(cmake/shaderc.cmake)
-ggml_vk_add_shaderc()
+option(GGML_VULKAN_PROGRAMS_ONLY "vulkan: only support programs, but not the built-in operations, which need Shaderc" OFF)
+if (NOT GGML_VULKAN_PROGRAMS_ONLY)
+    include(cmake/shaderc.cmake)
+    ggml_vk_add_shaderc()
+endif()
 
 if (CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
     # Parallel build object files
@@ -44,6 +47,7 @@ ggml_add_backend_library(ggml-vulkan
                          ggml-vulkan-buffers.cpp
                          ggml-vulkan-comm.cpp
                          ggml-vulkan-debug.cpp
+                         ggml-vulkan-program.cpp
                         )
 
 # hide symbols, so dlclosed duplicate copies cannot interpose them
@@ -170,7 +174,9 @@ target_sources(ggml-vulkan PRIVATE ${_ggml_vk_header} ${variants})
 target_include_directories(ggml-vulkan PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 source_group("Generated Vulkan shaders" FILES ${_ggml_vk_header} ${variants} ${sources})
 
-if (GGML_VULKAN_SHADERC_SHARED)
+if (GGML_VULKAN_PROGRAMS_ONLY)
+    target_compile_definitions(ggml-vulkan PRIVATE GGML_VULKAN_PROGRAMS_ONLY)
+elseif (GGML_VULKAN_SHADERC_SHARED)
     # A shared library exports only ggml_vk_compile_shader, so the Shaderc, glslang and SPIRV-Tools symbols cannot clash with other copies in a static link.
     add_library(ggml-vulkan-shaderc SHARED ggml-vulkan-shaderc.cpp ${sources})
     target_compile_definitions(ggml-vulkan-shaderc PRIVATE GGML_VK_SHADERC_BUILD PUBLIC GGML_VK_SHADERC_SHARED)
