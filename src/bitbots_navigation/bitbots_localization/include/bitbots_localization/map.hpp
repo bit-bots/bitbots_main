@@ -45,6 +45,13 @@ class Map {
    */
   explicit Map(const std::string& name, const std::string& type, const double out_of_map_value);
 
+  /**
+   * Throws a std::invalid_argument if the message does not have the expected resolution, origin, or value range.
+   * @param msg occupancy grid as published by the field publisher.
+   * @param out_of_map_value value used for padding the out of field area.
+   */
+  explicit Map(const nav_msgs::msg::OccupancyGrid& msg, const double out_of_map_value);
+
   cv::Mat map;
 
   std::vector<double> provideRating(const RobotState& state,
@@ -54,8 +61,6 @@ class Map {
 
   CartesianCoordinates getObservationCoordinatesInMapFrame(PolarCoordinates observation, double stateX, double stateY,
                                                            double stateT);
-
-  nav_msgs::msg::OccupancyGrid get_map_msg(std::string frame_id, int threshold = -1);
 
  private:
   double out_of_map_value_;

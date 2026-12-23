@@ -1,5 +1,7 @@
 #include <bitbots_localization/localization.hpp>
 #include <chrono>
+#include <rclcpp/wait_for_message.hpp>
+#include <stdexcept>
 #include <thread>
 
 namespace bitbots_localization {
@@ -36,8 +38,6 @@ Localization::Localization(std::shared_ptr<rclcpp::Node> node)
       node->create_publisher<gm::msg::PoseWithCovarianceStamped>("pose_with_covariance", 1);
   line_ratings_publisher_ = node->create_publisher<visualization_msgs::msg::Marker>("line_ratings", 1);
   goal_ratings_publisher_ = node->create_publisher<visualization_msgs::msg::Marker>("goal_ratings", 1);
-  field_publisher_ = node->create_publisher<nav_msgs::msg::OccupancyGrid>(
-      "field/map", rclcpp::QoS(rclcpp::KeepLast(1)).transient_local());
 
   // Set the measurement timestamps to 0
   line_pointcloud_relative_.header.stamp = rclcpp::Time(0);
@@ -71,6 +71,19 @@ Localization::Localization(std::shared_ptr<rclcpp::Node> node)
                                            std::bind(&Localization::run_filter_one_step, this));
 }
 
+nav_msgs::msg::OccupancyGrid Localization::wait_for_line_map() {
+  nav_msgs::msg::OccupancyGrid map_msg;
+  // The map is latched, so it doesn't matter if it was published before we subscribed
+  const auto qos = rclcpp::QoS(rclcpp::KeepLast(1)).transient_local();
+  while (!rclcpp::wait_for_message(map_msg, node_, "field/map", 5s, qos)) {
+    if (!rclcpp::ok()) {
+      throw std::runtime_error("Shutdown while waiting for the field map");
+    }
+    RCLCPP_WARN(node_->get_logger(), "Waiting for the line map on 'field/map'. Is the field publisher running?");
+  }
+  return map_msg;
+}
+
 void Localization::updateParams(bool force_reload) {
   // Check if we don't need to update the parameters
   if (!force_reload and !param_listener_.is_old(config_)) {
@@ -85,9 +98,10 @@ void Localization::updateParams(bool force_reload) {
 
   // Check if measurement type is used and load the correct map for that
   if (config_.particle_filter.scoring.lines.factor) {
-    lines_.reset(new Map(field_name_, "lines.png", config_.particle_filter.scoring.lines.out_of_field_score));
-    // Publish the line map once
-    field_publisher_->publish(lines_->get_map_msg(config_.ros.map_frame));
+    if (!line_map_msg_) {
+      line_map_msg_ = wait_for_line_map();
+    }
+    lines_.reset(new Map(*line_map_msg_, config_.particle_filter.scoring.lines.out_of_field_score));
   }
   if (config_.particle_filter.scoring.goal.factor) {
     goals_.reset(new Map(field_name_, "goals.png", config_.particle_filter.scoring.goal.out_of_field_score));

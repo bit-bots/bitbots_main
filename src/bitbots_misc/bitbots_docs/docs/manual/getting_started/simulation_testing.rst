@@ -10,7 +10,7 @@ Test Motion
     ros2 launch bitbots_bringup motion_standalone.launch sim:=true
 
 To get a map frame without running the localization, the simulator can publish it from the ground truth pose of the robot.
-The fake localization needs the odometry and the parameter blackboard, which are started by the motion launch file:
+The fake localization needs the odometry, which is started by the motion launch file:
 
 .. code-block:: bash
 

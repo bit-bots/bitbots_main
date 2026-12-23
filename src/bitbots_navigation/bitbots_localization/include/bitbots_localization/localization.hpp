@@ -37,6 +37,8 @@
 #include <image_transport/image_transport.hpp>
 #include <iterator>
 #include <memory>
+#include <nav_msgs/msg/occupancy_grid.hpp>
+#include <optional>
 #include <particle_filter/CRandomNumberGenerator.hpp>
 #include <particle_filter/ParticleFilter.hpp>
 #include <particle_filter/gaussian_mixture_model.hpp>
@@ -157,7 +159,6 @@ class Localization {
   rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr pose_particles_publisher_;
   rclcpp::Publisher<visualization_msgs::msg::Marker>::SharedPtr line_ratings_publisher_;
   rclcpp::Publisher<visualization_msgs::msg::Marker>::SharedPtr goal_ratings_publisher_;
-  rclcpp::Publisher<nav_msgs::msg::OccupancyGrid>::SharedPtr field_publisher_;
 
   // Declare services
   rclcpp::Service<bl::srv::ResetFilter>::SharedPtr reset_service_;
@@ -213,11 +214,19 @@ class Localization {
   std::shared_ptr<Map> lines_;
   std::shared_ptr<Map> goals_;
 
+  // Line map received from the field publisher, kept so the map can be rebuilt when parameters change
+  std::optional<nav_msgs::msg::OccupancyGrid> line_map_msg_;
+
   // Flag that enables or disables observations
   bool observe_ = true;
 
   // RNG that is used for the different sampling steps
   particle_filter::CRandomNumberGenerator random_number_generator_;
+
+  /**
+   * Blocks until the latched line map from the field publisher is available
+   */
+  nav_msgs::msg::OccupancyGrid wait_for_line_map();
 
   /**
    * Runs the filter for one step

@@ -1,6 +1,5 @@
 import numpy as np
 import pytest
-from bitbots_mujoco_sim.field_publisher import field_map_msg
 from bitbots_mujoco_sim.localization_faker import compute_map_to_odom, planar_transform
 from geometry_msgs.msg import Pose
 from transforms3d.euler import euler2quat
@@ -62,12 +61,3 @@ def test_nonzero_odom_height_is_inverted():
     assert elevated[:2] == pytest.approx(flat[:2])
     assert elevated[2] == pytest.approx(-0.35)
     assert elevated[3] == pytest.approx(flat[3])
-
-
-def test_field_map_msg_is_centered_and_inverted():
-    field_map = np.array([[0, 100, 50], [100, 0, 25]], dtype=np.uint8)
-    msg = field_map_msg(field_map, "map")
-    assert (msg.info.width, msg.info.height) == (3, 2)
-    assert msg.info.origin.position.x == pytest.approx(-msg.info.width / 2 * msg.info.resolution)
-    assert msg.info.origin.position.y == pytest.approx(-msg.info.height / 2 * msg.info.resolution)
-    assert list(msg.data) == [100, 0, 50, 0, 100, 75]

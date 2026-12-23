@@ -2,9 +2,11 @@
 // Created by judith on 08.03.19.
 //
 
+#include <algorithm>
 #include <ament_index_cpp/get_package_share_directory.hpp>
 #include <bitbots_localization/map.hpp>
 #include <boost/filesystem.hpp>
+#include <cmath>
 #include <sstream>
 #include <stdexcept>
 
@@ -14,6 +16,7 @@ namespace bitbots_localization {
 
 namespace {
 constexpr double kExpectedMaxIntensity = 100.0;
+constexpr double kPixelsPerMeter = 100.0;
 }  // namespace
 
 void validate_map_value_range(const cv::Mat& map, const std::string& map_path) {
@@ -46,14 +49,36 @@ Map::Map(const std::string& name, const std::string& type, const double out_of_m
   validate_map_value_range(map, absolute_map_path.string());
 }
 
+Map::Map(const nav_msgs::msg::OccupancyGrid& msg, const double out_of_map_value) : out_of_map_value_(out_of_map_value) {
+  const auto& info = msg.info;
+  if (info.width == 0 || info.height == 0 || msg.data.size() != static_cast<size_t>(info.width) * info.height) {
+    throw std::invalid_argument("Field map message is empty or its data does not match its dimensions");
+  }
+  // The lookup in get_occupancy relies on this layout
+  constexpr double tolerance = 1e-4;
+  if (std::abs(info.resolution * kPixelsPerMeter - 1.0) > tolerance ||
+      std::abs(info.origin.position.x + info.width / 2.0 * info.resolution) > tolerance ||
+      std::abs(info.origin.position.y + info.height / 2.0 * info.resolution) > tolerance) {
+    throw std::invalid_argument("Field map message must have a resolution of one centimeter and be centered");
+  }
+
+  map.create(info.height, info.width, CV_8UC1);
+  std::transform(msg.data.begin(), msg.data.end(), map.begin<uchar>(), [](int8_t occupancy) {
+    if (occupancy < 0 || occupancy > kExpectedMaxIntensity) {
+      throw std::invalid_argument("Field map message contains unknown or out of range occupancy values");
+    }
+    return static_cast<uchar>(kExpectedMaxIntensity - occupancy);
+  });
+}
+
 double Map::get_occupancy(double x, double y) {
   // get dimensions of field
   int mapWidth = map.cols;
   int mapHeight = map.rows;
 
   // m to pixel (=cm)
-  x = x * 100;
-  y = y * 100;
+  x = x * kPixelsPerMeter;
+  y = y * kPixelsPerMeter;
 
   // ursprung in feldmitte
   x = std::round(x + mapWidth / 2.0);  // assuming lines are centered on map
@@ -97,27 +122,5 @@ CartesianCoordinates Map::getObservationCoordinatesInMapFrame(PolarCoordinates o
 
   // add to particle
   return {stateX + observation_with_theta.x, stateY + observation_with_theta.y};
-}
-
-nav_msgs::msg::OccupancyGrid Map::get_map_msg(std::string frame_id, int threshold) {
-  nav_msgs::msg::OccupancyGrid map_msg;
-  map_msg.header.frame_id = frame_id;
-  map_msg.info.resolution = 0.01;
-  map_msg.info.width = map.cols;
-  map_msg.info.height = map.rows;
-  map_msg.info.origin.position.x = -map.cols / 2.0 * map_msg.info.resolution;
-  map_msg.info.origin.position.y = -map.rows / 2.0 * map_msg.info.resolution;
-  map_msg.info.origin.position.z = 0;
-  map_msg.info.origin.orientation.x = 0;
-  map_msg.info.origin.orientation.y = 0;
-  map_msg.info.origin.orientation.z = 0;
-  map_msg.info.origin.orientation.w = 1;
-  map_msg.data.resize(map.rows * map.cols);
-  for (int i = 0; i < map.rows; i++) {
-    for (int j = 0; j < map.cols; j++) {
-      map_msg.data[i * map.cols + j] = 100 - map.at<uchar>(i, j);
-    }
-  }
-  return map_msg;
 }
 }  // namespace bitbots_localization
