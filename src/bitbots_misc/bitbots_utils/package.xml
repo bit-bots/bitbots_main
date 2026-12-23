@@ -18,12 +18,18 @@
 
     <depend>backward_ros</depend>
     <depend>bitbots_docs</depend>
+    <depend>bitbots_msgs</depend>
+    <depend>bitbots_tts</depend>
     <depend>python3-yaml</depend>
     <depend>python3-transforms3d</depend>
     <depend>demo_nodes_cpp</depend>
     <depend>python3-numpy</depend>
     <depend>geometry_msgs</depend>
+    <depend>rclpy</depend>
     <depend>ros2_numpy</depend>
+    <depend>std_msgs</depend>
+
+    <test_depend>ament_cmake_pytest</test_depend>
 
     <export>
         <bitbots_documentation>
