@@ -2,6 +2,11 @@
 #include <onnxruntime/core/session/onnxruntime_cxx_api.h>
 
 #include <algorithm>
+#include <bitbots_vision/rfdetr_handler.hpp>
+#include <filesystem>
+#include <fstream>
+#include <optional>
+#include <rclcpp/logger.hpp>
 #include <string>
 #include <vector>
 
@@ -123,4 +128,49 @@ TEST(ProviderPrioritySelection, RealOrtBuildAlwaysSelectsCPU) {
 
   EXPECT_FALSE(selected.empty()) << "At least CPUExecutionProvider should be selected";
   EXPECT_EQ(selected.back(), "CPUExecutionProvider");
+}
+
+// ---------------------------------------------------------------------------
+// Float32 retry: failures must not throw, so the CPU fallback stays reachable
+// ---------------------------------------------------------------------------
+
+class LoadModelAsFloat32 : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    const auto* test = ::testing::UnitTest::GetInstance()->current_test_info();
+    path_ = std::filesystem::path(::testing::TempDir()) / (std::string("bitbots_vision_") + test->name() + ".onnx");
+    std::filesystem::remove(path_);
+  }
+  void TearDown() override { std::filesystem::remove(path_); }
+
+  std::optional<std::string> load(const std::string& content) {
+    std::ofstream(path_, std::ios::binary) << content;
+    return load();
+  }
+  std::optional<std::string> load() {
+    return bitbots_vision::load_model_as_float32(path_.string(), rclcpp::get_logger("test_rfdetr_handler"));
+  }
+
+  std::filesystem::path path_;
+};
+
+TEST_F(LoadModelAsFloat32, MissingFileIsReported) { EXPECT_EQ(load(), std::nullopt); }
+
+TEST_F(LoadModelAsFloat32, EmptyFileIsReported) { EXPECT_EQ(load(""), std::nullopt); }
+
+TEST_F(LoadModelAsFloat32, MalformedModelIsReported) {
+  EXPECT_EQ(load(std::string("\x3a\xff\xff\xff\x0f", 5)), std::nullopt);
+}
+
+TEST_F(LoadModelAsFloat32, ModelWithoutFloat16IsNotRetried) {
+  // ModelProto with a graph (field 7) that only has a name (field 2)
+  EXPECT_EQ(load(std::string("\x3a\x03\x12\x01g", 5)), std::nullopt);
+}
+
+TEST_F(LoadModelAsFloat32, Float16ModelIsConverted) {
+  // ModelProto > graph (7) > initializer (5) with data_type (2) FLOAT16 and two bytes of raw_data (9)
+  const std::string model("\x3a\x08\x2a\x06\x10\x0a\x4a\x02\x00\x3c", 10);
+  const auto converted = load(model);
+  ASSERT_TRUE(converted.has_value());
+  EXPECT_NE(*converted, model);
 }

@@ -12,8 +12,8 @@
 /// beforehand gives a numerically equivalent graph that every TensorRT 8.x
 /// parser understands.
 ///
-/// The rewrite operates directly on the protobuf wire format of the
-/// serialized `onnx.ModelProto`, so no ONNX / protobuf library is required.
+/// The model is parsed with the classes generated from the vendored ONNX
+/// schema (proto/onnx-ml.proto).
 ///
 /// Like the ONNX op with its default `stash_type`, the decomposition computes
 /// in float32: inputs of other element types (e.g. float16) are cast to
@@ -50,7 +50,8 @@ struct LayerNormDecompositionResult {
 };
 
 /// Decompose all supported LayerNormalization nodes of the given serialized
-/// ONNX model. Throws std::runtime_error if the model cannot be parsed.
+/// ONNX model. Throws std::runtime_error if the model cannot be parsed or
+/// contains no graph.
 LayerNormDecompositionResult decompose_layer_normalization(const std::string& serialized_model);
 
 }  // namespace bitbots_vision::onnx_rewrite
