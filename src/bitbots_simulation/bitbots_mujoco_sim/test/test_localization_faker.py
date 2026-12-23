@@ -1,6 +1,6 @@
 import numpy as np
 import pytest
-from bitbots_mujoco_sim.localization_faker import compute_map_to_odom, planar_transform
+from bitbots_mujoco_sim.localization_faker import PinkNoise, add_planar_offset, compute_map_to_odom, planar_transform
 from geometry_msgs.msg import Pose
 from transforms3d.euler import euler2quat
 
@@ -61,3 +61,35 @@ def test_nonzero_odom_height_is_inverted():
     assert elevated[:2] == pytest.approx(flat[:2])
     assert elevated[2] == pytest.approx(-0.35)
     assert elevated[3] == pytest.approx(flat[3])
+
+
+def test_planar_offset_shifts_and_turns_in_place():
+    pose = add_planar_offset(make_pose(1.0, 2.0, 0.3, z=0.4), 0.1, -0.2, 0.5)
+    expected = make_pose(1.1, 1.8, 0.8, z=0.4)
+    assert (pose.position.x, pose.position.y, pose.position.z) == pytest.approx((1.1, 1.8, 0.4))
+    assert (pose.orientation.w, pose.orientation.z) == pytest.approx((expected.orientation.w, expected.orientation.z))
+
+
+@pytest.mark.parametrize("dt", [0.01, 0.1])
+def test_pink_noise_has_unit_variance_at_any_rate(dt):
+    noise = PinkNoise(channels=2000, rng=np.random.default_rng(0))
+    for _ in range(50):
+        sample = noise.step(dt)
+    assert np.std(sample) == pytest.approx(1.0, abs=0.1)
+
+
+def test_pink_noise_spectrum_falls_with_one_over_f():
+    dt = 0.05
+    noise = PinkNoise(channels=200, rng=np.random.default_rng(0))
+    samples = np.array([noise.step(dt) for _ in range(4096)])
+    power = np.mean(np.abs(np.fft.rfft(samples * np.hanning(len(samples))[:, np.newaxis], axis=0)) ** 2, axis=1)
+    frequencies = np.fft.rfftfreq(len(samples), dt)
+    band = (frequencies > 0.01) & (frequencies < 0.5)
+    slope = np.polyfit(np.log(frequencies[band]), np.log(power[band]), 1)[0]
+    # White noise has a slope of 0, brown noise a slope of -2
+    assert slope == pytest.approx(-1.0, abs=0.2)
+
+
+def test_pink_noise_does_not_change_without_time_passing():
+    noise = PinkNoise(channels=3, rng=np.random.default_rng(0))
+    np.testing.assert_allclose(noise.step(0.0), noise.step(0.0))

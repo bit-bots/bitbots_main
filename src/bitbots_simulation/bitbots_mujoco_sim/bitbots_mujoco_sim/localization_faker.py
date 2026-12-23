@@ -2,11 +2,13 @@ import numpy as np
 import rclpy
 import tf2_ros
 from geometry_msgs.msg import Pose, PoseStamped, TransformStamped
+from rcl_interfaces.msg import FloatingPointRange, ParameterDescriptor
 from rclpy.duration import Duration
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.time import Time
 from transforms3d.euler import euler2quat, quat2euler
+from transforms3d.quaternions import qmult
 
 
 def planar_transform(x: float, y: float, yaw: float) -> np.ndarray:
@@ -53,6 +55,40 @@ def compute_map_to_odom(world_pose: Pose, odom_pose: Pose, flip_side: bool) -> t
     )
 
 
+class PinkNoise:
+    """
+    Independent pink (1/f) noise channels with unit variance.
+
+    Sums first-order low-pass filtered white noise processes with octave spaced time constants. Each process is
+    discretized exactly, so the statistics do not depend on the rate at which the noise is sampled.
+    """
+
+    def __init__(self, channels: int, rng: np.random.Generator) -> None:
+        self.rng = rng
+        self.time_constants = 2.0 ** np.arange(-2, 7)[:, np.newaxis]  # in seconds
+        # Start in the stationary distribution, so there is no phase without noise at the beginning
+        self.states = rng.standard_normal((len(self.time_constants), channels))
+
+    def step(self, dt: float) -> np.ndarray:
+        """Advance the noise by the given non-negative time in seconds and return one value per channel."""
+        assert dt >= 0.0, "Noise can not be advanced backwards in time"
+        decay = np.exp(-dt / self.time_constants)
+        self.states = decay * self.states + np.sqrt(1.0 - decay**2) * self.rng.standard_normal(self.states.shape)
+        return self.states.sum(axis=0) / np.sqrt(len(self.time_constants))
+
+
+def add_planar_offset(pose: Pose, x: float, y: float, yaw: float) -> Pose:
+    """Return a copy of the pose that is shifted in the plane and rotated in place around the vertical axis."""
+    result = Pose()
+    result.position.x = pose.position.x + x
+    result.position.y = pose.position.y + y
+    result.position.z = pose.position.z
+    o = pose.orientation
+    q = qmult(euler2quat(0.0, 0.0, yaw, axes="sxyz"), [o.w, o.x, o.y, o.z])
+    result.orientation.w, result.orientation.x, result.orientation.y, result.orientation.z = map(float, q)
+    return result
+
+
 class LocalizationFaker(Node):
     """
     Replaces the localization in simulation by publishing the map -> odom transform from the ground truth pose.
@@ -60,6 +96,9 @@ class LocalizationFaker(Node):
     The map frame has its origin in the center of the field and its x-axis points towards the opponent goal.
     The robot is assumed to start on its own half, so if it spawns on the positive x half of the simulation world,
     the map frame is rotated by half a turn relative to the world frame.
+
+    Pink noise is added to the pose, because the errors of a real localization are dominated by low frequencies.
+    This way, e.g. behavior decisions that lack hysteresis show up in simulation.
     """
 
     def __init__(self) -> None:
@@ -68,12 +107,32 @@ class LocalizationFaker(Node):
         self.odom_frame = self.declare_parameter("odom_frame", "odom").value
         self.base_frame = self.declare_parameter("base_frame", "base_link").value
 
+        non_negative = ParameterDescriptor(floating_point_range=[FloatingPointRange(from_value=0.0, to_value=np.inf)])
+        self.declare_parameter("noise.position_std_dev", 0.1, non_negative)  # in meters, per axis
+        self.declare_parameter("noise.yaw_std_dev", 0.05, non_negative)  # in radians
+
+        self.noise = PinkNoise(channels=3, rng=np.random.default_rng())
+        self.last_stamp: Time | None = None
+
         self.flip_side: bool | None = None
 
         self.tf_buffer = tf2_ros.Buffer(cache_time=Duration(seconds=10.0))
         self.tf_listener = tf2_ros.TransformListener(self.tf_buffer, self)
         self.tf_broadcaster = tf2_ros.TransformBroadcaster(self)
         self.create_subscription(PoseStamped, "ground_truth/pose", self.ground_truth_callback, 1)
+
+    def sample_noise(self, stamp: Time) -> tuple[float, float, float]:
+        """Sample the localization error (x, y, yaw) at the given time."""
+        dt = 0.0 if self.last_stamp is None else (stamp - self.last_stamp).nanoseconds / 1e9
+        if dt < 0.0:
+            self.get_logger().warn("Simulation time jumped backwards, continuing the noise from its last state")
+            dt = 0.0
+        self.last_stamp = stamp
+
+        position_std_dev = self.get_parameter("noise.position_std_dev").value
+        yaw_std_dev = self.get_parameter("noise.yaw_std_dev").value
+        x, y, yaw = self.noise.step(dt)
+        return x * position_std_dev, y * position_std_dev, yaw * yaw_std_dev
 
     def ground_truth_callback(self, msg: PoseStamped) -> None:
         try:
@@ -92,7 +151,9 @@ class LocalizationFaker(Node):
         odom_pose.position.y = odom_to_base.transform.translation.y
         odom_pose.position.z = odom_to_base.transform.translation.z
         odom_pose.orientation = odom_to_base.transform.rotation
-        x, y, z, yaw = compute_map_to_odom(msg.pose, odom_pose, self.flip_side)
+        x, y, z, yaw = compute_map_to_odom(
+            add_planar_offset(msg.pose, *self.sample_noise(Time.from_msg(msg.header.stamp))), odom_pose, self.flip_side
+        )
 
         transform = TransformStamped()
         transform.header.stamp = msg.header.stamp

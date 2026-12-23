@@ -54,4 +54,6 @@ Test the complete software stack in simulation
         ros2 launch bitbots_bringup simulator_teamplayer.launch localization:=fake
 
   The fake localization assumes the robot starts on its own half and orients the map frame accordingly.
+  Pink noise is added to the pose to imitate the slowly drifting errors of the real localization.
+  Its strength can be changed at runtime with the ``noise.*`` parameters of the ``localization_faker`` node, where zero disables it.
   The same arguments can be passed to ``mujoco_simulation.launch.py``, where the ground truth is bridged into each robot's domain.
