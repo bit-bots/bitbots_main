@@ -7,6 +7,7 @@ import numpy as np
 import rclpy
 from ament_index_python.packages import get_package_share_directory
 from nav_msgs.msg import OccupancyGrid
+from rclpy._rclpy_pybind11 import RCLError
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.parameter import Parameter
@@ -70,6 +71,10 @@ def main(args=None) -> int:
         return 1
     except (ExternalShutdownException, KeyboardInterrupt):
         pass
+    except RCLError:
+        # The executor raises this if the context is shut down by a signal while it sets up the next wait
+        if rclpy.ok():
+            raise
     return 0
 
 
