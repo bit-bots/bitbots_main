@@ -63,6 +63,7 @@ class TensorRtHandler : public RfdetrHandlerInterface {
 
   void reconfigure(const RfdetrConfig& cfg) override;
   void set_image(const cv::Mat& bgr_image) override;
+  void set_rgb_image(const cv::Mat& rgb_image) override;
   void predict() override;
   std::vector<Candidate> get_detection_candidates_for(const std::string& class_name) override;
   cv::Mat get_line_mask() override;
@@ -177,7 +178,7 @@ class TensorRtHandler : public RfdetrHandlerInterface {
   /// Free all CUDA resources. Used by the destructor and when construction
   /// fails part way, since the destructor does not run in that case.
   void release_cuda_resources();
-  void preprocess(const cv::Mat& bgr_image);
+  void preprocess(const cv::Mat& image, bool is_rgb);
   void run_inference();
   /// Enqueue one complete inference on `stream_` without a CUDA graph.
   void enqueue_inference();

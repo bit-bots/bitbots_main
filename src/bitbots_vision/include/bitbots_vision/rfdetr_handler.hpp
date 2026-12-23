@@ -55,6 +55,9 @@ class RfdetrHandler : public RfdetrHandlerInterface {
   /// The image must be in BGR8 format (as delivered by cv_bridge).
   void set_image(const cv::Mat& bgr_image) override;
 
+  /// Set an RGB8 image directly to avoid a redundant RGB->BGR->RGB conversion.
+  void set_rgb_image(const cv::Mat& rgb_image) override;
+
   /// Run the network on the current image (no-op if already up to date).
   void predict() override;
 
@@ -104,7 +107,7 @@ class RfdetrHandler : public RfdetrHandlerInterface {
   // Builds a fresh SessionOptions with execution providers registered in
   // priority order (TensorRT -> CUDA -> WebGPU), or CPU-only if force_cpu is set.
   Ort::SessionOptions build_session_options(bool force_cpu) const;
-  void preprocess(const cv::Mat& bgr_image);
+  void preprocess(const cv::Mat& image, bool is_rgb);
   void run_inference();
 };
 
