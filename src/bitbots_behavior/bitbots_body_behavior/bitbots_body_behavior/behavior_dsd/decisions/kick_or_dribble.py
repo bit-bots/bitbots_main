@@ -39,3 +39,22 @@ class KickOrDribble(AbstractDecisionElement):
 
     def get_reevaluate(self):
         return True
+
+class KickOrDribbleOrPass(AbstractDecisionElement):
+    blackboard: BodyBlackboard
+
+    def __init__(self, blackboard, dsd, parameters):
+        super().__init__(blackboard, dsd, parameters)
+
+    def perform(self, reevaluate=False):
+        """
+        Determines whether to kick or dribble or pass based on our strategy
+        """
+        # For testing tthe function returns always pass, add logic later.
+        return "PASS"
+
+
+
+    def get_reevaluate(self):
+        return True
+

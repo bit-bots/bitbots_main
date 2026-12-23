@@ -351,6 +351,9 @@ void Localization::getMotion() {
         RCLCPP_WARN(node_->get_logger(), "Robot moved an unreasonable amount, dropping motion.");
       }
     } else {
+      rotational_movement_.z = 0;
+      linear_movement_.x = 0;
+      linear_movement_.y = 0;
       RCLCPP_WARN_THROTTLE(node_->get_logger(), *node_->get_clock(), 1000,
                            "Time step delta of zero encountered! Odometry is unavailable.");
     }
