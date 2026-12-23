@@ -1,0 +1,50 @@
+bitbots_mujoco_sim:
+  floor_name:
+    type: string
+    default_value: ''
+    description: 'Floor surface profile override (empty uses field.floor from fieldname)'
+    read_only: true
+
+  floors:
+    type: string_array
+    description: 'Available floor surface profile names'
+    read_only: true
+    validation:
+      not_empty<>: []
+
+  floor:
+    __map_floors:
+      sliding_friction:
+        type: double
+        description: 'Tangential sliding friction coefficient (dimensionless)'
+        read_only: true
+        validation:
+          gt<>: [0.0]
+
+      torsional_friction:
+        type: double
+        description: 'Spin friction coefficient around the contact normal (m)'
+        read_only: true
+        validation:
+          gt_eq<>: [0.0]
+
+      rolling_friction:
+        type: double
+        description: 'Rolling friction coefficient around tangent axes (m)'
+        read_only: true
+        validation:
+          gt<>: [0.0]
+
+      solref:
+        type: double_array
+        description: 'Contact solver reference [stiffness/timeconst, damping/dampratio]'
+        read_only: true
+        validation:
+          fixed_size<>: [2]
+
+      solimp:
+        type: double_array
+        description: 'Contact solver impedance [dmin, dmax, width, midpoint, power]'
+        read_only: true
+        validation:
+          fixed_size<>: [5]

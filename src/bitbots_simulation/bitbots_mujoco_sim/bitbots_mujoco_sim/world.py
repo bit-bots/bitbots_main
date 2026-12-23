@@ -12,7 +12,9 @@ import os
 import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from typing import Any
 
+import yaml
 from PIL import Image, ImageDraw, ImageFont
 
 # Clearance from the borders of each half and midfield.
@@ -267,6 +269,33 @@ def _find_replicate(root: ET.Element) -> tuple[ET.Element, ET.Element]:
             if child.tag == "replicate":
                 return parent, child
     raise ValueError("No <replicate> element found in world template")
+
+
+def load_field_config(fieldname: str, blackboard_share_dir: Path | str | None = None) -> dict[str, Any]:
+    """Load the ``field`` mapping from a ``bitbots_parameter_blackboard`` field config file."""
+    if blackboard_share_dir is None:
+        from ament_index_python.packages import get_package_share_directory
+
+        share_dir = Path(get_package_share_directory("bitbots_parameter_blackboard"))
+    else:
+        share_dir = Path(blackboard_share_dir)
+
+    field_config_path = share_dir / "config" / "fields" / fieldname / "config.yaml"
+    if not field_config_path.is_file():
+        raise FileNotFoundError(f"Field config for '{fieldname}' not found: {field_config_path}")
+
+    with field_config_path.open(encoding="utf-8") as handle:
+        raw = yaml.safe_load(handle)
+
+    try:
+        field_cfg = raw["parameter_blackboard"]["ros__parameters"]["field"]
+    except (KeyError, TypeError) as exc:
+        raise ValueError(f"Field config {field_config_path} does not define 'field' parameters") from exc
+
+    if not isinstance(field_cfg, dict):
+        raise ValueError(f"Field config {field_config_path} has invalid 'field' section: {field_cfg!r}")
+
+    return field_cfg
 
 
 def generate_world_xml(

@@ -3,7 +3,12 @@ from pathlib import Path
 
 import yaml
 from ament_index_python.packages import get_package_share_directory
-from bitbots_mujoco_sim.world import compute_game_settings, generate_world_xml, parse_num_robots
+from bitbots_mujoco_sim.world import (
+    compute_game_settings,
+    generate_world_xml,
+    load_field_config,
+    parse_num_robots,
+)
 from launch import LaunchDescription
 from launch.actions import (
     DeclareLaunchArgument,
@@ -97,19 +102,19 @@ def launch_setup(context):
     num_robots = sum(teams)  # total robots across all teams
     robot_type = str(LaunchConfiguration("robot_type").perform(context))
     field_name = LaunchConfiguration("fieldname").perform(context)
+    floor = LaunchConfiguration("floor").perform(context)
     use_web = LaunchConfiguration("web").perform(context).lower() == "true"
     start_teamplayer = LaunchConfiguration("teamplayer").perform(context).lower() == "true"
     package_share = get_package_share_directory("bitbots_mujoco_sim")
     blackboard_share = get_package_share_directory("bitbots_parameter_blackboard")
     bridge_config_dir = Path(package_share) / "config" / "domain_bridges"
 
-    field_config_path = Path(blackboard_share) / "config" / "fields" / field_name / "config.yaml"
-    with open(field_config_path) as field_config_file:
-        field_config = yaml.safe_load(field_config_file)
-        field_size = field_config["parameter_blackboard"]["ros__parameters"]["field"]["size"]
+    field_size = load_field_config(field_name, blackboard_share)["size"]
 
     # Get teamplayer argument values - only pass if explicitly set (not empty)
     teamplayer_args = ["sim:=true", f"fieldname:={field_name}"]  # sim is always true for mujoco simulation
+    if floor:
+        teamplayer_args.append(f"floor:={floor}")
     for arg_name, _, _ in TEAMPLAYER_ARGS:
         value = LaunchConfiguration(arg_name).perform(context)
         if value:  # Only pass if not empty string
@@ -146,7 +151,15 @@ def launch_setup(context):
             output="screen",
             emulate_tty=True,
             additional_env=sim_env,
-            parameters=[{"world_file": str(world_file), "web": use_web}],
+            parameters=[
+                str(Path(package_share) / "config" / "floors.yaml"),
+                {
+                    "world_file": str(world_file),
+                    "web": use_web,
+                    "fieldname": field_name,
+                    "floor_name": floor,
+                },
+            ],
         ),
     )
 
@@ -230,7 +243,12 @@ def generate_launch_description():
         DeclareLaunchArgument(
             "fieldname",
             default_value="hsl_kid",
-            description="Field configuration to use for the simulation",
+            description="Field name whose config provides field geometry and default floor profile",
+        ),
+        DeclareLaunchArgument(
+            "floor",
+            default_value="",
+            description="Floor surface profile override (empty uses field config)",
         ),
         DeclareLaunchArgument(
             "web",

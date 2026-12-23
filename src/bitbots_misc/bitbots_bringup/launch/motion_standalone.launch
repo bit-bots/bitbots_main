@@ -4,9 +4,14 @@
     <arg name="viz" default="false"/>
     <arg name="torqueless_mode" default="false" description="start without torque, for example for testing the falling detection"/>
     <arg name="tts" default="true" description="Whether to enable text-to-speech"/>
+    <arg unless="$(var sim)" name="fieldname" default="labor" description="Loads field settings"/>
+    <arg if="$(var sim)" name="fieldname" default="hsl_kid" description="Loads field settings"/>
+    <arg name="floor" default="" description="Floor surface profile override (empty uses field config)"/>
 
     <include file="$(find-pkg-share bitbots_parameter_blackboard)/launch/parameter_blackboard.launch.py">
         <arg name="sim" value="$(var sim)"/>
+        <arg name="fieldname" value="$(var fieldname)"/>
+        <arg name="floor" value="$(var floor)"/>
     </include>
 
     <include file="$(find-pkg-share bitbots_robot_description)/launch/load_robot_description.launch">
