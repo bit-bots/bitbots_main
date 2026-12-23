@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <bitbots_vision/rfdetr_model.hpp>
 #include <filesystem>
+#include <functional>
 #include <stdexcept>
 
 namespace bitbots_vision {
@@ -127,13 +128,130 @@ RfdetrModel::RfdetrModel(const std::string& path) {
   decoder_dim = static_cast<int>(tensor("query.content")->ne[0]);
   queries = static_cast<int>(tensor("query.content")->ne[1]);
 
+  validate_hyperparameters();
+  validate_tensors();
+}
+
+void RfdetrModel::validate_hyperparameters() const {
   if (classes.empty() || feature_layers.empty()) {
     throw std::runtime_error("the model has no classes or no feature layers");
   }
   if (image_size % (patch_size * windows) != 0 || encoder_dim % encoder_heads != 0 || decoder_dim % self_heads != 0 ||
-      decoder_dim % cross_heads != 0 || queries > grid() * grid()) {
+      decoder_dim % cross_heads != 0 || decoder_dim % 2 != 0 || queries > grid() * grid()) {
     throw std::runtime_error("the hyperparameters of the model are inconsistent");
   }
+  for (const std::vector<int>* layers : {&global_layers, &feature_layers}) {
+    const bool ascending = std::adjacent_find(layers->begin(), layers->end(), std::greater_equal<>()) == layers->end();
+    if (!ascending || (!layers->empty() && (layers->front() < 0 || layers->back() >= encoder_layers))) {
+      throw std::runtime_error("the global layers or the feature layers of the model are not sorted or do not exist");
+    }
+  }
+}
+
+/// ggml aborts the process if shapes don't match, and the Vulkan kernels would read outside of the weights
+void RfdetrModel::validate_tensors() const {
+  const auto check = [&](const std::string& name, ggml_type type, std::initializer_list<int64_t> shape) {
+    const ggml_type actual = tensor(name, shape)->type;
+    if (actual != type) {
+      throw std::runtime_error("tensor '" + name + "' has the type " + ggml_type_name(actual) + ", expected " +
+                               ggml_type_name(type));
+    }
+  };
+  const auto linear = [&](const std::string& name, int64_t inputs, int64_t outputs) {
+    check(name + ".weight", GGML_TYPE_F16, {inputs, outputs});
+    check(name + ".bias", GGML_TYPE_F32, {outputs});
+  };
+  const auto norm = [&](const std::string& name, int64_t channels) {
+    check(name + ".weight", GGML_TYPE_F32, {channels});
+    check(name + ".bias", GGML_TYPE_F32, {channels});
+  };
+  const auto feed_forward = [&](const std::string& layer, int64_t channels) {
+    const int64_t hidden = tensor(layer + "fc1.weight")->ne[1];  // Not part of the metadata
+    linear(layer + "fc1", channels, hidden);
+    linear(layer + "fc2", hidden, channels);
+  };
+  const int64_t positions = static_cast<int64_t>(grid()) * grid();
+  const int64_t dim = decoder_dim;
+  const auto box_head = [&](const std::string& name) {
+    linear(name + ".0", dim, dim);
+    linear(name + ".1", dim, dim);
+    linear(name + ".2", dim, 4);
+  };
+
+  check("enc.patch.weight", GGML_TYPE_F16, {patch_values(), encoder_dim});
+  check("enc.embedding", GGML_TYPE_F32, {encoder_dim, tokens_per_window(), window_count()});
+  for (int i = 0; i < encoder_layers; ++i) {
+    const std::string layer = "enc." + std::to_string(i) + ".";
+    norm(layer + "norm1", encoder_dim);
+    linear(layer + "qkv", encoder_dim, 3 * static_cast<int64_t>(encoder_dim));
+    linear(layer + "attn_out", encoder_dim, encoder_dim);
+    check(layer + "scale1", GGML_TYPE_F32, {encoder_dim});
+    norm(layer + "norm2", encoder_dim);
+    feed_forward(layer, encoder_dim);
+    check(layer + "scale2", GGML_TYPE_F32, {encoder_dim});
+  }
+  norm("enc.norm", encoder_dim);
+
+  check("proj.cv1.weight", GGML_TYPE_F16, {encoder_dim * static_cast<int64_t>(feature_layers.size()), dim});
+  norm("proj.cv1.norm", dim);
+  for (int i = 0; i < projector_blocks; ++i) {
+    for (const char* convolution : {".cv1", ".cv2"}) {
+      const std::string name = "proj." + std::to_string(i) + convolution;
+      check(name + ".weight", GGML_TYPE_F16, {3, 3, dim / 2, dim / 2});
+      norm(name + ".norm", dim / 2);
+    }
+  }
+  check("proj.cv2.weight", GGML_TYPE_F16, {dim + dim / 2 * projector_blocks, dim});
+  norm("proj.cv2.norm", dim);
+  norm("proj.norm", dim);
+
+  linear("prop.proj", dim, dim);
+  norm("prop.norm", dim);
+  linear("prop.class", dim, class_count());
+  box_head("prop.box");
+  check("prop.anchor_center", GGML_TYPE_F32, {2, positions});
+  check("prop.anchor_size", GGML_TYPE_F32, {2, positions});
+  check("query.ref_offset", GGML_TYPE_F32, {2, queries});
+  check("query.ref_scale", GGML_TYPE_F32, {2, queries});
+  check("query.content", GGML_TYPE_F32, {dim, queries});
+
+  const int64_t frequencies = tensor("dec.sin_freq")->ne[0];  // Not part of the metadata
+  check("dec.sin_freq", GGML_TYPE_F32, {frequencies});
+  check("dec.cos_freq", GGML_TYPE_F32, {frequencies});
+  linear("dec.ref.0", frequencies * 8, dim);  // Sines and cosines of the four box parameters
+  linear("dec.ref.1", dim, dim);
+  const int64_t samples = static_cast<int64_t>(cross_heads) * cross_points;
+  for (int i = 0; i < decoder_layers; ++i) {
+    const std::string layer = "dec." + std::to_string(i) + ".";
+    linear(layer + "self.q", dim, dim);
+    linear(layer + "self.k", dim, dim);
+    if (i == 0) {
+      check(layer + "self.v", GGML_TYPE_F16, {dim / self_heads, queries, self_heads});  // Constant
+    } else {
+      linear(layer + "self.v", dim, dim);
+    }
+    linear(layer + "self.out", dim, dim);
+    linear(layer + "cross.offsets", dim, samples * 2);
+    linear(layer + "cross.weights", dim, samples);
+    linear(layer + "cross.v", dim, dim);
+    linear(layer + "cross.out", dim, dim);
+    feed_forward(layer, dim);
+    for (const char* name : {"norm1", "norm2", "norm3"}) {
+      norm(layer + name, dim);
+    }
+  }
+  norm("dec.norm", dim);
+  linear("head.class", dim, class_count());
+  box_head("head.box");
+
+  for (int i = 0; i < line_blocks; ++i) {
+    const std::string block = "line." + std::to_string(i) + ".";
+    check(block + "dw.weight", GGML_TYPE_F16, {3, 3, 1, dim});
+    check(block + "dw.bias", GGML_TYPE_F32, {dim});
+    norm(block + "norm", dim);
+    linear(block + "pw", dim, dim);
+  }
+  linear("line.out", dim, 1);
 }
 
 bool RfdetrModel::is_global(int encoder_layer) const {

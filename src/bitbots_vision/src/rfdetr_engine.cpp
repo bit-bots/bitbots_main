@@ -30,7 +30,7 @@ int priority(ggml_backend_dev_t device) {
 }  // namespace
 
 std::unique_ptr<RfdetrEngine> create_engine(const RfdetrModel& model, const std::string& device,
-                                            const std::function<void(const std::string&)>& warn) {
+                                            const EngineProblemCallback& report) {
   std::vector<ggml_backend_dev_t> devices;
   std::string names;
   for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
@@ -52,18 +52,22 @@ std::unique_ptr<RfdetrEngine> create_engine(const RfdetrModel& model, const std:
 
   std::stable_sort(devices.begin(), devices.end(), [](auto a, auto b) { return priority(a) < priority(b); });
   for (const ggml_backend_dev_t candidate : devices) {
+    if (ggml_backend_dev_type(candidate) == GGML_BACKEND_DEVICE_TYPE_CPU) {
+      report(
+          EngineProblem::kSlow,
+          "No usable GPU was found (it has to support Vulkan with 16-bit storage), the inference runs on the CPU and "
+          "is much slower than intended");
+      return create_for_device(model, candidate);
+    }
     try {
       auto engine = create_for_device(model, candidate);
-      if (ggml_backend_dev_type(candidate) == GGML_BACKEND_DEVICE_TYPE_CPU) {
-        warn(
-            "No usable GPU was found (it has to support Vulkan with 16-bit storage), the inference runs on the CPU and "
-            "is much "
-            "slower than intended");
-      }
+      // Some errors only occur when the device is used
+      engine->set_image({cv::Mat(model.image_size, model.image_size, CV_8UC3, cv::Scalar::all(0)), PixelFormat::kBgr8});
+      engine->run();
       return engine;
     } catch (const std::exception& e) {
-      warn(std::string("Device ") + ggml_backend_dev_name(candidate) + " (" + ggml_backend_dev_description(candidate) +
-           ") is not usable: " + e.what());
+      report(EngineProblem::kDeviceFailed, std::string("Device ") + ggml_backend_dev_name(candidate) + " (" +
+                                               ggml_backend_dev_description(candidate) + ") failed: " + e.what());
     }
   }
   throw std::runtime_error("no device is able to run the model, available devices: " + names);

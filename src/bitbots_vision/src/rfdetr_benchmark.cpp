@@ -57,9 +57,11 @@ int main(int argc, char** argv) {
     cv::cvtColor(bgr, *pixels, cv::COLOR_BGR2BGRA);  // Format of our camera
     const ImageView image(*pixels, PixelFormat::kBgra8);
     const ImageMemory memory{pixels, image.data, image.size()};
-    const auto warn = [](const std::string& message) { std::cerr << "Warning: " << message << std::endl; };
+    const auto report = [](EngineProblem problem, const std::string& message) {
+      std::cerr << (problem == EngineProblem::kDeviceFailed ? "Error: " : "Warning: ") << message << std::endl;
+    };
     const RfdetrModel model(argv[1]);
-    const auto engine = create_engine(model, argc > 3 ? argv[3] : "", warn);
+    const auto engine = create_engine(model, argc > 3 ? argv[3] : "", report);
     std::cout << "Device: " << engine->description() << std::endl;
 
     measure("Set image (copied)", [&] { engine->set_image(image); });
@@ -72,7 +74,7 @@ int main(int argc, char** argv) {
     measure("Inference", [&] { engine->run(); });
     engine->print_timings();
 
-    const auto reference = create_engine(model, "CPU", warn);
+    const auto reference = create_engine(model, "CPU", report);
     reference->set_image(image);
     reference->run();
     // The order of the queries depends on almost identical scores, so only the confident ones are compared

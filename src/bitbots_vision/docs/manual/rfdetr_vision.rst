@@ -27,9 +27,13 @@ memory management, and the access to the devices. There are two implementations 
 * The **graph engine** (``graph_engine.cpp``) uses the generic operations of ggml. It runs on the CPU, where it is much
   slower than intended for a robot, and it serves as the reference for the results of the Vulkan engine.
 
-The first usable GPU is selected automatically, and the CPU is only used as a last resort with a warning. The selected
-device is logged at startup. If the model can't be loaded at all, the node keeps running but publishes nothing and
-repeatedly logs an error saying so. The results of an image are dropped with an error if its inference fails.
+The first usable GPU is selected automatically. If a GPU causes an error during the startup, e.g. because its kernels don't
+support the dimensions of the model, this error is logged and the CPU is used as a last resort. The selected
+device is logged at startup. The results of an image are dropped with an error if its inference fails.
+
+The node stops with an error if the model can't be loaded. This happens if the file is missing, if its metadata, tensors, and
+classes don't match each other, or if the CPU fails as well. The same applies if ``model.path`` is changed to such a model
+while the node is running.
 
 Image input
 ~~~~~~~~~~~
@@ -160,7 +164,7 @@ in the order of the output channels of the model:
         python src/bitbots_vision/scripts/convert_rfdetr_onnx_to_gguf.py <model_dir> <output.gguf>
 
 The script and the engine only support the model variant that we currently use, but not other sizes of RF-DETR with a
-different structure. Unsupported models are rejected with an error.
+different structure. Unsupported models are rejected, see above.
 
 The RF-DETR model currently in use has no team-color information, so all detected robots are published with
 an "unknown" team. A class name that the vision node never queries by name (e.g. ``unknown``, the

@@ -16,7 +16,8 @@ namespace bitbots_vision {
 /// The file is created by scripts/convert_rfdetr_onnx_to_gguf.py, which also describes the tensors.
 class RfdetrModel {
  public:
-  /// Throws if the file is unreadable, or if it isn't a model that is supported by this version of the engine.
+  /// Throws if the file is unreadable, or if it isn't a model that is supported by this version of the engine. This
+  /// includes the types and shapes of all tensors, so the engines don't have to expect any inconsistencies.
   explicit RfdetrModel(const std::string& path);
 
   std::vector<std::string> classes;
@@ -65,6 +66,9 @@ class RfdetrModel {
   const std::map<std::string, ggml_tensor*>& tensors() const { return tensors_; }
 
  private:
+  void validate_hyperparameters() const;
+  void validate_tensors() const;
+
   std::shared_ptr<ggml_context> context_;
   std::map<std::string, ggml_tensor*> tensors_;
 };

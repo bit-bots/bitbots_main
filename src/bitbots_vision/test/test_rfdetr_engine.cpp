@@ -50,6 +50,9 @@ class ModelWriter {
 
   gguf_context* file() { return file_; }
 
+  /// Changes a tensor before it is written, the values of all tensors are zero then
+  std::function<void(const std::string& name, ggml_type& type, std::vector<int64_t>& shape)> modify;
+
   void write(const std::string& path) {
     gguf_set_val_str(file_, "general.architecture", "rfdetr");
     gguf_set_val_u32(file_, "rfdetr.format_version", 1);
@@ -79,8 +82,16 @@ class ModelWriter {
 
  private:
   void tensor(const std::string& name, ggml_type type, std::vector<int64_t> shape, float scale, float offset = 0.0f) {
+    if (modify) {
+      modify(name, type, shape);
+    }
     ggml_tensor* t = ggml_new_tensor(context_, type, static_cast<int>(shape.size()), shape.data());
     ggml_set_name(t, name.c_str());
+    if (modify) {
+      std::memset(t->data, 0, ggml_nbytes(t));
+      gguf_add_tensor(file_, t);
+      return;
+    }
     std::normal_distribution<float> distribution(offset, scale);
     for (int64_t i = 0; i < ggml_nelements(t); ++i) {
       const float value = distribution(random_);
@@ -238,7 +249,7 @@ class RfdetrEngineTest : public ::testing::Test {
   std::string path_;
 };
 
-void no_warnings(const std::string& message) { ADD_FAILURE() << message; }
+void no_problems(EngineProblem, const std::string& message) { ADD_FAILURE() << message; }
 
 /// Image with random colors
 cv::Mat noise(int width, int height, int channels, int seed = 7) {
@@ -334,18 +345,68 @@ TEST_F(RfdetrEngineTest, ReportsMissingTensorsAndWrongShapes) {
   EXPECT_THROW(model.tensor("does.not.exist"), std::runtime_error);
 }
 
+TEST_F(RfdetrEngineTest, RejectsEveryTensorWithWrongTypeOrShape) {
+  std::vector<std::pair<std::string, size_t>> tensors;  // Name and number of dimensions
+  ModelWriter unchanged;
+  unchanged.modify = [&](const std::string& name, ggml_type, const std::vector<int64_t>& shape) {
+    tensors.emplace_back(name, shape.size());
+  };
+  unchanged.write(path_);
+  ASSERT_NO_THROW(RfdetrModel{path_});
+  ASSERT_FALSE(tensors.empty());
+
+  for (const auto& [changed, dimensions] : tensors) {
+    for (size_t change = 0; change <= dimensions; ++change) {  // The last one is the type
+      ModelWriter writer;
+      writer.modify = [&, &changed = changed, &dimensions = dimensions](const std::string& name, ggml_type& type,
+                                                                        std::vector<int64_t>& shape) {
+        if (name == changed && change < dimensions) {
+          shape[change] += 1;
+        } else if (name == changed) {
+          type = type == GGML_TYPE_F16 ? GGML_TYPE_F32 : GGML_TYPE_F16;
+        }
+      };
+      writer.write(path_);
+      EXPECT_THROW(RfdetrModel{path_}, std::runtime_error) << changed << ", change " << change;
+    }
+  }
+}
+
+TEST_F(RfdetrEngineTest, RejectsWrongNumberOfClasses) {
+  std::vector<const char*> names = {"ball", "goalpost", "obstacle", "robot", "unknown", "another"};
+  for (const size_t count : {names.size() - 2, names.size()}) {
+    ModelWriter writer;
+    writer.write(path_);
+    gguf_set_arr_str(writer.file(), "rfdetr.classes", names.data(), count);
+    ASSERT_TRUE(gguf_write_to_file(writer.file(), path_.c_str(), false));
+    EXPECT_THROW(RfdetrModel{path_}, std::runtime_error) << count << " classes";
+  }
+}
+
+TEST_F(RfdetrEngineTest, RejectsInvalidLayers) {
+  for (const char* key : {"rfdetr.encoder.global_layers", "rfdetr.encoder.feature_layers"}) {
+    for (const std::vector<int32_t>& layers : {std::vector<int32_t>{-1, 2}, {0, 3}, {2, 0}, {1, 1}}) {
+      ModelWriter writer;
+      writer.write(path_);
+      gguf_set_arr_data(writer.file(), key, GGUF_TYPE_INT32, layers.data(), layers.size());
+      ASSERT_TRUE(gguf_write_to_file(writer.file(), path_.c_str(), false));
+      EXPECT_THROW(RfdetrModel{path_}, std::runtime_error) << key << " " << layers[0] << " " << layers[1];
+    }
+  }
+}
+
 // ===========================================================================
 // Engines
 // ===========================================================================
 
 TEST_F(RfdetrEngineTest, UnknownDeviceIsAnError) {
   const RfdetrModel model(write_model());
-  EXPECT_THROW(create_engine(model, "NotADevice", no_warnings), std::runtime_error);
+  EXPECT_THROW(create_engine(model, "NotADevice", no_problems), std::runtime_error);
 }
 
 TEST_F(RfdetrEngineTest, CpuResultsAreFiniteAndDependOnTheInput) {
   const RfdetrModel model(write_model());
-  const auto engine = create_engine(model, "CPU", no_warnings);
+  const auto engine = create_engine(model, "CPU", no_problems);
   const int pixels = model.mask_size() * model.mask_size();
   EXPECT_THROW(engine->run(), std::logic_error) << "There is no image yet";
   engine->set_image({cv::Mat(50, 50, CV_8UC3, cv::Scalar::all(0)), PixelFormat::kBgr8});
@@ -384,7 +445,7 @@ class VulkanVariantTest : public RfdetrEngineTest, public ::testing::WithParamIn
     }
     std::unique_ptr<RfdetrEngine> engine;
     try {
-      engine = create_engine(model, device, no_warnings);
+      engine = create_engine(model, device, no_problems);
     } catch (const std::runtime_error& e) {
       const std::string problem = e.what();
       const bool too_small = model.queries < ModelWriter::kQueries && problem.find("too few rows") != std::string::npos;
@@ -393,7 +454,7 @@ class VulkanVariantTest : public RfdetrEngineTest, public ::testing::WithParamIn
       }
       GTEST_SKIP() << problem;
     }
-    const auto reference = create_engine(model, "CPU", no_warnings);
+    const auto reference = create_engine(model, "CPU", no_problems);
     const cv::Mat image = noise(300, 200, 3);
     engine->set_image({image, PixelFormat::kBgr8});
     reference->set_image({image, PixelFormat::kBgr8});
@@ -419,7 +480,23 @@ TEST_F(RfdetrEngineTest, VulkanRejectsUnsupportedDimensions) {
     GTEST_SKIP() << "This machine has no Vulkan device";
   }
   ModelWriter(17).write(path_);  // Less queries than the smallest block of any variant
-  EXPECT_THROW(create_engine(RfdetrModel(path_), device, no_warnings), std::runtime_error);
+  const RfdetrModel model(path_);
+  EXPECT_THROW(create_engine(model, device, no_problems), std::runtime_error);
+}
+
+TEST_F(RfdetrEngineTest, UsesTheCpuIfTheGpuFails) {
+  if (vulkan_device().empty()) {
+    GTEST_SKIP() << "This machine has no Vulkan device";
+  }
+  ModelWriter(17).write(path_);  // Causes an error on all GPUs, see above
+  std::vector<EngineProblem> problems;
+  const auto engine = create_engine(RfdetrModel(path_), "",
+                                    [&](EngineProblem problem, const std::string&) { problems.push_back(problem); });
+  ASSERT_GE(problems.size(), 2u);
+  EXPECT_EQ(problems.front(), EngineProblem::kDeviceFailed);
+  EXPECT_EQ(problems.back(), EngineProblem::kSlow);
+  engine->set_image({noise(300, 200, 3), PixelFormat::kBgr8});
+  EXPECT_NO_THROW(engine->run());
 }
 
 /// Compares the conversion of images on the GPU with the one on the CPU
@@ -432,8 +509,8 @@ class VulkanImageTest : public RfdetrEngineTest {
       GTEST_SKIP() << "This machine has no Vulkan device";
     }
     model_ = std::make_unique<RfdetrModel>(write_model());
-    engine_ = create_engine(*model_, device, no_warnings);
-    reference_ = create_engine(*model_, "CPU", no_warnings);
+    engine_ = create_engine(*model_, device, no_problems);
+    reference_ = create_engine(*model_, "CPU", no_problems);
   }
 
   std::vector<float> run(RfdetrEngine& engine, const ImageView& image, const ImageMemory& memory = {}) {

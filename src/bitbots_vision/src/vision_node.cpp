@@ -126,8 +126,6 @@ class VisionNode : public rclcpp::Node {
   // ---- Model ----
   std::unique_ptr<RfdetrHandler> handler_;
   std::string loaded_model_path_;
-  /// Path of the most recent load attempt, successful or not (for error reports).
-  std::string attempted_model_path_;
 
   // ---- Publishers ----
   rclcpp::Publisher<soccer_vision_2d_msgs::msg::BallArray>::SharedPtr ball_pub_;
@@ -175,21 +173,13 @@ class VisionNode : public rclcpp::Node {
   void load_model(const std::string& model_path) {
     RCLCPP_INFO(get_logger(), "Loading model from: %s", model_path.c_str());
 
-    // Model loading (the setup of the GPU in particular) has many more
-    // failure modes than a plain file-not-found, especially on unfamiliar
-    // hardware -- catch broadly here so a bad model/environment disables
-    // vision output (handler_ stays null, reported in image_callback())
-    // instead of crashing the whole node.
-    attempted_model_path_ = model_path;
     handler_.reset();
     try {
       handler_ = std::make_unique<RfdetrHandler>(model_path, rfdetr_config(), get_logger());
     } catch (const std::exception& e) {
-      RCLCPP_ERROR(get_logger(), "Failed to load model from '%s': %s", model_path.c_str(), e.what());
-      // Forget the previously loaded path so that the next reconfigure retries
-      // loading, even when it switches back to the old path.
-      loaded_model_path_.clear();
-      return;
+      // The node is useless without a model, and a running node that sees nothing is easily overlooked, so it stops
+      RCLCPP_FATAL(get_logger(), "Failed to load model from '%s': %s", model_path.c_str(), e.what());
+      throw;
     }
     loaded_model_path_ = model_path;
   }
@@ -216,13 +206,6 @@ class VisionNode : public rclcpp::Node {
     if (param_listener_->is_old(params_)) {
       params_ = param_listener_->get_params();
       reconfigure();
-    }
-
-    if (!handler_) {
-      RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 5000,
-                            "No model loaded (loading '%s' failed, see the error above) -- vision publishes nothing",
-                            attempted_model_path_.c_str());
-      return;
     }
 
     const auto& header = image_msg->header;
@@ -282,9 +265,7 @@ class VisionNode : public rclcpp::Node {
       return;  // handler was recreated, thresholds already applied
     }
 
-    if (handler_) {
-      handler_->reconfigure(rfdetr_config());
-    }
+    handler_->reconfigure(rfdetr_config());
   }
 
   // ---------------------------------------------------------------------------
@@ -384,7 +365,14 @@ int main(int argc, char** argv) {
   cv::setNumThreads(1);
 
   rclcpp::init(argc, argv);
-  auto node = std::make_shared<bitbots_vision::VisionNode>();
+  std::shared_ptr<bitbots_vision::VisionNode> node;
+  try {
+    node = std::make_shared<bitbots_vision::VisionNode>();
+  } catch (const std::exception& e) {
+    RCLCPP_FATAL(rclcpp::get_logger("bitbots_vision"), "The vision could not be started: %s", e.what());
+    rclcpp::shutdown();
+    return 1;
+  }
 
   // The image callback group runs on its own executor/thread so that a
   // backlog of image processing can never starve the node's default group

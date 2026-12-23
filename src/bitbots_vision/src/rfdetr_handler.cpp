@@ -25,8 +25,13 @@ RfdetrHandler::RfdetrHandler(const std::string& model_path, const RfdetrConfig& 
     : cfg_(cfg),
       logger_(logger),
       model_(resolve_model_file(model_path)),
-      engine_(create_engine(model_, requested_device(),
-                            [&logger](const std::string& message) { RCLCPP_WARN(logger, "%s", message.c_str()); })) {
+      engine_(create_engine(model_, requested_device(), [&logger](EngineProblem problem, const std::string& message) {
+        if (problem == EngineProblem::kDeviceFailed) {
+          RCLCPP_ERROR(logger, "%s", message.c_str());
+        } else {
+          RCLCPP_WARN(logger, "%s", message.c_str());
+        }
+      })) {
   // The first run includes one-time costs, and it shows whether the device works at all
   engine_->set_image({cv::Mat(model_.image_size, model_.image_size, CV_8UC3, cv::Scalar::all(0)), PixelFormat::kBgr8});
   engine_->run();

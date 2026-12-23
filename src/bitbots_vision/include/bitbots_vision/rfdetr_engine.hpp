@@ -47,13 +47,23 @@ class RfdetrEngine {
 std::unique_ptr<RfdetrEngine> create_graph_engine(const RfdetrModel& model, ggml_backend_device* device);
 
 /// Engine that uses kernels which are specialized for this model. The device must belong to the Vulkan backend of ggml.
+/// Throws if they don't support the dimensions of the model.
 std::unique_ptr<RfdetrEngine> create_vulkan_engine(const RfdetrModel& model, ggml_backend_device* device);
 
-/// Creates the best engine for this machine.
+enum class EngineProblem {
+  kSlow,          ///< There is no GPU, so the engine is much slower than intended
+  kDeviceFailed,  ///< A device can't be used because of an error, so the next one is tried
+};
+using EngineProblemCallback = std::function<void(EngineProblem, const std::string& message)>;
+
+/// Creates the best engine for this machine. If a GPU causes an error, the next device is used, and finally the CPU.
+/// Its errors are not handled, as there is no alternative.
 ///
-/// @param device  Name of the ggml device that should be used, or an empty string to select it automatically
-/// @param warn    Called with a description if a device is unusable, or if the engine is much slower than intended
+/// @param device  Name of the ggml device that should be used, or an empty string to select it automatically. There is
+/// no
+///                fallback for an explicitly requested device.
+/// @param report  Called for every problem that does not prevent the creation of an engine
 std::unique_ptr<RfdetrEngine> create_engine(const RfdetrModel& model, const std::string& device,
-                                            const std::function<void(const std::string&)>& warn);
+                                            const EngineProblemCallback& report);
 
 }  // namespace bitbots_vision
