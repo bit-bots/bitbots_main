@@ -46,6 +46,14 @@ To build the workspace, run the following command in the terminal:
 pixi run build
 ```
 
+The build skips packages that did not change since their last build and restores packages from a local build cache
+(`~/.cache/bitbots_build`, set `BITBOTS_BUILD_CACHE_DIR` to move it) when the same sources were built before,
+in this or any other checkout. It never uses the network.
+Editing an existing Python file of a pure Python package needs no rebuild at all, because it is symlinked.
+See `scripts/smart_build.py` for what goes into a package's cache key.
+To build without the cache, run `BITBOTS_BUILD_CACHE=0 pixi run build`.
+To clear the cache, delete the cache directory.
+
 To see some predefined tasks / commands, run
 
 ``` shell

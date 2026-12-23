@@ -24,11 +24,14 @@ format = {cmd = "sh -c 'pre-commit run --all-files --hook-stage \"${PRE_COMMIT_S
 # Use broad warnings and treat them as errors for repository code.
 # C++ also enables pedantic diagnostics. C keeps pedantic diagnostics non-fatal because ROS generators emit C code
 # that is not pedantic-clean.
-cmd = "colcon build --symlink-install --packages-skip zed_wrapper zed_components zed_msgs zed_ros2 --cmake-args -G 'Unix Makefiles' -DCMAKE_C_FLAGS='-Wall -Wextra -Werror -Wno-error=pedantic' -DCMAKE_CXX_FLAGS='-Wall -Wextra -Wpedantic -Werror' "
+# smart_build.py skips unchanged packages and restores cached ones (see its docstring), then runs colcon build
+# with these arguments for the rest. Set BITBOTS_BUILD_CACHE=0 for a plain colcon build.
+# ccache and mold speed up rebuilds and linking. Ninja is not used because upstream domain_bridge declares duplicate target names that Ninja rejects.
+cmd = "python scripts/smart_build.py --symlink-install --packages-skip zed_wrapper zed_components zed_msgs zed_ros2 --cmake-args -G 'Unix Makefiles' -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_LINKER_TYPE=MOLD -DCMAKE_C_FLAGS='-Wall -Wextra -Werror -Wno-error=pedantic' -DCMAKE_CXX_FLAGS='-Wall -Wextra -Wpedantic -Werror' "
 description = "Builds all ROS 2 packages. Add --packages-select <package names> to build specific packages."
 
 [feature.robot.tasks.build]
-cmd = "colcon build --symlink-install --cmake-args -G 'Unix Makefiles' -DCMAKE_C_FLAGS='-Wall -Wextra -Wno-error=pedantic' -DCMAKE_CXX_FLAGS='-Wall -Wextra -Wpedantic' "
+cmd = "python scripts/smart_build.py --symlink-install --cmake-args -G 'Unix Makefiles' -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_LINKER_TYPE=MOLD -DCMAKE_C_FLAGS='-Wall -Wextra -Wno-error=pedantic' -DCMAKE_CXX_FLAGS='-Wall -Wextra -Wpedantic' "
 description = "Builds all ROS 2 packages. Add --packages-select <package names> to build specific packages."
 
 [tasks.clean]
@@ -60,6 +63,7 @@ clang = ">=21.1.0,<22"  # Needed for r2r rust bindings generation
 beartype = ">=0.22.6,<0.23"
 breathe = ">=4.36.0,<5"
 cbor2 = ">=5.9.0,<6"
+ccache = ">=4.14.3,<5"  # Compiler cache, used as CMake compiler launcher by the build task
 cmake = "<3.30"  # Constraint to avoid issues with deprecated features in newer cmake versions
 colorama = ">=0.4.6,<0.5"
 compilers = ">=1.11.0,<2"
@@ -80,6 +84,7 @@ libnuma = ">=2.0.18,<3"
 libopencv = ">=4.11.0,<5"
 libprotobuf = ">=6.31.1,<7"
 matplotlib = ">=3.10.8,<4"
+mold = ">=2.40.4,<3"  # Fast parallel linker, selected via CMAKE_LINKER_TYPE in the build task
 mujoco = ">=3.6.0,<4"
 mypy = ">=1.18.2,<2"
 ninja = ">=1.13.2,<2"
@@ -230,6 +235,7 @@ RCUTILS_CONSOLE_OUTPUT_FORMAT="[{severity}] [{name}]: {message} ({function_name}
 RMW_IMPLEMENTATION = "rmw_zenoh_cpp"
 COLCON_LOG_LEVEL = "30"
 LIBCLANG_PATH="$CONDA_PREFIX/lib"  # Needed for r2r rust bindings on some systems
+CCACHE_BASEDIR = "$PIXI_PROJECT_ROOT"  # Store paths relative to the workspace, so checkouts at other paths share ccache hits
 PYTHONWARNINGS="ignore:::setuptools.command.install,ignore:::setuptools.command.easy_install,ignore:::pkg_resources,ignore:easy_install command is deprecated,ignore:setup.py install is deprecated,ignore:pkg_resources:DeprecationWarning"
 ALSA_PLUGIN_DIR = "/usr/lib/x86_64-linux-gnu/alsa-lib"
 
