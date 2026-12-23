@@ -40,6 +40,7 @@ from numpy.typing import NDArray
 from scipy.optimize import linear_sum_assignment
 
 from bitbots_blackboard.capsules import AbstractBlackboardCapsule, cached_capsule_function
+from bitbots_blackboard.capsules.world_model_capsule import NoFieldError
 
 
 class RobotAssignment(TypedDict):
@@ -259,24 +260,26 @@ class PositioningCapsule(AbstractBlackboardCapsule):
     def __init__(self, node, blackboard):
         super().__init__(node, blackboard)
 
-        parameters = get_parameters_from_other_node(
-            self._node,
-            "/parameter_blackboard",
-            [
-                "field.goal.width",
-                "field.markings.penalty_area.size.x",
-                "field.size.x",
-                "field.size.y",
-            ],
-        )
+        # A formation is relative to the field, so there is none without a field
+        self._field: Field | None = None
+        if self._blackboard.world_model.field_available:
+            parameters = get_parameters_from_other_node(
+                self._node,
+                "/parameter_blackboard",
+                [
+                    "field.goal.width",
+                    "field.markings.penalty_area.size.x",
+                    "field.size.x",
+                    "field.size.y",
+                ],
+            )
+            self._field = Field(
+                length=parameters["field.size.x"],
+                width=parameters["field.size.y"],
+                goal_width=parameters["field.goal.width"],
+            )
 
         self.formation_config = get_parameter_dict(self._node, "formation")
-
-        self._field = Field(
-            length=parameters["field.size.x"],
-            width=parameters["field.size.y"],
-            goal_width=parameters["field.goal.width"],
-        )
         self._params = Params()
         for param in fields(self._params):
             assert param.type in (float, int, bool)
@@ -302,6 +305,9 @@ class PositioningCapsule(AbstractBlackboardCapsule):
         return Role(assignment[own_id]["role"])
 
     def _get_formation_assignment(self, set_play=False) -> dict[int, RobotAssignment]:
+        if self._field is None:
+            raise NoFieldError("A formation is needed, but the loaded field config has no field. Select a real field.")
+
         ball_pose = self._blackboard.world_model.get_best_ball_point_stamped()
         ball = np.array([ball_pose.point.x, ball_pose.point.y])
         robot_poses = self._blackboard.team_data.get_robot_poses()

@@ -4,7 +4,7 @@ from typing import Optional
 import soccer_vision_3d_msgs.msg as sv3dm
 import tf2_ros as tf2
 from bitbots_global_planner import ObstacleMap, ObstacleMapConfig, PolygonObstacle, RoundObstacle
-from bitbots_utils.utils import get_parameters_from_other_node
+from bitbots_utils.utils import get_parameters_from_other_node, is_field_available
 from geometry_msgs.msg import PoseStamped
 from nav_msgs.msg import Path
 from rclpy.duration import Duration
@@ -57,16 +57,20 @@ class VisibilityPlanner(Planner):
         self.ball_obstacle_active: bool = True
         self.frame: str = self.node.config.map.planning_frame
 
-        # Get the field dimensions from the global parameter blackboard
-        field_parameters = get_parameters_from_other_node(
-            self.node, "/parameter_blackboard", ["field.size.x", "field.goal.width", "field.goal.depth"]
-        )
         # Create static obstacles for both goals, so we don't plan paths through them
-        self.goal_obstacles: list[PolygonObstacle] = self._create_goal_obstacles(
-            field_length=field_parameters["field.size.x"],
-            goal_width=field_parameters["field.goal.width"],
-            goal_depth=field_parameters["field.goal.depth"],
-        )
+        self.goal_obstacles: list[PolygonObstacle] = []
+        if is_field_available(self.node):
+            # Get the field dimensions from the global parameter blackboard
+            field_parameters = get_parameters_from_other_node(
+                self.node, "/parameter_blackboard", ["field.size.x", "field.goal.width", "field.goal.depth"]
+            )
+            self.goal_obstacles = self._create_goal_obstacles(
+                field_length=field_parameters["field.size.x"],
+                goal_width=field_parameters["field.goal.width"],
+                goal_depth=field_parameters["field.goal.depth"],
+            )
+        else:
+            self.node.get_logger().info("No field available, planning without goal obstacles")
 
     def _create_goal_obstacles(
         self, field_length: float, goal_width: float, goal_depth: float

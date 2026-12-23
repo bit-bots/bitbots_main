@@ -7,6 +7,7 @@
 parameter_blackboard:
   ros__parameters:
     field:
+      available: true
       size:
         x: 5.0
         y: 3.87

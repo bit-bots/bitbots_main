@@ -31,13 +31,6 @@ class CostmapCapsule(AbstractBlackboardCapsule):
         self.map_frame: str = self._node.get_parameter("map_frame").value
         self.base_footprint_frame: str = self._node.get_parameter("base_footprint_frame").value
 
-        parameters = get_parameters_from_other_node(
-            self._node, "/parameter_blackboard", ["field.size.x", "field.size.y", "field.goal.width"]
-        )
-        self.field_length: float = parameters["field.size.x"]
-        self.field_width: float = parameters["field.size.y"]
-        self.goal_width: float = parameters["field.goal.width"]
-
         self.map_margin: float = self.body_config["map_margin"]
         self.obstacle_costmap_smoothing_sigma: float = self.body_config["obstacle_costmap_smoothing_sigma"]
         self.obstacle_cost: float = self.body_config["obstacle_cost"]
@@ -51,6 +44,18 @@ class CostmapCapsule(AbstractBlackboardCapsule):
             None  # global heading map (static) only dependent on field structure
         )
 
+        # The costmap describes positions on the field, so there is none without a field
+        if not self._blackboard.world_model.field_available:
+            self._node.get_logger().info("No field available, running without a costmap")
+            return
+
+        parameters = get_parameters_from_other_node(
+            self._node, "/parameter_blackboard", ["field.size.x", "field.size.y", "field.goal.width"]
+        )
+        self.field_length: float = parameters["field.size.x"]
+        self.field_width: float = parameters["field.size.y"]
+        self.goal_width: float = parameters["field.goal.width"]
+
         # Calculates the base costmap and gradient map based on it
         self.calc_base_costmap()
         self.calc_gradients()
@@ -59,6 +64,9 @@ class CostmapCapsule(AbstractBlackboardCapsule):
         """
         Callback with new robot detections
         """
+        if not self._blackboard.world_model.field_available:
+            return
+
         # Init a new obstacle costmap
         obstacle_map = np.zeros_like(self.costmap)
 

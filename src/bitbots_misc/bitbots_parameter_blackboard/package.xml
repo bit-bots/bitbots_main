@@ -21,6 +21,8 @@
     <depend>python3-yaml</depend>
     <depend>demo_nodes_cpp</depend>
 
+    <test_depend>ament_cmake_pytest</test_depend>
+
     <export>
         <bitbots_documentation>
             <status>unknown</status>

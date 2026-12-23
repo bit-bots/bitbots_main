@@ -10,6 +10,10 @@ enable_bitbots_docs()
 if(BUILD_TESTING)
   find_package(ament_cmake_mypy REQUIRED)
   ament_mypy(CONFIG_FILE "${CMAKE_CURRENT_LIST_DIR}/mypy.ini")
+
+  find_package(ament_cmake_pytest REQUIRED)
+  ament_add_pytest_test(no_field test/test_no_field.py PYTHON_EXECUTABLE
+                        "${PYTHON_EXECUTABLE}")
 endif()
 
 install(DIRECTORY scripts/ USE_SOURCE_PERMISSIONS

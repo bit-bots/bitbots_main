@@ -2,7 +2,7 @@ import math
 
 import numpy as np
 import tf2_ros as tf2
-from bitbots_utils.utils import get_parameters_from_other_node
+from bitbots_utils.utils import get_parameters_from_other_node, is_field_available
 from geometry_msgs.msg import (
     Pose,
     PoseStamped,
@@ -27,6 +27,10 @@ class WorldModelTFError(Exception): ...
 class WorldModelPositionTFError(WorldModelTFError): ...
 
 
+class NoFieldError(Exception):
+    """Raised if something needs the field, but the loaded field config says that there is none."""
+
+
 class WorldModelCapsule(AbstractBlackboardCapsule):
     """Provides information about the world model."""
 
@@ -35,20 +39,20 @@ class WorldModelCapsule(AbstractBlackboardCapsule):
 
         # Init Parameters
         # Get global parameters
-        parameters = get_parameters_from_other_node(
-            self._node,
-            "/parameter_blackboard",
-            [
-                "field.goal.width",
-                "field.markings.penalty_area.size.x",
-                "field.size.x",
-                "field.size.y",
-            ],
-        )
-        self.goal_width: float = parameters["field.goal.width"]
-        self.penalty_area_size_x: float = parameters["field.markings.penalty_area.size.x"]
-        self.field_length: float = parameters["field.size.x"]
-        self.field_width: float = parameters["field.size.y"]
+        # The field dimensions are only known if there is a field, see the properties below
+        self.field_available: bool = is_field_available(self._node)
+        self._field_parameters: dict[str, float] = {}
+        if self.field_available:
+            self._field_parameters = get_parameters_from_other_node(
+                self._node,
+                "/parameter_blackboard",
+                [
+                    "field.goal.width",
+                    "field.markings.penalty_area.size.x",
+                    "field.size.x",
+                    "field.size.y",
+                ],
+            )
 
         # Define the frames
         self.base_footprint_frame: str = self._node.get_parameter("base_footprint_frame").value
@@ -76,6 +80,31 @@ class WorldModelCapsule(AbstractBlackboardCapsule):
 
         # Services
         self.reset_ball_filter = self._node.create_client(Trigger, "ball_filter_reset")
+
+    #############
+    ### Field ###
+    #############
+
+    def _get_field_parameter(self, name: str) -> float:
+        if not self.field_available:
+            raise NoFieldError(f"'{name}' is needed, but the loaded field config has no field. Select a real field.")
+        return self._field_parameters[name]
+
+    @property
+    def field_length(self) -> float:
+        return self._get_field_parameter("field.size.x")
+
+    @property
+    def field_width(self) -> float:
+        return self._get_field_parameter("field.size.y")
+
+    @property
+    def goal_width(self) -> float:
+        return self._get_field_parameter("field.goal.width")
+
+    @property
+    def penalty_area_size_x(self) -> float:
+        return self._get_field_parameter("field.markings.penalty_area.size.x")
 
     ############
     ### Ball ###

@@ -5,7 +5,6 @@ from pathlib import Path
 
 import mujoco
 import numpy as np
-import yaml
 from ament_index_python.packages import get_package_share_directory
 from geometry_msgs.msg import PoseStamped
 from mujoco import viewer
@@ -22,7 +21,7 @@ from bitbots_msgs.msg import JointCommand
 from bitbots_msgs.srv import MoveBall, SimulatorPush
 from bitbots_mujoco_sim.camera import CAMERA_HEIGHT, CAMERA_WIDTH
 from bitbots_mujoco_sim.robot import Robot
-from bitbots_mujoco_sim.world import generate_world_xml
+from bitbots_mujoco_sim.world import generate_world_xml, load_field_size
 
 BALL_JOINT_NAME = "ball-root"
 
@@ -195,13 +194,9 @@ class Simulation(Node):
 
     def _generate_default_world(self) -> str:
         field_name = self.get_parameter("fieldname").get_parameter_value().string_value
-        blackboard_share = get_package_share_directory("bitbots_parameter_blackboard")
-        field_config_path = Path(blackboard_share) / "config" / "fields" / field_name / "config.yaml"
-        with open(field_config_path) as field_config_file:
-            field_config = yaml.safe_load(field_config_file)
-            field_size = field_config["parameter_blackboard"]["ros__parameters"]["field"]["size"]
+        field_length, field_width = load_field_size(field_name)
 
-        return str(generate_world_xml((1, 0), self.package_path, "piplus", field_size["x"], field_size["y"]))
+        return str(generate_world_xml((1, 0), self.package_path, "piplus", field_length, field_width))
 
     def _find_robot_indices(self) -> list[int]:
         """Find all robot instances by looking for bodies named 'robot_<index>_base_link'."""

@@ -119,6 +119,18 @@ def get_parameters_from_other_node(
     return results
 
 
+def is_field_available(own_node: Node) -> bool:
+    """
+    Returns whether we are on a proper field, based on the field config loaded by the parameter blackboard.
+    If this is not the case (e.g. during demos), the field config does not provide any field dimensions.
+    """
+    name = "field.available"
+    available = get_parameters_from_other_node(own_node, "/parameter_blackboard", [name])[name]
+    if not isinstance(available, bool):
+        raise RuntimeError(f"The loaded field config needs to set '{name}' to true or false, but it is '{available}'")
+    return available
+
+
 def get_parameters_from_other_node_sync(
     own_node: Node, other_node_name: str, parameter_names: list[str], service_timeout_sec: float = 20.0
 ) -> dict:

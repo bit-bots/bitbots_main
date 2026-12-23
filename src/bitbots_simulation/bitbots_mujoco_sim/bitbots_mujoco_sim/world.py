@@ -13,6 +13,8 @@ import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+import yaml
+from ament_index_python.packages import get_package_share_directory
 from PIL import Image, ImageDraw, ImageFont
 
 # Clearance from the borders of each half and midfield.
@@ -151,6 +153,18 @@ def compute_game_settings(teams: tuple[int, int]) -> list[dict]:
                 }
             )
     return settings
+
+
+def load_field_size(field_name: str) -> tuple[float, float]:
+    """Load the ``(length, width)`` of a field from its configuration."""
+    blackboard_share = get_package_share_directory("bitbots_parameter_blackboard")
+    with open(Path(blackboard_share) / "config" / "fields" / field_name / "config.yaml") as field_config_file:
+        field = yaml.safe_load(field_config_file)["parameter_blackboard"]["ros__parameters"]["field"]
+    if not field["available"]:
+        raise ValueError(
+            f"The robots are placed relative to the field, but '{field_name}' has none. Select a real field."
+        )
+    return field["size"]["x"], field["size"]["y"]
 
 
 def compute_robot_poses(
