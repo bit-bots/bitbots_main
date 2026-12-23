@@ -25,10 +25,6 @@ bitbots_localization:
       type: string
       description: "Topic for the line pointcloud input messages"
       read_only: true
-    goal_topic:
-      type: string
-      description: "Topic for the goal input messages"
-      read_only: true
     particle_publishing_topic:
       type: string
       description: "Topic for the particle publishing messages"
@@ -175,25 +171,9 @@ bitbots_localization:
           description: "Score which is given to a measurement (e.g. projected line pixel) if it is out of the field"
           validation:
             bounds<>: [0.0, 100.0]
-      goal:
-        factor:
-          type: double
-          description: "Weighing how much the goal information is considered for the scoring of a particle"
-          validation:
-            bounds<>: [0.0, 1.0]
-        out_of_field_score:
-          type: double
-          description: "Score which is given to a measurement (e.g. projected goal post) if it is out of the field"
-          validation:
-            bounds<>: [0.0, 100.0]
     confidences:
       line_element:
         type: double
         description: "Confidence we have in each data point of the line information. Meaning each projected line pixel"
-        validation:
-          bounds<>: [0.0, 1.0]
-      goal_element:
-        type: double
-        description: "Confidence we have in each data point of the goal information. Meaning each projected goal post"
         validation:
           bounds<>: [0.0, 1.0]
