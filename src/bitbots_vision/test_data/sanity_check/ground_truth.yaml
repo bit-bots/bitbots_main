@@ -1,0 +1,24 @@
+# Ground truth for the startup vision sanity check.
+# Selected from the TORSO-21 reality/test split (robot-recorded in-game frame
+# with clear ball, two robots, two goalposts, and prominent field lines).
+source:
+  dataset: "TORSO-21"
+  split: "reality/test"
+  image_name: "614-frame2159.jpg"
+  annotation_id: 682900
+  location: "German Open 2019"
+  width: 640
+  height: 360
+
+image: "torso21_614_frame2159.jpg"
+line_mask: "torso21_614_frame2159_line_mask.png"
+
+detections:
+  ball:
+    - [430, 124, 450, 148]
+  robot:
+    - [365, 55, 414, 161]
+    - [595, 76, 640, 171]
+  goalpost:
+    - [190, 2, 232, 202]
+    - [414, 2, 434, 121]

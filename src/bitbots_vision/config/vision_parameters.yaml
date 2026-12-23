@@ -107,3 +107,14 @@ bitbots_vision:
       description: "Pixel margin used to inflate detected ball/goalpost/robot boxes before painting them out of the line mask"
       validation:
         bounds<>: [0, 200]
+
+  sanity_check:
+    enabled:
+      type: bool
+      default_value: true
+      description: "Run startup sanity check against the bundled TORSO-21 ground-truth image and a CPU reference session"
+
+    require_bit_exact:
+      type: bool
+      default_value: false
+      description: "Require exact postprocessed identity (zero box/rating/pixel delta) between GPU runner and CPU reference"

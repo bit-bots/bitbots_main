@@ -23,18 +23,18 @@ bool cpu_fallback_forced() {
 // ---------------------------------------------------------------------------
 
 RfdetrHandler::RfdetrHandler(const std::string& model_path, const ModelConfig& model_config, const RfdetrConfig& cfg,
-                             const rclcpp::Logger& logger)
+                             const rclcpp::Logger& logger, bool force_cpu)
     : env_(ORT_LOGGING_LEVEL_WARNING, "bitbots_vision"), cfg_(cfg), logger_(logger) {
   det_class_names_ = model_config.detection_classes();
 
-  init_session(model_path);
+  init_session(model_path, force_cpu);
 }
 
 // ---------------------------------------------------------------------------
 // init_session – builds the ONNX session with provider fallback chain
 // ---------------------------------------------------------------------------
 
-Ort::SessionOptions RfdetrHandler::build_session_options(bool force_cpu) const {
+Ort::SessionOptions RfdetrHandler::build_session_options(bool force_cpu, bool* registered_gpu_ep) const {
   Ort::SessionOptions session_options;
   session_options.SetIntraOpNumThreads(1);
   session_options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
@@ -47,8 +47,9 @@ Ort::SessionOptions RfdetrHandler::build_session_options(bool force_cpu) const {
     return std::find(available.begin(), available.end(), name) != available.end();
   };
 
+  bool any_gpu_ep = false;
   if (force_cpu) {
-    RCLCPP_WARN(logger_, "Skipping all GPU execution providers, using CPU only");
+    RCLCPP_INFO(logger_, "Skipping all GPU execution providers, using CPU only");
   } else {
     // TRT and CUDA use typed registration APIs and dynamically load their provider shared
     // libraries at registration time. Wrap in try/catch so a missing system library
@@ -57,6 +58,7 @@ Ort::SessionOptions RfdetrHandler::build_session_options(bool force_cpu) const {
       try {
         OrtTensorRTProviderOptions trt_opts{};
         session_options.AppendExecutionProvider_TensorRT(trt_opts);
+        any_gpu_ep = true;
         RCLCPP_INFO(logger_, "ONNX Runtime: registered TensorrtExecutionProvider");
       } catch (const Ort::Exception& e) {
         RCLCPP_WARN(logger_, "TensorrtExecutionProvider unavailable: %s", e.what());
@@ -67,6 +69,7 @@ Ort::SessionOptions RfdetrHandler::build_session_options(bool force_cpu) const {
       try {
         OrtCUDAProviderOptions cuda_opts{};
         session_options.AppendExecutionProvider_CUDA(cuda_opts);
+        any_gpu_ep = true;
         RCLCPP_INFO(logger_, "ONNX Runtime: registered CUDAExecutionProvider");
       } catch (const Ort::Exception& e) {
         RCLCPP_WARN(logger_, "CUDAExecutionProvider unavailable: %s", e.what());
@@ -76,11 +79,16 @@ Ort::SessionOptions RfdetrHandler::build_session_options(bool force_cpu) const {
     if (has_ep("WebGpuExecutionProvider")) {
       try {
         session_options.AppendExecutionProvider("WebGPU", {});
+        any_gpu_ep = true;
         RCLCPP_INFO(logger_, "ONNX Runtime: registered WebGpuExecutionProvider");
       } catch (const Ort::Exception& e) {
         RCLCPP_WARN(logger_, "WebGpuExecutionProvider unavailable: %s", e.what());
       }
     }
+  }
+
+  if (registered_gpu_ep != nullptr) {
+    *registered_gpu_ep = any_gpu_ep;
   }
 
   // List available providers for debugging
@@ -93,21 +101,24 @@ Ort::SessionOptions RfdetrHandler::build_session_options(bool force_cpu) const {
   return session_options;
 }
 
-void RfdetrHandler::init_session(const std::string& model_path) {
+void RfdetrHandler::init_session(const std::string& model_path, bool force_cpu_arg) {
   const std::string onnx_file = model_path + "/onnx/rfdetr.onnx";
   if (!std::filesystem::exists(onnx_file)) {
     throw std::runtime_error("ONNX model file not found: " + onnx_file);
   }
 
-  const bool force_cpu = cpu_fallback_forced();
-  if (force_cpu) {
+  const bool env_force_cpu = cpu_fallback_forced();
+  const bool force_cpu = force_cpu_arg || env_force_cpu;
+  if (env_force_cpu && !force_cpu_arg) {
     RCLCPP_WARN(logger_, "BITBOTS_VISION_FORCE_CPU is set — forcing CPU-only inference");
   }
 
   RCLCPP_INFO(logger_, "Loading ONNX model: %s", onnx_file.c_str());
+  bool registered_gpu_ep = false;
   try {
-    Ort::SessionOptions session_options = build_session_options(force_cpu);
+    Ort::SessionOptions session_options = build_session_options(force_cpu, &registered_gpu_ep);
     session_ = std::make_unique<Ort::Session>(env_, onnx_file.c_str(), session_options);
+    is_cpu_only_ = force_cpu || !registered_gpu_ep;
   } catch (const Ort::Exception& e) {
     if (force_cpu) {
       throw;  // Already CPU-only — nothing left to fall back to.
@@ -120,6 +131,7 @@ void RfdetrHandler::init_session(const std::string& model_path) {
     RCLCPP_ERROR(logger_, "Session creation with GPU execution providers failed (%s) — retrying CPU-only", e.what());
     Ort::SessionOptions cpu_only_options = build_session_options(true);
     session_ = std::make_unique<Ort::Session>(env_, onnx_file.c_str(), cpu_only_options);
+    is_cpu_only_ = true;
   }
 
   // ---- Introspect model I/O ----
@@ -219,6 +231,8 @@ cv::Mat RfdetrHandler::get_line_mask() {
 }
 
 const std::vector<std::string>& RfdetrHandler::detection_class_names() const { return det_class_names_; }
+
+bool RfdetrHandler::is_cpu_only() const { return is_cpu_only_; }
 
 // ---------------------------------------------------------------------------
 // Preprocessing  (BGR uint8 → RGB float32, direct resize, CHW)

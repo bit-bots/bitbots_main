@@ -13,6 +13,7 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 find_package(ament_cmake REQUIRED)
+find_package(ament_index_cpp REQUIRED)
 find_package(backward_ros REQUIRED)
 find_package(cv_bridge REQUIRED)
 find_package(generate_parameter_library REQUIRED)
@@ -128,7 +129,7 @@ generate_parameter_library(vision_parameters config/vision_parameters.yaml)
 add_library(
   bitbots_vision_processing SHARED
   src/rfdetr_processing.cpp src/debug_image.cpp src/model_config.cpp
-  src/onnx_layernorm_decomposition.cpp)
+  src/onnx_layernorm_decomposition.cpp src/sanity_check.cpp)
 
 target_include_directories(
   bitbots_vision_processing
@@ -207,6 +208,7 @@ target_link_libraries(vision bitbots_vision_lib)
 
 ament_target_dependencies(
   vision
+  ament_index_cpp
   backward_ros
   cv_bridge
   rclcpp
@@ -240,6 +242,12 @@ if(BUILD_TESTING)
 
   ament_add_gtest(test_rfdetr_handler test/test_rfdetr_handler.cpp)
   target_link_libraries(test_rfdetr_handler bitbots_vision_lib)
+
+  ament_add_gtest(test_sanity_check test/test_sanity_check.cpp)
+  target_link_libraries(test_sanity_check bitbots_vision_lib)
+  target_compile_definitions(
+    test_sanity_check
+    PRIVATE BITBOTS_VISION_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 endif()
 
 install(TARGETS vision bitbots_vision_lib bitbots_vision_processing
@@ -247,5 +255,6 @@ install(TARGETS vision bitbots_vision_lib bitbots_vision_processing
 install(DIRECTORY include/ DESTINATION include)
 install(DIRECTORY config DESTINATION share/${PROJECT_NAME})
 install(DIRECTORY launch DESTINATION share/${PROJECT_NAME})
+install(DIRECTORY test_data DESTINATION share/${PROJECT_NAME})
 
 ament_package()

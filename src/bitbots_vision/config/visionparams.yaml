@@ -33,3 +33,7 @@ bitbots_vision:
     line:
       mask_threshold: 0.5
       suppress_margin_px: 10
+
+    sanity_check:
+      enabled: true
+      require_bit_exact: false

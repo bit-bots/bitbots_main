@@ -22,6 +22,7 @@
 
   <buildtool_depend>ament_cmake</buildtool_depend>
 
+  <depend>ament_index_cpp</depend>
   <depend>cv_bridge</depend>
   <depend>generate_parameter_library</depend>
   <depend>rclcpp</depend>

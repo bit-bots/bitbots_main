@@ -1,9 +1,11 @@
+#include <ament_index_cpp/get_package_share_directory.hpp>
 #include <bitbots_vision/candidate.hpp>
 #include <bitbots_vision/debug_image.hpp>
 #include <bitbots_vision/model_config.hpp>
 #include <bitbots_vision/rfdetr_config.hpp>
 #include <bitbots_vision/rfdetr_handler.hpp>
 #include <bitbots_vision/rfdetr_handler_interface.hpp>
+#include <bitbots_vision/sanity_check.hpp>
 #ifdef BITBOTS_VISION_HAS_TENSORRT
 #include <bitbots_vision/tensorrt_handler.hpp>
 #endif
@@ -187,7 +189,17 @@ class VisionNode : public rclcpp::Node {
     handler_.reset();
     try {
       model_config_ = ModelConfig::load_from(model_path);
-      handler_ = create_handler(model_path);
+      auto candidate_handler = create_handler(model_path);
+      if (params_.sanity_check.enabled) {
+        handler_ = verify_handler_at_startup(model_path, std::move(candidate_handler));
+        if (!handler_) {
+          loaded_model_path_.clear();
+          return;
+        }
+      } else {
+        RCLCPP_WARN(get_logger(), "Startup vision sanity check is disabled via parameter");
+        handler_ = std::move(candidate_handler);
+      }
     } catch (const std::exception& e) {
       RCLCPP_ERROR(get_logger(), "Failed to load model from '%s': %s", model_path.c_str(), e.what());
       // Forget the previously loaded path so that the next reconfigure retries
@@ -196,6 +208,65 @@ class VisionNode : public rclcpp::Node {
       return;
     }
     loaded_model_path_ = model_path;
+  }
+
+  /// Verify a freshly loaded inference handler against the bundled TORSO-21
+  /// ground-truth fixture and (for GPU runners) against an ONNX Runtime CPU
+  /// reference session. Falls back to the verified CPU session if only the GPU
+  /// runner fails; returns nullptr if even CPU fails the ground-truth check.
+  std::unique_ptr<RfdetrHandlerInterface> verify_handler_at_startup(
+      const std::string& model_path, std::unique_ptr<RfdetrHandlerInterface> candidate_handler) {
+    const std::filesystem::path fixture_dir =
+        std::filesystem::path(ament_index_cpp::get_package_share_directory("bitbots_vision")) / "test_data" /
+        "sanity_check";
+    const auto gt = SanityCheckGroundTruth::load_from(fixture_dir);
+
+    SanityCheckConfig sc_cfg;
+    sc_cfg.require_bit_exact_cpu_match = params_.sanity_check.require_bit_exact;
+
+    std::unique_ptr<RfdetrHandler> cpu_ref;
+    if (!candidate_handler->is_cpu_only()) {
+      cpu_ref = std::make_unique<RfdetrHandler>(model_path, model_config_, sc_cfg.inference_config, get_logger(),
+                                                /*force_cpu=*/true);
+    }
+
+    const RfdetrConfig runtime_cfg = rfdetr_config();
+    const auto report = run_startup_sanity_check(*candidate_handler, cpu_ref.get(), gt, runtime_cfg, sc_cfg);
+    if (report.ok) {
+      RCLCPP_INFO(get_logger(), "Startup vision sanity check PASSED: %s", report.summary().c_str());
+      return candidate_handler;
+    }
+
+    std::string failure_lines;
+    for (const auto& f : report.failures) {
+      failure_lines += "\n  - " + f;
+    }
+    RCLCPP_ERROR(get_logger(),
+                 "\n========================================================================\n"
+                 "ERROR: Startup vision sanity check FAILED!\n"
+                 "  Summary: %s%s\n"
+                 "========================================================================",
+                 report.summary().c_str(), failure_lines.c_str());
+
+    // If a GPU runner failed, check whether the CPU reference itself passes
+    // ground truth so we can run degraded on CPU instead of going blind.
+    if (cpu_ref) {
+      const auto cpu_gt_report = run_startup_sanity_check(*cpu_ref, nullptr, gt, runtime_cfg, sc_cfg);
+      if (cpu_gt_report.ok) {
+        RCLCPP_ERROR(get_logger(),
+                     "Discarding failed GPU runner and falling back to verified CPU-only inference "
+                     "(DEGRADED PERFORMANCE): %s",
+                     cpu_gt_report.summary().c_str());
+        return cpu_ref;
+      }
+      RCLCPP_ERROR(get_logger(),
+                   "CPU reference ALSO failed the ground-truth sanity check (%s) — refusing to publish detections",
+                   cpu_gt_report.summary().c_str());
+    } else {
+      RCLCPP_ERROR(get_logger(),
+                   "CPU-only runner failed the ground-truth sanity check — refusing to publish detections");
+    }
+    return nullptr;
   }
 
   /// Create the preferred inference backend. If the TensorRT backend was
