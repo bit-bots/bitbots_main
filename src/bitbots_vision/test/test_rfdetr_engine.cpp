@@ -224,8 +224,8 @@ class RfdetrEngineTest : public ::testing::Test {
   void SetUp() override {
     directory_ = std::filesystem::path(::testing::TempDir()) /
                  (std::string("rfdetr_") + ::testing::UnitTest::GetInstance()->current_test_info()->name());
-    std::filesystem::create_directories(directory_);
-    path_ = (directory_ / "rfdetr.gguf").string();
+    std::filesystem::create_directories(directory_ / "gguf");
+    path_ = (directory_ / "gguf" / "rfdetr.gguf").string();
   }
   void TearDown() override { std::filesystem::remove_all(directory_); }
 
@@ -428,8 +428,8 @@ class VulkanVariantTest : public RfdetrEngineTest, public ::testing::WithParamIn
   void SetUp() override {
     const std::string name = std::string("rfdetr_vulkan_") + GetParam();
     directory_ = std::filesystem::path(::testing::TempDir()) / name;
-    std::filesystem::create_directories(directory_);
-    path_ = (directory_ / "rfdetr.gguf").string();
+    std::filesystem::create_directories(directory_ / "gguf");
+    path_ = (directory_ / "gguf" / "rfdetr.gguf").string();
     setenv("BITBOTS_VISION_KERNELS", GetParam(), 1);
   }
   void TearDown() override {

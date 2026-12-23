@@ -152,8 +152,8 @@ mind before moving other networks to the GPU.
 Model
 -----
 
-The ``model.path`` parameter points to a GGUF file, or to a directory that contains it with the name ``rfdetr.gguf``.
-Everything that is needed is part of this file, including the names of the classes.
+The ``model.path`` parameter points to a GGUF file, or to a directory that contains it as ``gguf/rfdetr.gguf``, like
+our model packages. Everything that is needed is part of this file, including the names of the classes.
 
 The file is created from the ONNX export of the training and its ``model_config.yaml``, which lists the detection classes
 in the order of the output channels of the model:

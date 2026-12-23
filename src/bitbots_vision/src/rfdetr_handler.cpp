@@ -7,7 +7,8 @@ namespace bitbots_vision {
 
 namespace {
 
-constexpr const char* kModelFileName = "rfdetr.gguf";
+/// Location inside of the model packages
+constexpr const char* kModelFileName = "gguf/rfdetr.gguf";
 constexpr int kErrorThrottleMs = 5000;
 
 std::string resolve_model_file(const std::string& path) {
