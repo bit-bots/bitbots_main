@@ -32,6 +32,9 @@ class RfdetrHandlerInterface {
   virtual cv::Mat get_line_mask() = 0;
 
   virtual const std::vector<std::string>& detection_class_names() const = 0;
+
+  /// Returns true when this runner executes strictly on CPU (no GPU EP).
+  virtual bool is_cpu_only() const { return false; }
 };
 
 }  // namespace bitbots_vision

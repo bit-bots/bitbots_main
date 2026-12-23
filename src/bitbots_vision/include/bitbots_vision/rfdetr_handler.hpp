@@ -46,7 +46,7 @@ namespace bitbots_vision {
 class RfdetrHandler : public RfdetrHandlerInterface {
  public:
   RfdetrHandler(const std::string& model_path, const ModelConfig& model_config, const RfdetrConfig& cfg,
-                const rclcpp::Logger& logger);
+                const rclcpp::Logger& logger, bool force_cpu = false);
 
   /// Update thresholds without reloading the model.
   void reconfigure(const RfdetrConfig& cfg) override;
@@ -65,6 +65,8 @@ class RfdetrHandler : public RfdetrHandlerInterface {
   cv::Mat get_line_mask() override;
 
   const std::vector<std::string>& detection_class_names() const override;
+
+  bool is_cpu_only() const override;
 
  private:
   // ----- ONNX Runtime objects -----
@@ -94,16 +96,19 @@ class RfdetrHandler : public RfdetrHandlerInterface {
   int orig_w_{0};
 
   bool prediction_is_fresh_{true};
+  bool is_cpu_only_{false};
 
   // Cached results
   std::unordered_map<std::string, std::vector<Candidate>> det_results_;
   cv::Mat line_mask_result_;
 
   // ----- Helpers -----
-  void init_session(const std::string& model_path);
+  void init_session(const std::string& model_path, bool force_cpu_arg);
   // Builds a fresh SessionOptions with execution providers registered in
   // priority order (TensorRT -> CUDA -> WebGPU), or CPU-only if force_cpu is set.
-  Ort::SessionOptions build_session_options(bool force_cpu) const;
+  // If registered_gpu_ep is non-null, sets it to true iff at least one GPU EP
+  // was successfully registered on the returned options.
+  Ort::SessionOptions build_session_options(bool force_cpu, bool* registered_gpu_ep = nullptr) const;
   void preprocess(const cv::Mat& bgr_image);
   void run_inference();
 };
