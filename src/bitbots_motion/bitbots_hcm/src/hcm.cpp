@@ -265,17 +265,16 @@ int main(int argc, char** argv) {
   auto last_time = node->get_clock()->now();
   rclcpp::Rate rate(100.0, node->get_clock());
   while (rclcpp::ok()) {
-    // Pace on the node's clock (sim time in simulation, wall time on hardware)
-    // without a 1 ms busy-polling loop, accounting for tick() execution time.
-    rate.sleep();
-    if (!rclcpp::ok()) {
-      break;
-    }
     auto current_time = node->get_clock()->now();
+    // Skip ticking before /clock starts (t=0) and avoid a duplicate tick at the
+    // same timestamp when rclcpp::Rate resets after a sim-time jump.
     if (current_time > last_time) {
       last_time = current_time;
       node->tick();
     }
+    // Pace on the node's clock (sim time in simulation, wall time on hardware)
+    // while accounting for tick() execution time.
+    rate.sleep();
   }
   // Join the thread
   thread_obj.join();
