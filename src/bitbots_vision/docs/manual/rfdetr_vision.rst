@@ -49,11 +49,21 @@ selected based on the capabilities of the device:
   faster. Layers that are too small for it use the next variant.
 * ``VK_KHR_cooperative_matrix``: matrix cores of other current GPUs and drivers
 * ``VK_NV_cooperative_matrix``: older extension with the same purpose, intended for the drivers of older JetPack versions
+  It uses separate shaders and a different memory layout, see below.
 * Plain compute shaders with half precision inputs for other GPUs
 * Plain compute shaders with full precision for GPUs that can store half precision floats, but not calculate with them.
   They are slower, but not less accurate.
 
 GPUs that can't even store half precision floats are ignored by ggml, so the CPU is used if there is no other one.
+
+Memory layout
+~~~~~~~~~~~~~
+
+Matrices are stored row by row by default. The variant for ``VK_NV_cooperative_matrix`` stores them as panels instead, see
+``matrix_index`` in ``common.glsl``. A tile of a cooperative matrix is a consecutive block of memory with this layout, so the
+shaders (``linear_panels.comp`` and ``attention_panels.comp``) load it directly from the buffer without staging it in shared
+memory. This is much faster on a Jetson: the size of the shared memory limits how many workgroups run at the same time, and
+its GPU depends on many of them to hide the latency of the memory. The accuracy is the same.
 
 Changes to ggml
 ~~~~~~~~~~~~~~~
@@ -98,6 +108,9 @@ device, driver, or model:
 
 The clock of a GPU depends on its load and has a large influence on the results. On a Jetson, select the
 intended power mode and run ``jetson_clocks`` before measuring.
+
+After the shaders were changed or the shader cache was deleted, the driver on a Jetson keeps compiling in the background for a
+while. This occupies a CPU core, but it stops on its own. Wait for it before measuring the CPU load.
 
 Model
 -----

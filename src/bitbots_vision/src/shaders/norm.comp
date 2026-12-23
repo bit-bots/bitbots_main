@@ -12,6 +12,9 @@ layout(constant_id = 6) const uint SILU = 0;
 layout(constant_id = 7) const uint ROW_MAP = 0;  // 0: none, 1: rows with a negative index are filled with zeros
 layout(constant_id = 8) const uint OFFSET_OUT = 0;
 
+layout(constant_id = 9) const uint ROWS_X = 1;
+layout(constant_id = 10) const uint ROWS_OUT = 1;
+
 layout(local_size_x_id = 0) in;
 
 layout(binding = 0) readonly buffer X { f16vec4 x[]; };
@@ -42,7 +45,7 @@ void main() {
     const int source = ROW_MAP != 0 ? row_map[row] : int(row);
     if (source < 0) {
         for (uint c = id; c < COUNT; c += LOCAL_SIZE) {
-            result[(row * STRIDE_OUT + OFFSET_OUT) / 4 + c] = f16vec4(0.0);
+            result[matrix_index(row, OFFSET_OUT + c * 4, ROWS_OUT, STRIDE_OUT) / 4] = f16vec4(0.0);
         }
         return;
     }
@@ -51,7 +54,7 @@ void main() {
     float sum = 0.0;
     [[unroll]] for (uint i = 0; i < PER_INVOCATION; i++) {
         const uint c = id + i * LOCAL_SIZE;
-        v[i] = c < COUNT ? vec4(x[uint(source) * (STRIDE_X / 4) + c]) : vec4(0.0);
+        v[i] = c < COUNT ? vec4(x[matrix_index(uint(source), c * 4, ROWS_X, STRIDE_X) / 4]) : vec4(0.0);
         sum += dot(v[i], vec4(1.0));
     }
     const float mean = workgroup_sum(sum) / CHANNELS;
@@ -68,7 +71,7 @@ void main() {
             if (SILU != 0) {
                 y = y / (1.0 + exp(-y));
             }
-            result[(row * STRIDE_OUT + OFFSET_OUT) / 4 + c] = f16vec4(round_half(y));
+            result[matrix_index(row, OFFSET_OUT + c * 4, ROWS_OUT, STRIDE_OUT) / 4] = f16vec4(round_half(y));
         }
     }
 }

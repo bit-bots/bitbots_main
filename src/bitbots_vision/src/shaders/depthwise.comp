@@ -52,7 +52,7 @@ void main() {
         [[unroll]] for (int px = -1; px <= int(BLOCK); px++) {
             const ivec2 p = corner + ivec2(px, y);
             const bool inside = all(greaterThanEqual(p, ivec2(0))) && all(lessThan(p, ivec2(SIZE)));
-            const vec4 value = inside ? vec4(x[(uint(p.y) * SIZE + uint(p.x)) * COUNT + c]) : vec4(0.0);
+            const vec4 value = inside ? vec4(x[matrix_index(uint(p.y) * SIZE + uint(p.x), c * 4, SIZE * SIZE, COUNT * 4) / 4]) : vec4(0.0);
             [[unroll]] for (int dy = -1; dy <= 1; dy++) {
                 [[unroll]] for (int dx = -1; dx <= 1; dx++) {
                     const ivec2 target = ivec2(px + dx, y + dy);
@@ -77,6 +77,6 @@ void main() {
     [[unroll]] for (uint i = 0; i < BLOCK * BLOCK; i++) {
         const float factor = inversesqrt(variance[i / BLOCK][i % BLOCK] + EPS);
         const uvec2 p = uvec2(corner) + uvec2(i % BLOCK, i / BLOCK);
-        result[(p.y * SIZE + p.x) * COUNT + c] = f16vec4(round_half(v[i] * factor * weight[c] + bias[c]));
+        result[matrix_index(p.y * SIZE + p.x, c * 4, SIZE * SIZE, COUNT * 4) / 4] = f16vec4(round_half(v[i] * factor * weight[c] + bias[c]));
     }
 }

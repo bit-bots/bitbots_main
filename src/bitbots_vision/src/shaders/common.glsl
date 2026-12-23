@@ -21,6 +21,7 @@
 #define mat_a coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA>
 #define mat_b coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB>
 #define mat_acc coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>
+#define mat_result coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>
 // (matrix, buffer, first element, stride): the memory holds the rows / the columns of the matrix consecutively
 #define load_rows(m, buf, element, stride) coopMatLoad(m, buf, element, stride, gl_CooperativeMatrixLayoutRowMajor)
 #define load_cols(m, buf, element, stride) coopMatLoad(m, buf, element, stride, gl_CooperativeMatrixLayoutColumnMajor)
@@ -36,14 +37,12 @@
 #define mat_a fcoopmatNV<16, gl_ScopeSubgroup, 16, 16>
 #define mat_b fcoopmatNV<16, gl_ScopeSubgroup, 16, 16>
 #define mat_acc fcoopmatNV<32, gl_ScopeSubgroup, 16, 16>
+#define mat_result fcoopmatNV<16, gl_ScopeSubgroup, 16, 16>
 #define load_rows(m, buf, element, stride) coopMatLoadNV(m, buf, element, stride, false)
 #define load_cols(m, buf, element, stride) coopMatLoadNV(m, buf, element, stride, true)
 #define store_rows(m, buf, element, stride) coopMatStoreNV(m, buf, element, stride, false)
 #define store_cols(m, buf, element, stride) coopMatStoreNV(m, buf, element, stride, true)
 #define mul_add(a, b, acc) coopMatMulAddNV(a, b, acc)
-// Only scalar elements are allowed here, so there must be a scalar alias of the buffer with the suffix 1
-#define load_rows4(m, buf, element, stride) load_rows(m, buf##1, element, stride)
-#define load_cols4(m, buf, element, stride) load_cols(m, buf##1, element, stride)
 #endif
 
 // Cooperative matrices of any size, which are distributed among the whole workgroup. The driver loads them from buffers
@@ -62,6 +61,18 @@ tensorLayoutNV<2> matrix_layout(uint rows, uint columns, uint stride) {
 }
 #define TRANSPOSE createTensorViewNV(2, false, 1, 0)
 #endif
+
+// Matrices are either stored row by row, or as panels of 16 channels: [channels / 16][rows][16]. With the latter, a block of
+// 16x16 elements is stored consecutively and starts at any row, so the hardware is able to load it at once.
+#ifdef PANELS
+#define MATRIX_INDEX(row, channel, rows, stride) (((channel) / 16 * (rows) + (row)) * 16 + (channel) % 16)
+#else
+#define MATRIX_INDEX(row, channel, rows, stride) ((row) * (stride) + (channel))
+#endif
+
+uint matrix_index(uint row, uint channel, uint rows, uint stride) {
+    return MATRIX_INDEX(row, channel, rows, stride);
+}
 
 // Rounds to the nearest value with the precision of a half precision float (Veltkamp's algorithm). Devices are allowed to
 // truncate values when they are converted, which has a visible influence on the results.

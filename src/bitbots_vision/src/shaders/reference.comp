@@ -1,12 +1,15 @@
 #version 460
-// Decodes the boxes of the selected proposals and refines them with the learned offsets of the queries. A row of the
-// result consists of the sine embedding of the box (float16) and the box itself (float32).
+// Decodes the boxes of the selected proposals and refines them with the learned offsets of the queries. The result is the
+// matrix of the sine embeddings of all boxes (float16), followed by the boxes themselves (float32).
 #include "common.glsl"
 
 layout(constant_id = 0) const uint LOCAL_SIZE = 32;
-layout(constant_id = 1) const uint STRIDE_SELECTED = 260;
+layout(constant_id = 1) const uint STRIDE_SELECTED = 272;
 layout(constant_id = 2) const uint STRIDE_DELTA = 16;
 layout(constant_id = 3) const uint FREQUENCIES = 64;
+
+layout(constant_id = 4) const uint QUERIES = 300;
+layout(constant_id = 5) const uint CHANNELS = 256;  // The index of the proposal follows these channels
 
 layout(local_size_x_id = 0) in;
 
@@ -26,22 +29,23 @@ uvec2 pack(vec4 v) {
 
 void main() {
     const uint query = gl_WorkGroupID.x;
-    const uint anchor = uint(float(selected[(query + 1) * STRIDE_SELECTED - 4]));
+    const uint anchor = uint(float(selected[matrix_index(query, CHANNELS, QUERIES, STRIDE_SELECTED)]));
     const vec4 d = vec4(delta[query * (STRIDE_DELTA / 4)]);
     const vec2 size = exp(d.zw) * anchor_size[anchor];
     const vec2 center = d.xy * anchor_size[anchor] + anchor_center[anchor];
     const vec4 box = vec4(size * ref_offset[query] + center, size * ref_scale[query]);
 
-    // Values per row in units of uvec2: sines and cosines of all coordinates, followed by the box
-    const uint row = query * (FREQUENCIES * 2 + 2);
+    // The elements have four components. A row consists of the sines and cosines of all coordinates.
+    const uint STRIDE = FREQUENCIES * 8;
     for (uint i = gl_LocalInvocationIndex; i < FREQUENCIES; i += LOCAL_SIZE) {
         const float value = box[i / (FREQUENCIES / 4)];
         const uint f = i % (FREQUENCIES / 4);
-        result[row + i] = pack(sin(value * sin_frequency[f]));
-        result[row + FREQUENCIES + i] = pack(cos(value * cos_frequency[f]));
+        result[matrix_index(query, i * 4, QUERIES, STRIDE) / 4] = pack(sin(value * sin_frequency[f]));
+        result[matrix_index(query, (FREQUENCIES + i) * 4, QUERIES, STRIDE) / 4] = pack(cos(value * cos_frequency[f]));
     }
     if (gl_LocalInvocationIndex == 0) {
-        result[row + FREQUENCIES * 2] = floatBitsToUint(box.xy);
-        result[row + FREQUENCIES * 2 + 1] = floatBitsToUint(box.zw);
+        const uint position = QUERIES * STRIDE / 4 + query * 2;
+        result[position] = floatBitsToUint(box.xy);
+        result[position + 1] = floatBitsToUint(box.zw);
     }
 }

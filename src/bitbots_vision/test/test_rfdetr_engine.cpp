@@ -370,32 +370,41 @@ class VulkanVariantTest : public RfdetrEngineTest, public ::testing::WithParamIn
     unsetenv("BITBOTS_VISION_KERNELS");
     RfdetrEngineTest::TearDown();
   }
+
+  /// Skips the test if the variant supports neither this device nor the dimensions of the model
+  void compare_with_cpu(const RfdetrModel& model) {
+    const std::string device = vulkan_device();
+    if (device.empty()) {
+      GTEST_SKIP() << "This machine has no Vulkan device";
+    }
+    std::unique_ptr<RfdetrEngine> engine;
+    try {
+      engine = create_engine(model, device, no_warnings);
+    } catch (const std::runtime_error& e) {
+      const std::string problem = e.what();
+      const bool too_small = model.queries < ModelWriter::kQueries && problem.find("too few rows") != std::string::npos;
+      if (!too_small && problem.find("BITBOTS_VISION_KERNELS") == std::string::npos) {
+        throw;
+      }
+      GTEST_SKIP() << problem;
+    }
+    const auto reference = create_engine(model, "CPU", no_warnings);
+    fill_input(model, *engine);
+    fill_input(model, *reference);
+    reference->run();
+    for (int run = 0; run < 2; ++run) {  // The recorded commands have to be reusable
+      engine->run();
+      expect_near(engine->mask(), reference->mask(), model.mask_size() * model.mask_size(), 0.03f, "mask");
+      expect_same_queries(model, *engine, *reference, 0.03f);
+    }
+  }
 };
 
-TEST_P(VulkanVariantTest, MatchesCpu) {
-  const std::string device = vulkan_device();
-  if (device.empty()) {
-    GTEST_SKIP() << "This machine has no Vulkan device";
-  }
-  const RfdetrModel model(write_model());
-  std::unique_ptr<RfdetrEngine> engine;
-  try {
-    engine = create_engine(model, device, no_warnings);
-  } catch (const std::runtime_error& e) {
-    if (std::string(e.what()).find("BITBOTS_VISION_KERNELS") == std::string::npos) {
-      throw;
-    }
-    GTEST_SKIP() << e.what();
-  }
-  const auto reference = create_engine(model, "CPU", no_warnings);
-  fill_input(model, *engine);
-  fill_input(model, *reference);
-  reference->run();
-  for (int run = 0; run < 2; ++run) {  // The recorded commands have to be reusable
-    engine->run();
-    expect_near(engine->mask(), reference->mask(), model.mask_size() * model.mask_size(), 0.03f, "mask");
-    expect_same_queries(model, *engine, *reference, 0.03f);
-  }
+TEST_P(VulkanVariantTest, MatchesCpu) { compare_with_cpu(RfdetrModel(write_model())); }
+
+TEST_P(VulkanVariantTest, FewQueriesMatchCpuOrAreRejected) {
+  ModelWriter(33).write(path_);  // Not a multiple of any block size, and too few for the larger blocks
+  compare_with_cpu(RfdetrModel(path_));
 }
 
 TEST_F(RfdetrEngineTest, VulkanRejectsUnsupportedDimensions) {
@@ -403,7 +412,7 @@ TEST_F(RfdetrEngineTest, VulkanRejectsUnsupportedDimensions) {
   if (device.empty()) {
     GTEST_SKIP() << "This machine has no Vulkan device";
   }
-  ModelWriter(33).write(path_);  // Less queries than the size of a block
+  ModelWriter(17).write(path_);  // Less queries than the smallest block of any variant
   EXPECT_THROW(create_engine(RfdetrModel(path_), device, no_warnings), std::runtime_error);
 }
 

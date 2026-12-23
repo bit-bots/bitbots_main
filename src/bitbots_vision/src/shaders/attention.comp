@@ -24,10 +24,6 @@ layout(local_size_x_id = 0) in;
 layout(binding = 0) readonly buffer Qk { f16vec4 qk[]; };
 layout(binding = 1) readonly buffer V { f16vec4 v[]; };
 layout(binding = 2) writeonly buffer Out { f16vec4 result[]; };
-#ifdef COOPMAT_NV
-layout(binding = 0) readonly buffer Qk1 { float16_t qk1[]; };
-layout(binding = 1) readonly buffer V1 { float16_t v1[]; };
-#endif
 
 const uint DIM4 = HEAD_DIM / 4;
 const float MARGIN = 6.0;

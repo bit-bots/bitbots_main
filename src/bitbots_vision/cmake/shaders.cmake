@@ -39,6 +39,7 @@ foreach(
   depthwise
   mask)
   add_shader(${shader} ${shader})
+  add_shader(${shader}_panels ${shader} -DPANELS)
 endforeach()
 
 # Without cooperative matrices, for devices with and without half precision
@@ -49,17 +50,18 @@ add_shader(linear_extra_fp32 linear -DEXTRA_INPUTS)
 add_shader(linear_fp16 linear -DHALF_ARITHMETIC)
 add_shader(linear_extra_fp16 linear -DHALF_ARITHMETIC -DEXTRA_INPUTS)
 
-# With each of the extensions that provide cooperative matrices
-foreach(extension KHR NV)
-  string(TOLOWER ${extension} suffix)
-  add_shader(linear_${suffix} linear -DCOOPMAT_${extension})
-  add_shader(linear_extra_${suffix} linear -DCOOPMAT_${extension}
-             -DEXTRA_INPUTS)
-  add_shader(linear_split_${suffix} linear -DCOOPMAT_${extension} -DSPLIT)
-  add_shader(linear_extra_split_${suffix} linear -DCOOPMAT_${extension}
-             -DEXTRA_INPUTS -DSPLIT)
-  add_shader(attention_${suffix} attention -DCOOPMAT_${extension})
-endforeach()
+# With cooperative matrices
+add_shader(linear_khr linear -DCOOPMAT_KHR)
+add_shader(linear_extra_khr linear -DCOOPMAT_KHR -DEXTRA_INPUTS)
+add_shader(linear_split_khr linear -DCOOPMAT_KHR -DSPLIT)
+add_shader(linear_extra_split_khr linear -DCOOPMAT_KHR -DEXTRA_INPUTS -DSPLIT)
+add_shader(attention_khr attention -DCOOPMAT_KHR)
+
+# The same for matrices that are stored as panels, see common.glsl
+add_shader(linear_panels_nv linear_panels -DCOOPMAT_NV -DPANELS)
+add_shader(linear_extra_panels_nv linear_panels -DCOOPMAT_NV -DPANELS
+           -DEXTRA_INPUTS)
+add_shader(attention_panels_nv attention_panels -DCOOPMAT_NV -DPANELS)
 
 # With matrices in workgroup scope, which need a newer version of SPIR-V
 set(SHADER_TARGET vulkan1.3)

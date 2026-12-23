@@ -6,7 +6,7 @@ layout(constant_id = 0) const uint LOCAL_SIZE = 32;
 layout(constant_id = 1) const uint QUERIES = 300;
 layout(constant_id = 2) const uint CLASSES = 5;
 layout(constant_id = 3) const uint STRIDE_IN = 16;
-layout(constant_id = 4) const uint STRIDE_REFERENCE = 260;  // In units of float
+layout(constant_id = 4) const uint EMBEDDING = 512;  // Channels of the sine embedding in front of the boxes
 
 layout(local_size_x_id = 0) in;
 
@@ -20,7 +20,7 @@ void main() {
     if (query >= QUERIES) {
         return;
     }
-    const uint box = (query + 1) * STRIDE_REFERENCE - 4;
+    const uint box = QUERIES * EMBEDDING / 2 + query * 4;  // Behind the embeddings
     const vec2 center = vec2(reference[box], reference[box + 1]);
     const vec2 size = vec2(reference[box + 2], reference[box + 3]);
     const vec4 d = vec4(delta[query * (STRIDE_IN / 4)]);

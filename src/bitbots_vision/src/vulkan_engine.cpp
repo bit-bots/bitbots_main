@@ -30,6 +30,9 @@ constexpr uint32_t kLargeSharedMemory = 32768;
 #define SHADER(id) \
   Shader { #id, shaders::id, sizeof(shaders::id) }
 
+/// Selects the variant of a shader for the memory layout of the matrices
+#define LAYOUT_SHADER(id) (panels_ ? SHADER(id##_panels) : SHADER(id))
+
 int pad(int value, int alignment) { return (value + alignment - 1) / alignment * alignment; }
 int groups(int value, int size) { return (value + size - 1) / size; }
 
@@ -84,8 +87,11 @@ class VulkanEngine : public RfdetrEngine {
     Tensor x;
     int rows;
     int inputs;
-    int stride{0};  ///< Channels of x, equal to the number of inputs by default
-    int offset{0};
+    int stride{0};         ///< Channels of x, equal to the number of inputs by default
+    int offset{0};         ///< First channel of x
+    int first_row{0};      ///< First row of x
+    int x_rows{0};         ///< Rows of x if it is not the whole tensor
+    bool x_by_row{false};  ///< x is stored row by row, regardless of the layout of the other matrices
     enum { kNone, kRelu, kGelu } activation{kNone};
     Tensor residual{nullptr};
     std::string scale{};     ///< Name of the factors that are applied to the result before the residual is added
@@ -166,11 +172,10 @@ class VulkanEngine : public RfdetrEngine {
       }
     } else if (kernels == "nv" && nv) {
       cooperative_ = true;
-      linear_ = SHADER(linear_nv);
-      linear_extra_ = SHADER(linear_extra_nv);
-      linear_split_ = SHADER(linear_split_nv);
-      linear_extra_split_ = SHADER(linear_extra_split_nv);
-      attention_ = SHADER(attention_nv);
+      panels_ = true;
+      linear_panels_ = SHADER(linear_panels_nv);
+      linear_extra_panels_ = SHADER(linear_extra_panels_nv);
+      attention_panels_ = SHADER(attention_panels_nv);
       variant_ = "NV cooperative matrices";
     } else if (kernels == "fp16" && caps_.fp16) {
       linear_ = SHADER(linear_fp16);
@@ -271,7 +276,31 @@ class VulkanEngine : public RfdetrEngine {
         std::copy_n(values + (head * model_.queries + query) * dim, dim, data.data() + (query * heads + head) * dim);
       }
     }
-    return constant(GGML_TYPE_F16, model_.decoder_dim, model_.queries, name, data.data());
+    const Tensor result = constant(GGML_TYPE_F16, model_.decoder_dim, model_.queries, name, data.data());
+    to_panels(result);
+    return result;
+  }
+
+  /// Changes the memory layout of a constant matrix if necessary. It must only be called once per matrix.
+  void to_panels(Tensor tensor) {
+    if (!panels_) {
+      return;
+    }
+    const auto columns = static_cast<size_t>(tensor->ne[0]);
+    const auto rows = static_cast<size_t>(tensor->ne[1]);
+    const auto item =
+        std::find_if(uploads_.begin(), uploads_.end(), [&](const Upload& u) { return u.tensor == tensor; });
+    if (item == uploads_.end() || columns % kTile != 0) {
+      throw std::logic_error("only constant matrices with complete panels can be converted");
+    }
+    const std::vector<uint8_t> source = item->data;
+    const auto* from = reinterpret_cast<const ggml_fp16_t*>(source.data());
+    auto* to = reinterpret_cast<ggml_fp16_t*>(item->data.data());
+    for (size_t row = 0; row < rows; ++row) {
+      for (size_t panel = 0; panel < columns / kTile; ++panel) {
+        std::copy_n(from + row * columns + panel * kTile, kTile, to + (panel * rows + row) * kTile);
+      }
+    }
   }
 
   Tensor row_map(const std::string& name, const std::vector<int32_t>& rows) {
@@ -413,6 +442,9 @@ class VulkanEngine : public RfdetrEngine {
     const Tensor weight = l.weight != nullptr ? l.weight : matrix(weights, l.inputs);
     const Tensor bias = l.bias != nullptr ? l.bias : l.bias_mode == Linear::kNoBias ? weight : vector(biases);
     const int outputs = static_cast<int>(weight->ne[1]);
+    if (panels_) {
+      return linear_panels(l, weight, bias);
+    }
     const LinearLayout layout = linear_layout(outputs, l);
     require(l.rows >= layout.block_n, l.names.front() + " has too few rows");
     require(l.inputs % layout.chunk == 0, l.names.front() + " has an unsupported number of inputs");
@@ -430,10 +462,43 @@ class VulkanEngine : public RfdetrEngine {
     return kernel(
         shader, l.names.front(), layout.local_size,
         {uint32_t(layout.block_m), uint32_t(layout.block_n), uint32_t(l.inputs), uint32_t(stride), uint32_t(outputs),
-         uint32_t(l.activation), extra, uint32_t(l.offset), uint32_t(l.convolution_channels),
+         uint32_t(l.activation), extra, uint32_t(l.first_row * stride + l.offset), uint32_t(l.convolution_channels),
          uint32_t(l.convolution_width), uint32_t(l.bias_mode), uint32_t(l.rows), uint32_t(layout.chunk),
          uint32_t(layout.tiles_m), uint32_t(layout.tiles_n), uint32_t(layout.parts), uint32_t(layout.unroll)},
         {outputs / layout.block_m, groups(l.rows, layout.block_n), 1}, sources, nullptr, GGML_TYPE_F16, outputs,
+        l.rows);
+  }
+
+  /// The same for matrices that are stored as panels. Every workgroup is a single subgroup, which is the fastest option
+  /// on a Jetson, because it needs neither shared memory nor synchronization for its inputs.
+  Tensor linear_panels(const Linear& l, Tensor weight, Tensor bias) {
+    const int outputs = static_cast<int>(weight->ne[1]);
+    const int tiles_m = outputs % (2 * kTile) == 0 ? 2 : 1;
+    const int tiles_n = 2;
+    int unroll = 4;  // Larger and smaller values are slower
+    while (l.inputs / kTile % unroll != 0) {
+      --unroll;
+    }
+    const std::string& name = l.names.front();
+    require(l.rows >= tiles_n * kTile, name + " has too few rows");
+    require(outputs % kTile == 0, name + " has an unsupported number of outputs");
+    require(l.inputs % kTile == 0 && l.offset % kTile == 0 && l.convolution_channels % kTile == 0,
+            name + " has an unsupported number of inputs");
+    to_panels(weight);
+    std::vector<Tensor> sources{weight, l.x, bias};
+    uint32_t extra = 0;
+    if (l.second != nullptr || l.residual != nullptr) {
+      extra = l.second != nullptr ? 3 : l.scale.empty() ? 2 : 1;
+      sources.push_back(l.second != nullptr ? l.second : l.residual);
+      sources.push_back(l.scale.empty() ? bias : vector({l.scale}));
+    }
+    return kernel(
+        extra != 0 ? linear_extra_panels_ : linear_panels_, name, caps_.subgroup_size,
+        {uint32_t(tiles_m), uint32_t(tiles_n), uint32_t(l.inputs), uint32_t(l.x_rows > 0 ? l.x_rows : l.x->ne[1]),
+         uint32_t(l.x_by_row ? l.x->ne[0] : 0), uint32_t(l.first_row), uint32_t(l.offset), uint32_t(outputs),
+         uint32_t(l.rows), uint32_t(l.activation), extra, uint32_t(l.convolution_channels),
+         uint32_t(l.convolution_width), uint32_t(l.bias_mode), uint32_t(unroll)},
+        {outputs / (tiles_m * kTile), groups(l.rows, tiles_n * kTile), 1}, sources, nullptr, GGML_TYPE_F16, outputs,
         l.rows);
   }
 
@@ -442,9 +507,10 @@ class VulkanEngine : public RfdetrEngine {
     const Tensor bias = vector({n.name + ".bias"});
     require(n.channels % 4 == 0 && n.x->ne[0] % 4 == 0, n.name + " has an unsupported number of channels");
     const int stride_out = n.destination != nullptr ? static_cast<int>(n.destination->ne[0]) : n.channels;
-    return kernel(SHADER(norm), n.name, kLocalSize,
+    return kernel(LAYOUT_SHADER(norm), n.name, kLocalSize,
                   {uint32_t(n.channels), uint32_t(n.x->ne[0]), uint32_t(stride_out), uint32_t(n.rows), bits(n.eps),
-                   uint32_t(n.silu), uint32_t(n.row_map != nullptr), uint32_t(n.offset)},
+                   uint32_t(n.silu), uint32_t(n.row_map != nullptr), uint32_t(n.offset), uint32_t(n.x->ne[1]),
+                   uint32_t(n.destination != nullptr ? n.destination->ne[1] : n.rows)},
                   {n.rows, 1, 1}, {n.x, weight, bias, n.row_map != nullptr ? n.row_map : bias}, n.destination,
                   GGML_TYPE_F16, n.channels, n.rows);
   }
@@ -455,6 +521,15 @@ class VulkanEngine : public RfdetrEngine {
     const bool large = caps_.max_shared_memory >= kLargeSharedMemory;
     require(dim / heads % kTile == 0, name + " has an unsupported head dimension");
     require(rows >= 2 * kTile, name + " has too few rows");
+    if (panels_) {
+      // Larger blocks need more shared memory, which limits the number of workgroups that run at the same time
+      const int queries = 2 * kTile;
+      const int keys = kTile;
+      return kernel(attention_panels_, name, caps_.subgroup_size,
+                    {uint32_t(dim / heads), uint32_t(rows), uint32_t(rows * windows), uint32_t(dim),
+                     uint32_t(value_offset), bits(scale), uint32_t(queries), uint32_t(keys)},
+                    {groups(rows, queries), heads, windows}, {qk, v}, nullptr, GGML_TYPE_F16, dim, rows * windows);
+    }
     const int flexible_queries = 2 * kTile;
     const int flexible_keys = 5 * kTile;
     if (flexible_ && rows >= flexible_keys) {
@@ -501,6 +576,7 @@ class VulkanEngine : public RfdetrEngine {
     model_.tensor("enc.embedding", {dim, model_.tokens_per_window(), model_.window_count()});
     embedding.bias = vector({"enc.embedding"});
     embedding.bias_mode = Linear::kFullBias;
+    embedding.x_by_row = true;  // Written by the preprocessing
     Tensor x = linear(embedding);
     int feature = 0;
     for (int i = 0; i < model_.encoder_layers; ++i) {
@@ -596,7 +672,7 @@ class VulkanEngine : public RfdetrEngine {
     }
 
     Linear cv2{{"proj.cv2"}, all, convolution_rows, total};
-    cv2.offset = first * total;
+    cv2.first_row = first;
     cv2.bias_mode = Linear::kNoBias;
     Norm last{"proj.cv2.norm", linear(cv2), grid * grid, channels, eps};
     last.silu = true;
@@ -634,9 +710,9 @@ class VulkanEngine : public RfdetrEngine {
     }
     const Tensor proposals = norm({"prop.norm", projected, positions, dim, eps});
     const Tensor proposal_scores = linear({{"prop.class"}, proposals, positions, dim});
-    const int selected_stride = dim + 4;
+    const int selected_stride = dim + kTile;
     const Tensor selected =
-        kernel(SHADER(select), "select", kLocalSize,
+        kernel(LAYOUT_SHADER(select), "select", kLocalSize,
                {uint32_t(positions), uint32_t(queries), uint32_t(dim), classes, uint32_t(proposal_scores->ne[0]),
                 uint32_t(selected_stride)},
                {positions, 1, 1}, {proposals, proposal_scores}, nullptr, GGML_TYPE_F16, selected_stride, queries);
@@ -644,7 +720,7 @@ class VulkanEngine : public RfdetrEngine {
     // The embedding consists of the sines and cosines of the four box parameters
     const int frequencies = static_cast<int>(model_.tensor("dec.sin_freq")->ne[0]) * 4;
     const int embedding = frequencies * 2;
-    const int reference_stride = embedding + 8;
+    const int box_rows = groups(queries * 8, embedding);  // The boxes are stored behind the embeddings
     model_.tensor("dec.cos_freq", {frequencies / 4});
     model_.tensor("prop.anchor_center", {2, positions});
     model_.tensor("prop.anchor_size", {2, positions});
@@ -652,13 +728,15 @@ class VulkanEngine : public RfdetrEngine {
     model_.tensor("query.ref_scale", {2, queries});
     const Tensor delta = mlp("prop.box", selected, queries);
     const Tensor reference = kernel(
-        SHADER(reference), "reference", kLocalSize,
-        {uint32_t(selected_stride), uint32_t(delta->ne[0]), uint32_t(frequencies / 4)}, {queries, 1, 1},
+        LAYOUT_SHADER(reference), "reference", kLocalSize,
+        {uint32_t(selected_stride), uint32_t(delta->ne[0]), uint32_t(frequencies / 4), uint32_t(queries),
+         uint32_t(dim)},
+        {queries, 1, 1},
         {selected, delta, vector({"prop.anchor_center"}), vector({"prop.anchor_size"}), vector({"query.ref_offset"}),
          vector({"query.ref_scale"}), vector({"dec.sin_freq"}), vector({"dec.cos_freq"})},
-        nullptr, GGML_TYPE_F16, reference_stride, queries);
+        nullptr, GGML_TYPE_F16, embedding, queries + box_rows);
     Linear ref0{{"dec.ref.0"}, reference, queries, embedding};
-    ref0.stride = reference_stride;
+    ref0.x_rows = queries;
     ref0.activation = Linear::kRelu;
     const Tensor position = linear({{"dec.ref.1"}, linear(ref0), queries, dim});
 
@@ -667,6 +745,7 @@ class VulkanEngine : public RfdetrEngine {
     std::vector<ggml_fp16_t> content_data(ggml_nelements(content));
     ggml_fp32_to_fp16_row(static_cast<const float*>(content->data), content_data.data(), ggml_nelements(content));
     Tensor x = constant(GGML_TYPE_F16, dim, queries, "query.content", content_data.data());
+    to_panels(x);
 
     for (int i = 0; i < model_.decoder_layers; ++i) {
       const std::string layer = "dec." + std::to_string(i) + ".";
@@ -683,9 +762,9 @@ class VulkanEngine : public RfdetrEngine {
       sampling.second = position;
       const Tensor sampling_result = linear(sampling);
       const Tensor sampled =
-          kernel(SHADER(deformable), layer + "deformable", kLocalSize,
+          kernel(LAYOUT_SHADER(deformable), layer + "deformable", kLocalSize,
                  {uint32_t(model_.cross_heads), uint32_t(model_.cross_points), uint32_t(dim), uint32_t(grid),
-                  uint32_t(sampling_result->ne[0]), uint32_t(reference_stride / 2)},
+                  uint32_t(sampling_result->ne[0]), uint32_t(embedding), uint32_t(queries)},
                  {queries, 1, 1}, {sampling_result, reference, cross_values[i]}, nullptr, GGML_TYPE_F16, dim, queries);
       Linear cross_out{{layer + "cross.out"}, sampled, queries, dim};
       cross_out.residual = x;
@@ -701,8 +780,8 @@ class VulkanEngine : public RfdetrEngine {
     x = norm({"dec.norm", x, queries, dim, eps});
     const Tensor final_scores = linear({{"head.class"}, x, queries, dim});
     const Tensor final_delta = mlp("head.box", x, queries);
-    output = kernel(SHADER(detections), "detections", kLocalSize,
-                    {uint32_t(queries), classes, uint32_t(final_scores->ne[0]), uint32_t(reference_stride / 2)},
+    output = kernel(LAYOUT_SHADER(detections), "detections", kLocalSize,
+                    {uint32_t(queries), classes, uint32_t(final_scores->ne[0]), uint32_t(embedding)},
                     {groups(queries, kLocalSize), 1, 1}, {final_delta, final_scores, reference}, output);
   }
 
@@ -714,12 +793,12 @@ class VulkanEngine : public RfdetrEngine {
     require(channels % static_cast<int>(4 * kLocalSize) == 0, "unsupported number of channels of the line head");
     require(size % 4 == 0, "unsupported size of the line mask");
     require(model_.line_upscale % 2 == 0, "odd upscaling factor of the line head");
-    Tensor x = kernel(SHADER(upsample), "upsample", kLocalSize,
+    Tensor x = kernel(LAYOUT_SHADER(upsample), "upsample", kLocalSize,
                       {uint32_t(channels), uint32_t(grid), uint32_t(model_.line_upscale)}, {grid + 1, grid + 1, 1},
                       {features}, nullptr, GGML_TYPE_F16, channels, pixels);
     for (int i = 0; i < model_.line_blocks; ++i) {
       const std::string block = "line." + std::to_string(i) + ".";
-      const Tensor h = kernel(SHADER(depthwise), block + "dw", uint32_t(channels / 4),
+      const Tensor h = kernel(LAYOUT_SHADER(depthwise), block + "dw", uint32_t(channels / 4),
                               {uint32_t(size), bits(model_.encoder_eps)}, {size / 4, size / 4, 1},
                               {x, depthwise_weight(block + "dw.weight", channels), vector({block + "dw.bias"}),
                                vector({block + "norm.weight"}), vector({block + "norm.bias"})},
@@ -729,8 +808,9 @@ class VulkanEngine : public RfdetrEngine {
       pw.residual = x;
       x = linear(pw);
     }
-    output = kernel(SHADER(mask), "mask", kLocalSize, {uint32_t(channels), uint32_t(mask_offset())}, {pixels, 1, 1},
-                    {x, matrix({"line.out.weight"}, channels), vector({"line.out.bias"})}, output);
+    output =
+        kernel(LAYOUT_SHADER(mask), "mask", kLocalSize, {uint32_t(channels), uint32_t(mask_offset()), uint32_t(pixels)},
+               {pixels, 1, 1}, {x, matrix({"line.out.weight"}, channels), vector({"line.out.bias"})}, output);
   }
 
   void build() {
@@ -762,6 +842,7 @@ class VulkanEngine : public RfdetrEngine {
   std::string description_;
   std::string variant_;
   bool cooperative_{false};
+  bool panels_{false};  ///< Memory layout of the matrices, see common.glsl
   Shader linear_{};
   Shader linear_extra_{};
   Shader linear_split_{};
@@ -771,6 +852,9 @@ class VulkanEngine : public RfdetrEngine {
   Shader attention_flexible_{};
   bool flexible_{false};
   Shader attention_{};
+  Shader linear_panels_{};
+  Shader linear_extra_panels_{};
+  Shader attention_panels_{};
 
   ContextPtr weight_context_;
   BufferPtr weight_buffer_;
