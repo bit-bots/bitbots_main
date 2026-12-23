@@ -20,6 +20,8 @@ using ProgramPtr = std::unique_ptr<ggml_vk_program, Deleter<ggml_vk_program_free
 constexpr size_t kMaxNodes = 512;
 /// The matrix multiplication works on blocks of this size, so matrices are padded with rows of zeros
 constexpr int kTile = 16;
+/// Half precision floats, which also store the indices of the proposals, are exact up to this integer
+constexpr int kMaxHalfInteger = 2048;
 /// Number of invocations of the workgroups which don't use cooperative matrices
 constexpr uint32_t kLocalSize = 32;
 /// The same for matrices in workgroup scope, supported by all devices that provide them
@@ -398,7 +400,10 @@ class VulkanEngine : public RfdetrEngine {
     k.name = shader.name;
     k.spirv = shader.code;
     k.spirv_size = shader.size;
-    k.subgroup_size = caps_.subgroup_size_control ? caps_.subgroup_size : 0;
+    // Vulkan only allows to require subgroups that fit into the workgroup. The others are kernels without cooperative
+    // matrices, which work with any size, so the driver can choose it.
+    const bool fits = caps_.subgroup_size_control && local_size % caps_.subgroup_size == 0;
+    k.subgroup_size = fits ? caps_.subgroup_size : 0;
     k.n_spec = static_cast<uint32_t>(constants.size());
     std::copy(constants.begin(), constants.end(), k.spec);
     std::copy(group_count.begin(), group_count.end(), k.groups);
@@ -763,6 +768,7 @@ class VulkanEngine : public RfdetrEngine {
     const uint32_t classes = static_cast<uint32_t>(model_.class_count());
     const float eps = model_.decoder_eps;
     require(classes <= kTile, "too many classes");
+    require(positions <= kMaxHalfInteger, "too many proposals");
     require(dim / model_.cross_heads % 4 == 0, "unsupported head dimension of the cross attention");
 
     // Select the proposals with the highest class score

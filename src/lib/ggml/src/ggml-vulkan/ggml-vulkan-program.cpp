@@ -167,7 +167,8 @@ static void ggml_vk_program_prepare(ggml_vk_program & prog, ggml_cgraph * graph)
     prog.staging_out = ggml_vk_program_staging(prog.device, ggml_nbytes(prog.output));
     prog.fence       = dev.createFence({});
 
-    const vk::DescriptorPoolSize pool_size(vk::DescriptorType::eStorageBuffer, uint32_t(tensors.size()) * MAX_PARAMETER_COUNT);
+    // The layout always contains all bindings, even if a kernel uses less of them
+    const vk::DescriptorPoolSize pool_size(vk::DescriptorType::eStorageBuffer, uint32_t(tensors.size()) * NUM_DESCRIPTOR_BINDINGS);
     prog.descriptor_pool = dev.createDescriptorPool({ {}, uint32_t(tensors.size()), pool_size });
 
     const uint32_t queue_family = prog.device->compute_queue->queue_family_index;
