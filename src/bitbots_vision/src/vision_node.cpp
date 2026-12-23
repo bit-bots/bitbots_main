@@ -253,11 +253,15 @@ class VisionNode : public rclcpp::Node {
     debug_image_ = DebugImage(params_.components.debug_active);
 
     cv_bridge::CvImageConstPtr cv_ptr;
-    const bool direct_rgb = !params_.components.debug_active && image_msg->encoding == "rgb8";
+    bool direct_rgb = false;
     try {
-      if (direct_rgb) {
+      if (params_.components.debug_active) {
+        cv_ptr = cv_bridge::toCvCopy(image_msg, "bgr8");
+        debug_image_.set_image(cv_ptr->image);
+      } else if (image_msg->encoding == "rgb8") {
         cv_ptr = cv_bridge::toCvShare(image_msg, "rgb8");
-      } else if (!params_.components.debug_active && image_msg->encoding == "bgr8") {
+        direct_rgb = true;
+      } else if (image_msg->encoding == "bgr8") {
         cv_ptr = cv_bridge::toCvShare(image_msg, "bgr8");
       } else {
         cv_ptr = cv_bridge::toCvCopy(image_msg, "bgr8");
@@ -265,10 +269,6 @@ class VisionNode : public rclcpp::Node {
     } catch (const cv_bridge::Exception& e) {
       RCLCPP_ERROR(get_logger(), "cv_bridge exception: %s", e.what());
       return;
-    }
-
-    if (params_.components.debug_active) {
-      debug_image_.set_image(cv_ptr->image);
     }
 
     // Run the network once
