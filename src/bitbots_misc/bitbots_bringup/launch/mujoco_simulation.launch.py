@@ -152,11 +152,12 @@ def launch_setup(context):
             emulate_tty=True,
             additional_env=sim_env,
             parameters=[
+                str(Path(package_share) / "config" / "floors.yaml"),
                 {
                     "world_file": str(world_file),
                     "web": use_web,
                     "fieldname": field_name,
-                    "floor.name": floor,
+                    "floor_name": floor,
                 },
             ],
         ),

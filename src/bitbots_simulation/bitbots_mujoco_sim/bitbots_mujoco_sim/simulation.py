@@ -78,17 +78,16 @@ class Simulation(Node):
         self.imu_frame_id = self.get_parameter("imu_frame").get_parameter_value().string_value
         self.camera_optical_frame_id = self.get_parameter("camera_optical_frame").get_parameter_value().string_value
         self.model: mujoco.MjModel = mujoco.MjModel.from_xml_path(world_file)
-        floor_name, floor_source = configure_floor_from_node(
+        floor_name, floor_source, floor_profile = configure_floor_from_node(
             self.model,
             self,
             fieldname=self.get_parameter("fieldname").get_parameter_value().string_value,
-            sim_share_dir=self.package_path,
         )
         self.get_logger().info(
             f"Using floor profile '{floor_name}' (from {floor_source}): "
-            f"sliding={self.get_parameter('floor.sliding_friction').value}, "
-            f"torsional={self.get_parameter('floor.torsional_friction').value}, "
-            f"rolling={self.get_parameter('floor.rolling_friction').value}"
+            f"sliding={floor_profile.sliding_friction}, "
+            f"torsional={floor_profile.torsional_friction}, "
+            f"rolling={floor_profile.rolling_friction}"
         )
         self._apply_jersey_overrides()
         self.data: mujoco.MjData = mujoco.MjData(self.model)

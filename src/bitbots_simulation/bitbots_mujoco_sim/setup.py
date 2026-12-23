@@ -1,6 +1,12 @@
 import glob
 
+from generate_parameter_library_py.setup_helper import generate_parameter_module
 from setuptools import find_packages, setup
+
+generate_parameter_module(
+    "floor_parameters",
+    "config/floor_parameters.yaml",
+)
 
 package_name = "bitbots_mujoco_sim"
 
@@ -13,7 +19,7 @@ setup(
         ("share/ament_index/resource_index/packages", ["resource/" + package_name]),
         ("share/" + package_name, ["package.xml"]),
         ("share/" + package_name + "/launch", glob.glob("launch/*.launch.py") + glob.glob("launch/*.launch")),
-        ("share/" + package_name + "/config/floors", glob.glob("config/floors/*.yaml") + ["config/floors/README.txt"]),
+        ("share/" + package_name + "/config", glob.glob("config/*.yaml")),
         ("share/" + package_name + "/xml", glob.glob("xml/*.xml")),
         ("share/" + package_name + "/xml/assets", glob.glob("xml/assets/*.png")),
         ("share/" + package_name + "/xml/assets/ball", glob.glob("xml/assets/ball/*.png")),

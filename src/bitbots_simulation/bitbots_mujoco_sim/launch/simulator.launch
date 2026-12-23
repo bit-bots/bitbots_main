@@ -7,9 +7,10 @@
   <set_env name="MUJOCO_GL" value="egl" if="$(var web)"/>
 
   <node pkg="bitbots_mujoco_sim" exec="sim" name="sim_interface" output="screen">
+    <param from="$(find-pkg-share bitbots_mujoco_sim)/config/floors.yaml"/>
     <param name="use_namespace" value="false"/>
     <param name="web" value="$(var web)"/>
     <param name="fieldname" value="$(var fieldname)"/>
-    <param name="floor.name" value="$(var floor)"/>
+    <param name="floor_name" value="$(var floor)"/>
   </node>
 </launch>
