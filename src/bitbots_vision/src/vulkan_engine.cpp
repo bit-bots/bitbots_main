@@ -5,6 +5,7 @@
 #include <bitbots_vision/rfdetr_engine.hpp>
 #include <cstdlib>
 #include <deque>
+#include <limits>
 #include <vulkan_shaders.hpp>  // Generated from src/shaders
 
 #include "ggml_utils.hpp"
@@ -42,6 +43,16 @@ uint32_t bits(float value) {
   return result;
 }
 
+/// Describes the image to the shader, see preprocess.comp
+struct ImageLayout {
+  uint32_t width;
+  uint32_t height;
+  uint32_t stride;
+  uint32_t offset;
+  uint32_t channels;
+  uint32_t red;
+};
+
 /// The feature maps are stored as matrices [rows][channels] with half precision. All sizes are known when the program
 /// is created, so they are passed to the shaders as specialization constants.
 class VulkanEngine : public RfdetrEngine {
@@ -60,9 +71,32 @@ class VulkanEngine : public RfdetrEngine {
     description_ = std::string(ggml_backend_dev_description(device)) + " (Vulkan, " + variant_ + ")";
   }
 
-  uint16_t* input() override { return static_cast<uint16_t*>(ggml_vk_program_input(program_.get())); }
+  void set_image(const ImageView& image, const ImageMemory& memory) override {
+    has_image_ = false;
+    if (!image.valid()) {
+      throw std::invalid_argument("the image is invalid");
+    }
+    size_t offset = 0;
+    if (share_memory(image, memory)) {
+      offset = memory_offset_ + static_cast<size_t>(image.data - memory.data);
+    } else {
+      copy(image);
+    }
+    if (offset + image.size() > std::numeric_limits<uint32_t>::max()) {
+      throw std::invalid_argument("the image is too large");
+    }
+    const ImageLayout layout{uint32_t(image.width), uint32_t(image.height),     uint32_t(image.step),
+                             uint32_t(offset),      uint32_t(image.channels()), image.red_first() ? 0u : 2u};
+    std::memcpy(ggml_vk_program_input(program_.get()), &layout, sizeof(layout));
+    has_image_ = true;
+  }
+
+  bool uses_image_memory() const override { return memory_is_shared_; }
 
   void run() override {
+    if (!has_image_) {
+      throw std::logic_error("there is no image to process");
+    }
     if (ggml_vk_program_run(program_.get()) != GGML_STATUS_SUCCESS) {
       throw std::runtime_error("inference failed on " + description_);
     }
@@ -87,11 +121,10 @@ class VulkanEngine : public RfdetrEngine {
     Tensor x;
     int rows;
     int inputs;
-    int stride{0};         ///< Channels of x, equal to the number of inputs by default
-    int offset{0};         ///< First channel of x
-    int first_row{0};      ///< First row of x
-    int x_rows{0};         ///< Rows of x if it is not the whole tensor
-    bool x_by_row{false};  ///< x is stored row by row, regardless of the layout of the other matrices
+    int stride{0};     ///< Channels of x, equal to the number of inputs by default
+    int offset{0};     ///< First channel of x
+    int first_row{0};  ///< First row of x
+    int x_rows{0};     ///< Rows of x if it is not the whole tensor
     enum { kNone, kRelu, kGelu } activation{kNone};
     Tensor residual{nullptr};
     std::string scale{};     ///< Name of the factors that are applied to the result before the residual is added
@@ -134,6 +167,37 @@ class VulkanEngine : public RfdetrEngine {
   int mask_offset() const { return model_.queries * (4 + model_.class_count()); }
 
   /// The kernels access their inputs in blocks, so they would compute wrong results for some dimensions
+  /// Lets the device access the memory of the image. Returns false if this isn't possible.
+  bool share_memory(const ImageView& image, const ImageMemory& memory) {
+    if (memory.owner == nullptr) {
+      memory_ = {};
+      memory_is_shared_ = false;
+      return false;
+    }
+    if (image.data < memory.data || image.data + image.size() > memory.data + memory.size) {
+      throw std::invalid_argument("the image is not part of the provided memory");
+    }
+    if (!(memory == memory_)) {  // Otherwise the previous result is still valid, even if it was not possible
+      memory_is_shared_ = ggml_vk_program_import_external(program_.get(), memory.data, memory.size, &memory_offset_);
+      if (memory_is_shared_) {
+        copy_ = nullptr;  // Replaced by the shared memory
+      }
+      memory_ = memory;
+    }
+    return memory_is_shared_;
+  }
+
+  void copy(const ImageView& image) {
+    if (copy_ == nullptr || copy_size_ < image.size()) {
+      copy_ = ggml_vk_program_alloc_external(program_.get(), image.size());
+      copy_size_ = image.size();
+      if (copy_ == nullptr) {
+        throw std::runtime_error("could not allocate memory for the image on " + description_);
+      }
+    }
+    std::memcpy(copy_, image.data, image.size());
+  }
+
   static void require(bool condition, const std::string& problem) {
     if (!condition) {
       throw std::runtime_error("the kernels do not support this model: " + problem);
@@ -495,9 +559,8 @@ class VulkanEngine : public RfdetrEngine {
     return kernel(
         extra != 0 ? linear_extra_panels_ : linear_panels_, name, caps_.subgroup_size,
         {uint32_t(tiles_m), uint32_t(tiles_n), uint32_t(l.inputs), uint32_t(l.x_rows > 0 ? l.x_rows : l.x->ne[1]),
-         uint32_t(l.x_by_row ? l.x->ne[0] : 0), uint32_t(l.first_row), uint32_t(l.offset), uint32_t(outputs),
-         uint32_t(l.rows), uint32_t(l.activation), extra, uint32_t(l.convolution_channels),
-         uint32_t(l.convolution_width), uint32_t(l.bias_mode), uint32_t(unroll)},
+         uint32_t(l.first_row), uint32_t(l.offset), uint32_t(outputs), uint32_t(l.rows), uint32_t(l.activation), extra,
+         uint32_t(l.convolution_channels), uint32_t(l.convolution_width), uint32_t(l.bias_mode), uint32_t(unroll)},
         {outputs / (tiles_m * kTile), groups(l.rows, tiles_n * kTile), 1}, sources, nullptr, GGML_TYPE_F16, outputs,
         l.rows);
   }
@@ -570,13 +633,17 @@ class VulkanEngine : public RfdetrEngine {
     const int feature_count = static_cast<int>(model_.feature_layers.size());
     Tensor features = ggml_new_tensor_2d(context_.get(), GGML_TYPE_F16, feature_count * dim, grid * grid);
 
-    input_ = ggml_new_tensor_2d(context_.get(), GGML_TYPE_F16, model_.patch_values(), tokens);
+    image_ = ggml_new_tensor_1d(context_.get(), GGML_TYPE_I32, 1);  // Placeholder for host memory
+    input_ = ggml_new_tensor_1d(context_.get(), GGML_TYPE_I32, sizeof(ImageLayout) / sizeof(int32_t));
     ggml_set_input(input_);
-    Linear embedding{{"enc.patch"}, input_, tokens, model_.patch_values()};
+    const Tensor patches =
+        kernel(LAYOUT_SHADER(preprocess), "preprocess", kLocalSize,
+               {uint32_t(model_.image_size), uint32_t(model_.patch_size), uint32_t(model_.windows), uint32_t(tokens)},
+               {tokens, 1, 1}, {image_, input_}, nullptr, GGML_TYPE_F16, model_.patch_values(), tokens);
+    Linear embedding{{"enc.patch"}, patches, tokens, model_.patch_values()};
     model_.tensor("enc.embedding", {dim, model_.tokens_per_window(), model_.window_count()});
     embedding.bias = vector({"enc.embedding"});
     embedding.bias_mode = Linear::kFullBias;
-    embedding.x_by_row = true;  // Written by the preprocessing
     Tensor x = linear(embedding);
     int feature = 0;
     for (int i = 0; i < model_.encoder_layers; ++i) {
@@ -829,11 +896,10 @@ class VulkanEngine : public RfdetrEngine {
     if (!allocator_ || !ggml_gallocr_alloc_graph(allocator_.get(), graph)) {
       throw std::runtime_error("could not allocate memory for the intermediate results");
     }
-    program_.reset(ggml_vk_program_create(backend_.get(), graph, input_, output_memory));
+    program_.reset(ggml_vk_program_create(backend_.get(), graph, input_, output_memory, image_));
     if (!program_) {
       throw std::runtime_error("could not create the Vulkan program");
     }
-    std::memset(ggml_vk_program_input(program_.get()), 0, ggml_nbytes(input_));
   }
 
   RfdetrModel model_;
@@ -863,8 +929,16 @@ class VulkanEngine : public RfdetrEngine {
   std::deque<ggml_vk_kernel> kernels_;
   ContextPtr context_;
   AllocatorPtr allocator_;
-  Tensor input_{nullptr};
-  ProgramPtr program_;
+  Tensor image_{nullptr};
+  Tensor input_{nullptr};  ///< ImageLayout
+
+  bool has_image_{false};
+  ImageMemory memory_;  ///< Memory that was provided with the most recent image
+  bool memory_is_shared_{false};
+  size_t memory_offset_{0};  ///< Position of this memory in the binding of the shader
+  void* copy_{nullptr};      ///< Memory for copies of images, owned by the program
+  size_t copy_size_{0};
+  ProgramPtr program_;  ///< Has to be destroyed before the memory of the image
 };
 
 }  // namespace

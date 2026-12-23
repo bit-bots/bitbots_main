@@ -28,9 +28,14 @@ PatchPreprocessor::PatchPreprocessor(int image_size, int patch_size, int windows
   }
 }
 
-void PatchPreprocessor::write_patches(const cv::Mat& bgr, uint16_t* rows) {
-  CV_Assert(bgr.type() == CV_8UC3);
-  cv::resize(bgr, resized_, cv::Size(image_size_, image_size_));
+void PatchPreprocessor::write_patches(const ImageView& image, uint16_t* rows) {
+  CV_Assert(image.valid());
+  const int channels = image.channels();
+  // OpenCV has no type for constant memory, but it is only read
+  const cv::Mat source(image.height, image.width, CV_8UC(channels), const_cast<uint8_t*>(image.data), image.step);
+  cv::resize(source, resized_, cv::Size(image_size_, image_size_));
+  const int red = image.red_first() ? 0 : 2;
+  const int blue = 2 - red;
 
   const int window_patches = image_size_ / patch_size_ / windows_;
   const int line_values = patch_size_ * 3;
@@ -43,11 +48,11 @@ void PatchPreprocessor::write_patches(const cv::Mat& bgr, uint16_t* rows) {
       const int y = (window_y + patch / window_patches) * patch_size_;
       const int x = (window_x + patch % window_patches) * patch_size_;
       for (int line = 0; line < patch_size_; ++line) {
-        const uint8_t* in = resized_.ptr<uint8_t>(y + line) + x * 3;
-        for (int i = 0; i < line_values; i += 3) {
-          out[i] = lookup_[0][in[i + 2]];
-          out[i + 1] = lookup_[1][in[i + 1]];
-          out[i + 2] = lookup_[2][in[i]];
+        const uint8_t* in = resized_.ptr<uint8_t>(y + line) + x * channels;
+        for (int i = 0; i < line_values; i += 3, in += channels) {
+          out[i] = lookup_[0][in[red]];
+          out[i + 1] = lookup_[1][in[1]];
+          out[i + 2] = lookup_[2][in[blue]];
         }
         out += line_values;
       }
@@ -76,10 +81,8 @@ std::unordered_map<std::string, std::vector<Candidate>> postprocess_detections_r
     float sum_exp = 0.f;
     int best_class = 0;
     float best_exp = -1.f;
-    std::vector<float> exps(static_cast<size_t>(num_classes));
     for (int64_t c = 0; c < num_classes; ++c) {
       const float e = std::exp(logit_row[c] - max_logit);
-      exps[static_cast<size_t>(c)] = e;
       sum_exp += e;
       if (e > best_exp) {
         best_exp = e;

@@ -26,20 +26,34 @@ RfdetrHandler::RfdetrHandler(const std::string& model_path, const RfdetrConfig& 
       logger_(logger),
       model_(resolve_model_file(model_path)),
       engine_(create_engine(model_, requested_device(),
-                            [&logger](const std::string& message) { RCLCPP_WARN(logger, "%s", message.c_str()); })),
-      preprocessor_(model_.image_size, model_.patch_size, model_.windows) {
+                            [&logger](const std::string& message) { RCLCPP_WARN(logger, "%s", message.c_str()); })) {
   // The first run includes one-time costs, and it shows whether the device works at all
+  engine_->set_image({cv::Mat(model_.image_size, model_.image_size, CV_8UC3, cv::Scalar::all(0)), PixelFormat::kBgr8});
   engine_->run();
   RCLCPP_INFO(logger_, "Inference device: %s", engine_->description().c_str());
 }
 
 void RfdetrHandler::reconfigure(const RfdetrConfig& cfg) { cfg_ = cfg; }
 
-void RfdetrHandler::set_image(const cv::Mat& bgr_image) {
-  orig_h_ = bgr_image.rows;
-  orig_w_ = bgr_image.cols;
-  preprocessor_.write_patches(bgr_image, engine_->input());
+void RfdetrHandler::set_image(const ImageView& image, const ImageMemory& memory) {
+  orig_h_ = image.height;
+  orig_w_ = image.width;
   prediction_is_fresh_ = false;
+  try {
+    engine_->set_image(image, memory);
+  } catch (const std::exception& e) {
+    RCLCPP_ERROR_THROTTLE(logger_, throttle_clock_, kErrorThrottleMs, "Could not pass the image to the device: %s",
+                          e.what());
+    return;  // There is no image for the engine now, so the prediction fails
+  }
+  if (memory.owner != nullptr && uses_image_memory_ != engine_->uses_image_memory()) {
+    uses_image_memory_ = engine_->uses_image_memory();
+    if (*uses_image_memory_) {
+      RCLCPP_INFO(logger_, "The device reads the images directly from the memory of the messages");
+    } else {
+      RCLCPP_WARN(logger_, "The device can't access the memory of the messages, every image is copied");
+    }
+  }
 }
 
 bool RfdetrHandler::predict() {

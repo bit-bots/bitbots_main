@@ -9,12 +9,33 @@
 
 static_assert(GGML_MAX_SRC <= MAX_PARAMETER_COUNT);
 
+struct ggml_vk_program_range {
+    vk::Buffer buffer;
+    uint64_t   begin;
+    uint64_t   end;
+};
+
+struct ggml_vk_program_node {
+    std::string            name;
+    const ggml_vk_kernel * kernel;
+    vk_pipeline            pipeline;
+    vk::DescriptorSet      descriptor_set;
+    std::vector<uint32_t>  external_bindings;
+    std::vector<ggml_vk_program_range> reads;  // without the external memory, because kernels never write to it
+    ggml_vk_program_range  write;
+};
+
 struct ggml_vk_program {
     ggml_backend_vk_context * ctx;
     vk_device device;
 
+    ggml_tensor * input;
+    ggml_tensor * output;
+    ggml_tensor * external;
+
     vk_buffer staging_in;
     vk_buffer staging_out;
+    vk_buffer external_memory;
 
     vk::DescriptorPool descriptor_pool;
     vk::CommandPool    command_pool;
@@ -23,7 +44,8 @@ struct ggml_vk_program {
     vk::Fence          fence;
 
     std::vector<vk_pipeline> pipelines;
-    std::vector<std::string> node_names;
+    std::vector<ggml_vk_program_node> nodes;
+    bool recorded = false;
 
     ~ggml_vk_program() {
         vk::Device & dev = device->device;
@@ -86,6 +108,7 @@ void ggml_backend_vk_get_device_caps(ggml_backend_t backend, ggml_vk_device_caps
     caps->max_workgroup_invocations = device->properties.limits.maxComputeWorkGroupInvocations;
     caps->max_shared_memory         = device->properties.limits.maxComputeSharedMemorySize;
     caps->shader_cores              = device->shader_core_count;
+    caps->host_import               = device->external_memory_host;
 
     if (device->coopmat_nv) {
         auto get_properties = (PFN_vkGetPhysicalDeviceCooperativeMatrixPropertiesNV)
@@ -119,10 +142,16 @@ static vk_pipeline ggml_vk_program_pipeline(vk_device & device, const ggml_vk_ke
     return pipeline;
 }
 
-static void ggml_vk_program_record(ggml_vk_program & prog, ggml_cgraph * graph, ggml_tensor * input, ggml_tensor * output) {
+static vk::DescriptorBufferInfo ggml_vk_program_descriptor(const vk_buffer & buffer, uint64_t offset, uint64_t size) {
+    // Kernels access whole words, and robustness is disabled
+    return { buffer->buffer, offset, GGML_PAD(size, 4) };
+}
+
+// Creates everything that does not depend on the external memory
+static void ggml_vk_program_prepare(ggml_vk_program & prog, ggml_cgraph * graph) {
     vk::Device & dev = prog.device->device;
 
-    std::vector<ggml_tensor *> nodes;
+    std::vector<ggml_tensor *> tensors;
     for (int i = 0; i < graph->n_nodes; i++) {
         ggml_tensor * node = graph->nodes[i];
         if (ggml_op_is_empty(node->op)) {
@@ -131,79 +160,46 @@ static void ggml_vk_program_record(ggml_vk_program & prog, ggml_cgraph * graph, 
         if (ggml_vk_node_kernel(node) == nullptr) {
             throw std::runtime_error(std::string("node ") + node->name + " (" + ggml_op_desc(node) + ") is not a kernel node");
         }
-        nodes.push_back(node);
+        tensors.push_back(node);
     }
 
-    prog.staging_in  = ggml_vk_program_staging(prog.device, ggml_nbytes(input));
-    prog.staging_out = ggml_vk_program_staging(prog.device, ggml_nbytes(output));
+    prog.staging_in  = ggml_vk_program_staging(prog.device, ggml_nbytes(prog.input));
+    prog.staging_out = ggml_vk_program_staging(prog.device, ggml_nbytes(prog.output));
     prog.fence       = dev.createFence({});
 
-    const vk::DescriptorPoolSize pool_size(vk::DescriptorType::eStorageBuffer, uint32_t(nodes.size()) * MAX_PARAMETER_COUNT);
-    prog.descriptor_pool = dev.createDescriptorPool({ {}, uint32_t(nodes.size()), pool_size });
+    const vk::DescriptorPoolSize pool_size(vk::DescriptorType::eStorageBuffer, uint32_t(tensors.size()) * MAX_PARAMETER_COUNT);
+    prog.descriptor_pool = dev.createDescriptorPool({ {}, uint32_t(tensors.size()), pool_size });
 
     const uint32_t queue_family = prog.device->compute_queue->queue_family_index;
     prog.command_pool   = dev.createCommandPool({ {}, queue_family });
     prog.command_buffer = dev.allocateCommandBuffers({ prog.command_pool, vk::CommandBufferLevel::ePrimary, 1 }).front();
 
-    const bool timings = getenv("GGML_VK_PROGRAM_TIMINGS") != nullptr;
-    if (timings) {
-        prog.query_pool = dev.createQueryPool({ {}, vk::QueryType::eTimestamp, uint32_t(nodes.size()) + 1 });
+    if (getenv("GGML_VK_PROGRAM_TIMINGS") != nullptr) {
+        prog.query_pool = dev.createQueryPool({ {}, vk::QueryType::eTimestamp, uint32_t(tensors.size()) + 1 });
     }
-
-    vk::CommandBuffer & cmd = prog.command_buffer;
-    cmd.begin(vk::CommandBufferBeginInfo{});
-    if (timings) {
-        cmd.resetQueryPool(prog.query_pool, 0, uint32_t(nodes.size()) + 1);
-    }
-
-    using stage  = vk::PipelineStageFlagBits;
-    using access = vk::AccessFlagBits;
-    const vk_subbuffer in = ggml_vk_tensor_subbuffer(prog.ctx, input);
-    cmd.copyBuffer(prog.staging_in->buffer, in.buffer->buffer, vk::BufferCopy(0, in.offset, ggml_nbytes(input)));
-    cmd.pipelineBarrier(stage::eTransfer, stage::eComputeShader, {},
-        vk::MemoryBarrier(access::eTransferWrite, access::eShaderRead | access::eShaderWrite), {}, {});
-    if (timings) {
-        cmd.writeTimestamp(stage::eAllCommands, prog.query_pool, 0);
-    }
-
-    struct range { vk::Buffer buffer; uint64_t begin, end; };
-    std::vector<range> reads, writes;  // since the last barrier
-    const auto overlaps = [](const std::vector<range> & ranges, const range & r) {
-        return std::any_of(ranges.begin(), ranges.end(), [&](const range & o) {
-            return o.buffer == r.buffer && o.begin < r.end && r.begin < o.end;
-        });
-    };
 
     std::map<std::pair<std::vector<uint32_t>, const uint32_t *>, vk_pipeline> pipelines;
-    for (size_t i = 0; i < nodes.size(); i++) {
-        ggml_tensor * node = nodes[i];
-        const ggml_vk_kernel * kernel = ggml_vk_node_kernel(node);
+    for (ggml_tensor * tensor : tensors) {
+        const ggml_vk_kernel * kernel = ggml_vk_node_kernel(tensor);
+        ggml_vk_program_node & node = prog.nodes.emplace_back();
+        node.kernel = kernel;
+        node.name   = std::string(kernel->name) + " " + tensor->name;
 
         std::vector<vk::DescriptorBufferInfo> infos;
-        std::vector<range> node_reads;
-        const auto bind = [&](const ggml_tensor * tensor) {
-            const vk_subbuffer sub = ggml_vk_tensor_subbuffer(prog.ctx, tensor);
-            // Kernels access whole words, and robustness is disabled
-            infos.push_back({ sub.buffer->buffer, sub.offset, GGML_PAD(sub.size, 4) });
-            return range { sub.buffer->buffer, sub.offset, sub.offset + sub.size };
+        const auto bind = [&](const ggml_tensor * t) {
+            const vk_subbuffer sub = ggml_vk_tensor_subbuffer(prog.ctx, t);
+            infos.push_back(ggml_vk_program_descriptor(sub.buffer, sub.offset, sub.size));
+            return ggml_vk_program_range { sub.buffer->buffer, sub.offset, sub.offset + sub.size };
         };
-        for (int s = 0; s < GGML_MAX_SRC - 1 && node->src[s] != nullptr; s++) {
-            node_reads.push_back(bind(node->src[s]));
+        for (int s = 0; s < GGML_MAX_SRC - 1 && tensor->src[s] != nullptr; s++) {
+            if (tensor->src[s] == prog.external) {
+                node.external_bindings.push_back(uint32_t(infos.size()));
+                infos.emplace_back();
+            } else {
+                node.reads.push_back(bind(tensor->src[s]));
+            }
         }
-        const range node_write = bind(node);
-
-        bool sync = timings || overlaps(writes, node_write) || overlaps(reads, node_write);
-        for (const range & r : node_reads) {
-            sync = sync || overlaps(writes, r);
-        }
-        if (sync && i > 0) {
-            cmd.pipelineBarrier(stage::eComputeShader, stage::eComputeShader, {},
-                vk::MemoryBarrier(access::eShaderWrite, access::eShaderRead | access::eShaderWrite), {}, {});
-            reads.clear();
-            writes.clear();
-        }
-        reads.insert(reads.end(), node_reads.begin(), node_reads.end());
-        writes.push_back(node_write);
+        node.write = bind(tensor);
 
         const uint32_t n_bindings = uint32_t(infos.size());
 
@@ -215,43 +211,149 @@ static void ggml_vk_program_record(ggml_vk_program & prog, ggml_cgraph * graph, 
             pipeline = ggml_vk_program_pipeline(prog.device, kernel, n_bindings);
             prog.pipelines.push_back(pipeline);
         }
+        node.pipeline = pipeline;
 
-        const vk::DescriptorSet set = dev.allocateDescriptorSets({ prog.descriptor_pool, prog.device->dsl }).front();
-        dev.updateDescriptorSets(vk::WriteDescriptorSet(set, 0, 0, n_bindings, vk::DescriptorType::eStorageBuffer, nullptr, infos.data()), {});
+        node.descriptor_set = dev.allocateDescriptorSets({ prog.descriptor_pool, prog.device->dsl }).front();
+        for (uint32_t b = 0; b < n_bindings; b++) {
+            if (infos[b].buffer) {
+                dev.updateDescriptorSets(vk::WriteDescriptorSet(node.descriptor_set, b, 0, 1, vk::DescriptorType::eStorageBuffer, nullptr, &infos[b]), {});
+            }
+        }
+    }
+}
 
-        cmd.bindPipeline(vk::PipelineBindPoint::eCompute, pipeline->pipeline);
-        cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, pipeline->layout, 0, set, {});
+static void ggml_vk_program_record(ggml_vk_program & prog) {
+    vk::Device & dev = prog.device->device;
+    prog.recorded = false;
+    dev.resetCommandPool(prog.command_pool);
+
+    const bool timings = bool(prog.query_pool);
+    vk::CommandBuffer & cmd = prog.command_buffer;
+    cmd.begin(vk::CommandBufferBeginInfo{});
+    if (timings) {
+        cmd.resetQueryPool(prog.query_pool, 0, uint32_t(prog.nodes.size()) + 1);
+    }
+
+    using stage  = vk::PipelineStageFlagBits;
+    using access = vk::AccessFlagBits;
+    const vk_subbuffer in = ggml_vk_tensor_subbuffer(prog.ctx, prog.input);
+    cmd.copyBuffer(prog.staging_in->buffer, in.buffer->buffer, vk::BufferCopy(0, in.offset, ggml_nbytes(prog.input)));
+    cmd.pipelineBarrier(stage::eTransfer, stage::eComputeShader, {},
+        vk::MemoryBarrier(access::eTransferWrite, access::eShaderRead | access::eShaderWrite), {}, {});
+    if (timings) {
+        cmd.writeTimestamp(stage::eAllCommands, prog.query_pool, 0);
+    }
+
+    using range = ggml_vk_program_range;
+    std::vector<range> reads, writes;  // since the last barrier
+    const auto overlaps = [](const std::vector<range> & ranges, const range & r) {
+        return std::any_of(ranges.begin(), ranges.end(), [&](const range & o) {
+            return o.buffer == r.buffer && o.begin < r.end && r.begin < o.end;
+        });
+    };
+
+    for (size_t i = 0; i < prog.nodes.size(); i++) {
+        const ggml_vk_program_node & node = prog.nodes[i];
+        bool sync = timings || overlaps(writes, node.write) || overlaps(reads, node.write);
+        for (const range & r : node.reads) {
+            sync = sync || overlaps(writes, r);
+        }
+        if (sync && i > 0) {
+            cmd.pipelineBarrier(stage::eComputeShader, stage::eComputeShader, {},
+                vk::MemoryBarrier(access::eShaderWrite, access::eShaderRead | access::eShaderWrite), {}, {});
+            reads.clear();
+            writes.clear();
+        }
+        reads.insert(reads.end(), node.reads.begin(), node.reads.end());
+        writes.push_back(node.write);
+
+        const ggml_vk_kernel * kernel = node.kernel;
+        cmd.bindPipeline(vk::PipelineBindPoint::eCompute, node.pipeline->pipeline);
+        cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, node.pipeline->layout, 0, node.descriptor_set, {});
         if (kernel->push_size > 0) {
-            cmd.pushConstants(pipeline->layout, vk::ShaderStageFlagBits::eCompute, 0, kernel->push_size, kernel->push);
+            cmd.pushConstants(node.pipeline->layout, vk::ShaderStageFlagBits::eCompute, 0, kernel->push_size, kernel->push);
         }
         cmd.dispatch(kernel->groups[0], kernel->groups[1], kernel->groups[2]);
         if (timings) {
             cmd.writeTimestamp(stage::eAllCommands, prog.query_pool, uint32_t(i) + 1);
-            prog.node_names.push_back(std::string(kernel->name) + " " + node->name);
         }
     }
 
-    const vk_subbuffer out = ggml_vk_tensor_subbuffer(prog.ctx, output);
+    const vk_subbuffer out = ggml_vk_tensor_subbuffer(prog.ctx, prog.output);
     cmd.pipelineBarrier(stage::eComputeShader, stage::eTransfer, {},
         vk::MemoryBarrier(access::eShaderWrite, access::eTransferRead), {}, {});
-    cmd.copyBuffer(out.buffer->buffer, prog.staging_out->buffer, vk::BufferCopy(out.offset, 0, ggml_nbytes(output)));
+    cmd.copyBuffer(out.buffer->buffer, prog.staging_out->buffer, vk::BufferCopy(out.offset, 0, ggml_nbytes(prog.output)));
     cmd.pipelineBarrier(stage::eTransfer, stage::eHost, {},
         vk::MemoryBarrier(access::eTransferWrite, access::eHostRead), {}, {});
     cmd.end();
+    prog.recorded = true;
 }
 
-ggml_vk_program_t ggml_vk_program_create(ggml_backend_t backend, ggml_cgraph * graph, ggml_tensor * input, ggml_tensor * output) {
+ggml_vk_program_t ggml_vk_program_create(ggml_backend_t backend, ggml_cgraph * graph, ggml_tensor * input, ggml_tensor * output,
+                                         ggml_tensor * external) {
     GGML_ASSERT(ggml_backend_is_vk(backend));
     auto prog = std::make_unique<ggml_vk_program>();
-    prog->ctx    = (ggml_backend_vk_context *) backend->context;
-    prog->device = prog->ctx->device;
+    prog->ctx      = (ggml_backend_vk_context *) backend->context;
+    prog->device   = prog->ctx->device;
+    prog->input    = input;
+    prog->output   = output;
+    prog->external = external;
     try {
-        ggml_vk_program_record(*prog, graph, input, output);
+        ggml_vk_program_prepare(*prog, graph);
+        if (external == nullptr) {
+            ggml_vk_program_record(*prog);
+        }
     } catch (const std::exception & e) {  // includes vk::SystemError
         GGML_LOG_ERROR("%s: %s\n", __func__, e.what());
         return nullptr;
     }
     return prog.release();
+}
+
+static bool ggml_vk_program_set_external(ggml_vk_program & prog, const vk_buffer & buffer) {
+    GGML_ASSERT(prog.external != nullptr);
+    try {
+        // The commands become invalid with the first update. A run is never pending here, because it waits for its completion.
+        prog.recorded = false;
+        const vk::DescriptorBufferInfo info = ggml_vk_program_descriptor(buffer, 0, buffer->size);
+        for (const ggml_vk_program_node & node : prog.nodes) {
+            for (const uint32_t binding : node.external_bindings) {
+                prog.device->device.updateDescriptorSets(vk::WriteDescriptorSet(node.descriptor_set, binding, 0, 1, vk::DescriptorType::eStorageBuffer, nullptr, &info), {});
+            }
+        }
+        ggml_vk_program_record(prog);
+    } catch (const vk::SystemError & e) {
+        GGML_LOG_ERROR("%s: %s\n", __func__, e.what());
+        return false;
+    }
+    prog.external_memory = buffer;
+    return true;
+}
+
+bool ggml_vk_program_import_external(ggml_vk_program_t program, const void * data, size_t size, size_t * offset) {
+    if (!program->device->external_memory_host) {
+        return false;
+    }
+    const uintptr_t alignment = program->device->min_imported_host_pointer_alignment;
+    const uintptr_t address   = reinterpret_cast<uintptr_t>(data);
+    const uintptr_t begin     = address / alignment * alignment;
+    const uintptr_t end       = (address + size + alignment - 1) / alignment * alignment;
+    const vk_buffer buffer = ggml_vk_buffer_from_host_ptr(program->device, reinterpret_cast<void *>(begin), end - begin);
+    if (!buffer || !ggml_vk_program_set_external(*program, buffer)) {
+        return false;
+    }
+    *offset = address - begin;
+    return true;
+}
+
+void * ggml_vk_program_alloc_external(ggml_vk_program_t program, size_t size) {
+    try {
+        const vk_buffer buffer = ggml_vk_program_staging(program->device, GGML_PAD(size, 4));
+        return ggml_vk_program_set_external(*program, buffer) ? buffer->ptr : nullptr;
+    } catch (const vk::SystemError & e) {
+        GGML_LOG_ERROR("%s: %s\n", __func__, e.what());
+        return nullptr;
+    }
 }
 
 void ggml_vk_program_free(ggml_vk_program_t program) {
@@ -267,6 +369,10 @@ const void * ggml_vk_program_output(ggml_vk_program_t program) {
 }
 
 ggml_status ggml_vk_program_run(ggml_vk_program_t program) {
+    if (!program->recorded) {
+        GGML_LOG_ERROR("%s: the external memory is not set\n", __func__);
+        return GGML_STATUS_FAILED;
+    }
     vk::Device & dev = program->device->device;
     try {
         dev.resetFences({ program->fence });
@@ -287,7 +393,7 @@ void ggml_vk_program_print_timings(ggml_vk_program_t program) {
     if (!program->query_pool) {
         return;
     }
-    const uint32_t count = uint32_t(program->node_names.size()) + 1;
+    const uint32_t count = uint32_t(program->nodes.size()) + 1;
     std::vector<uint64_t> ticks(count);
     if (program->device->device.getQueryPoolResults(program->query_pool, 0, count, count * sizeof(uint64_t), ticks.data(),
             sizeof(uint64_t), vk::QueryResultFlagBits::e64 | vk::QueryResultFlagBits::eWait) != vk::Result::eSuccess) {
@@ -296,7 +402,7 @@ void ggml_vk_program_print_timings(ggml_vk_program_t program) {
     }
     const double us = program->device->properties.limits.timestampPeriod / 1000.0;
     for (uint32_t i = 1; i < count; i++) {
-        GGML_LOG_INFO("%8.2f us  %s\n", double(ticks[i] - ticks[i - 1]) * us, program->node_names[i - 1].c_str());
+        GGML_LOG_INFO("%8.2f us  %s\n", double(ticks[i] - ticks[i - 1]) * us, program->nodes[i - 1].name.c_str());
     }
     GGML_LOG_INFO("%8.2f us  total\n", double(ticks[count - 1] - ticks[0]) * us);
 }

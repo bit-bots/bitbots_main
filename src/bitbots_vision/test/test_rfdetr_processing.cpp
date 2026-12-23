@@ -9,6 +9,7 @@
 
 using namespace bitbots_vision::processing;
 using bitbots_vision::Candidate;
+using bitbots_vision::PixelFormat;
 
 // ===========================================================================
 // PatchPreprocessor
@@ -21,11 +22,12 @@ constexpr float kStd[3] = {0.229f, 0.224f, 0.225f};
 constexpr uint16_t kUntouched = 0x1234;
 
 /// Runs the preprocessing and returns the rows [tokens][values] as full precision floats
-std::vector<float> preprocess(const cv::Mat& bgr, int image_size, int patch_size, int windows) {
+std::vector<float> preprocess(const cv::Mat& image, int image_size, int patch_size, int windows,
+                              PixelFormat format = PixelFormat::kBgr8) {
   const int patches = image_size / patch_size;
   const int rows = patches * patches + windows * windows;
   cv::Mat half(rows, patch_size * patch_size * 3, CV_16U, cv::Scalar(kUntouched));
-  PatchPreprocessor(image_size, patch_size, windows).write_patches(bgr, half.ptr<uint16_t>());
+  PatchPreprocessor(image_size, patch_size, windows).write_patches({image, format}, half.ptr<uint16_t>());
   cv::Mat full;
   cv::Mat(rows, half.cols, CV_16F, half.data).convertTo(full, CV_32F);
   return {full.begin<float>(), full.end<float>()};
@@ -43,6 +45,15 @@ TEST(PatchPreprocessor, NormalizesAndConvertsToRgb) {
   for (size_t i = row; i < values.size(); ++i) {
     ASSERT_NEAR(values[i], (rgb[i % 3] - kMean[i % 3]) / kStd[i % 3], 2e-3f);
   }
+}
+
+TEST(PatchPreprocessor, SupportsAllFormats) {
+  const auto expected = preprocess(cv::Mat(100, 200, CV_8UC3, cv::Scalar(20, 128, 255)), 32, 16, 1);
+  EXPECT_EQ(expected, preprocess(cv::Mat(100, 200, CV_8UC3, cv::Scalar(255, 128, 20)), 32, 16, 1, PixelFormat::kRgb8));
+  EXPECT_EQ(expected,
+            preprocess(cv::Mat(100, 200, CV_8UC4, cv::Scalar(20, 128, 255, 77)), 32, 16, 1, PixelFormat::kBgra8));
+  EXPECT_EQ(expected,
+            preprocess(cv::Mat(100, 200, CV_8UC4, cv::Scalar(255, 128, 20, 77)), 32, 16, 1, PixelFormat::kRgba8));
 }
 
 TEST(PatchPreprocessor, OrdersPixelsByWindowPatchAndLine) {
@@ -70,7 +81,8 @@ TEST(PatchPreprocessor, OrdersPixelsByWindowPatchAndLine) {
 
 TEST(PatchPreprocessor, DoesNotModifyClassTokens) {
   std::vector<uint16_t> rows(5 * 16 * 16 * 3, kUntouched);
-  PatchPreprocessor(32, 16, 1).write_patches(cv::Mat(32, 32, CV_8UC3, cv::Scalar(9, 9, 9)), rows.data());
+  PatchPreprocessor(32, 16, 1).write_patches({cv::Mat(32, 32, CV_8UC3, cv::Scalar(9, 9, 9)), PixelFormat::kBgr8},
+                                             rows.data());
   for (int i = 0; i < 16 * 16 * 3; ++i) {
     ASSERT_EQ(rows[i], kUntouched);
   }

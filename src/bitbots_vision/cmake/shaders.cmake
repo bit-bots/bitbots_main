@@ -30,6 +30,7 @@ endmacro()
 
 foreach(
   shader
+  preprocess
   norm
   select
   reference

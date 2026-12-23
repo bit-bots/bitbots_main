@@ -57,18 +57,21 @@ target_include_directories(
          $<INSTALL_INTERFACE:include>
   PRIVATE ${SHADER_OUTPUT_DIR})
 
-target_link_libraries(bitbots_vision_engine PRIVATE ggml ggml-vulkan)
+target_link_libraries(
+  bitbots_vision_engine
+  PUBLIC bitbots_vision_processing
+  PRIVATE ggml ggml-vulkan)
 # Other libraries in the same process might contain another version of ggml
 target_link_options(bitbots_vision_engine PRIVATE "-Wl,--exclude-libs,ALL")
 
 add_executable(rfdetr_benchmark src/rfdetr_benchmark.cpp)
-target_link_libraries(rfdetr_benchmark bitbots_vision_engine
-                      bitbots_vision_processing)
+target_link_libraries(rfdetr_benchmark bitbots_vision_engine)
 
 # ---------------------------------------------------------------------------
 # Full vision library (includes the inference handler) – used by the node
 # ---------------------------------------------------------------------------
-add_library(bitbots_vision_lib SHARED src/rfdetr_handler.cpp)
+add_library(bitbots_vision_lib SHARED src/rfdetr_handler.cpp
+                                      src/image_message.cpp)
 
 target_include_directories(
   bitbots_vision_lib
@@ -79,7 +82,7 @@ target_link_libraries(
   bitbots_vision_lib PUBLIC bitbots_vision_processing bitbots_vision_engine
                             vision_parameters)
 
-ament_target_dependencies(bitbots_vision_lib PUBLIC rclcpp)
+ament_target_dependencies(bitbots_vision_lib PUBLIC rclcpp sensor_msgs)
 
 # ---------------------------------------------------------------------------
 # vision node executable
@@ -113,6 +116,9 @@ if(BUILD_TESTING)
 
   ament_add_gtest(test_rfdetr_processing test/test_rfdetr_processing.cpp)
   target_link_libraries(test_rfdetr_processing bitbots_vision_processing)
+
+  ament_add_gtest(test_image_message test/test_image_message.cpp)
+  target_link_libraries(test_image_message bitbots_vision_lib)
 
   ament_add_gtest(test_rfdetr_engine test/test_rfdetr_engine.cpp TIMEOUT 300)
   target_link_libraries(test_rfdetr_engine bitbots_vision_lib ggml)

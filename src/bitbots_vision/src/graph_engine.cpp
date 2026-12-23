@@ -1,4 +1,5 @@
 #include <bitbots_vision/rfdetr_engine.hpp>
+#include <bitbots_vision/rfdetr_processing.hpp>
 #include <thread>
 
 #include "ggml_utils.hpp"
@@ -17,6 +18,7 @@ class GraphEngine : public RfdetrEngine {
       : model_(model),
         backend_(make_backend(device)),
         context_(make_context(kMaxNodes, kMaxNodes)),
+        preprocessor_(model.image_size, model.patch_size, model.windows),
         description_(std::string(ggml_backend_dev_description(device)) + " (generic ggml graph)") {
     if (ggml_backend_dev_type(device) == GGML_BACKEND_DEVICE_TYPE_CPU) {
       auto* set_threads = reinterpret_cast<ggml_backend_set_n_threads_t>(
@@ -30,9 +32,22 @@ class GraphEngine : public RfdetrEngine {
     build();
   }
 
-  uint16_t* input() override { return input_data_.data(); }
+  void set_image(const ImageView& image, const ImageMemory& memory) override {
+    if (!image.valid()) {
+      throw std::invalid_argument("the image is invalid");
+    }
+    preprocessor_.write_patches(image, input_data_.data());
+    uses_image_memory_ = memory.owner != nullptr;
+    has_image_ = true;
+  }
+
+  /// The preprocessing on the CPU never copies the image, it only writes the resulting patches to its own memory
+  bool uses_image_memory() const override { return uses_image_memory_; }
 
   void run() override {
+    if (!has_image_) {
+      throw std::logic_error("there is no image to process");
+    }
     ggml_backend_tensor_set(input_, input_data_.data(), 0, ggml_nbytes(input_));
     const ggml_status status = ggml_backend_graph_compute(backend_.get(), graph_);
     if (status != GGML_STATUS_SUCCESS) {
@@ -332,6 +347,9 @@ class GraphEngine : public RfdetrEngine {
   ContextPtr weight_context_;
   BufferPtr weight_buffer_;
   ContextPtr context_;
+  processing::PatchPreprocessor preprocessor_;
+  bool has_image_{false};
+  bool uses_image_memory_{false};
   AllocatorPtr allocator_;
   ggml_cgraph* graph_{nullptr};
   std::string description_;

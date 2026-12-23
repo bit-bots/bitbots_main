@@ -13,6 +13,8 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <memory>
+#include <opencv2/core.hpp>
 #include <random>
 #include <string>
 #include <vector>
@@ -238,15 +240,16 @@ class RfdetrEngineTest : public ::testing::Test {
 
 void no_warnings(const std::string& message) { ADD_FAILURE() << message; }
 
-/// Fills all patches with the same random values for each engine
-void fill_input(const RfdetrModel& model, RfdetrEngine& engine) {
-  std::mt19937 random(7);
-  std::normal_distribution<float> distribution;
-  for (int token = 0; token < model.tokens(); ++token) {
-    for (int i = 0; i < model.patch_values() && token % model.tokens_per_window() != 0; ++i) {
-      engine.input()[token * model.patch_values() + i] = ggml_fp32_to_fp16(distribution(random));
-    }
-  }
+/// Image with random colors
+cv::Mat noise(int width, int height, int channels, int seed = 7) {
+  cv::Mat image(height, width, CV_8UC(channels));
+  cv::RNG random(seed);
+  random.fill(image, cv::RNG::UNIFORM, 0, 256);
+  return image;
+}
+
+ImageMemory memory_of(const std::shared_ptr<cv::Mat>& image) {
+  return {image, image->data, image->step * static_cast<size_t>(image->rows)};
 }
 
 void expect_near(const float* actual, const float* expected, int count, float tolerance, const char* name) {
@@ -344,9 +347,11 @@ TEST_F(RfdetrEngineTest, CpuResultsAreFiniteAndDependOnTheInput) {
   const RfdetrModel model(write_model());
   const auto engine = create_engine(model, "CPU", no_warnings);
   const int pixels = model.mask_size() * model.mask_size();
+  EXPECT_THROW(engine->run(), std::logic_error) << "There is no image yet";
+  engine->set_image({cv::Mat(50, 50, CV_8UC3, cv::Scalar::all(0)), PixelFormat::kBgr8});
   engine->run();
   const std::vector<float> empty_mask(engine->mask(), engine->mask() + pixels);
-  fill_input(model, *engine);
+  engine->set_image({noise(300, 200, 3), PixelFormat::kBgr8});
   engine->run();
   float largest = 0.0f;
   for (int i = 0; i < pixels; ++i) {
@@ -389,8 +394,9 @@ class VulkanVariantTest : public RfdetrEngineTest, public ::testing::WithParamIn
       GTEST_SKIP() << problem;
     }
     const auto reference = create_engine(model, "CPU", no_warnings);
-    fill_input(model, *engine);
-    fill_input(model, *reference);
+    const cv::Mat image = noise(300, 200, 3);
+    engine->set_image({image, PixelFormat::kBgr8});
+    reference->set_image({image, PixelFormat::kBgr8});
     reference->run();
     for (int run = 0; run < 2; ++run) {  // The recorded commands have to be reusable
       engine->run();
@@ -416,6 +422,99 @@ TEST_F(RfdetrEngineTest, VulkanRejectsUnsupportedDimensions) {
   EXPECT_THROW(create_engine(RfdetrModel(path_), device, no_warnings), std::runtime_error);
 }
 
+/// Compares the conversion of images on the GPU with the one on the CPU
+class VulkanImageTest : public RfdetrEngineTest {
+ protected:
+  void SetUp() override {
+    RfdetrEngineTest::SetUp();
+    const std::string device = vulkan_device();
+    if (device.empty()) {
+      GTEST_SKIP() << "This machine has no Vulkan device";
+    }
+    model_ = std::make_unique<RfdetrModel>(write_model());
+    engine_ = create_engine(*model_, device, no_warnings);
+    reference_ = create_engine(*model_, "CPU", no_warnings);
+  }
+
+  std::vector<float> run(RfdetrEngine& engine, const ImageView& image, const ImageMemory& memory = {}) {
+    engine.set_image(image, memory);
+    engine.run();
+    return {engine.mask(), engine.mask() + model_->mask_size() * model_->mask_size()};
+  }
+
+  void expect_same_as_cpu(const ImageView& image, const ImageMemory& memory = {}) {
+    const auto actual = run(*engine_, image, memory);
+    const auto expected = run(*reference_, image);
+    expect_near(actual.data(), expected.data(), static_cast<int>(actual.size()), 0.03f, "mask");
+  }
+
+  std::unique_ptr<RfdetrModel> model_;
+  std::unique_ptr<RfdetrEngine> engine_;
+  std::unique_ptr<RfdetrEngine> reference_;
+};
+
+TEST_F(VulkanImageTest, SupportsAllFormatsAndSizes) {
+  for (const auto format : {PixelFormat::kBgr8, PixelFormat::kRgb8, PixelFormat::kBgra8, PixelFormat::kRgba8}) {
+    const int channels = format == PixelFormat::kBgr8 || format == PixelFormat::kRgb8 ? 3 : 4;
+    SCOPED_TRACE(static_cast<int>(format));
+    // Smaller, equal, exactly twice as large, and larger than the network input
+    for (const cv::Size size : {cv::Size(77, 101), cv::Size(192, 192), cv::Size(384, 384), cv::Size(1280, 721)}) {
+      SCOPED_TRACE(size.width);
+      expect_same_as_cpu({noise(size.width, size.height, channels), format});
+    }
+  }
+}
+
+TEST_F(VulkanImageTest, ChannelOrderMatters) {
+  cv::Mat image(100, 100, CV_8UC3, cv::Scalar(250, 100, 10));
+  const auto bgr = run(*engine_, {image, PixelFormat::kBgr8});
+  EXPECT_NE(bgr, run(*engine_, {image, PixelFormat::kRgb8}));
+  cv::Mat swapped(100, 100, CV_8UC4, cv::Scalar(10, 100, 250, 77));
+  EXPECT_EQ(bgr, run(*engine_, {swapped, PixelFormat::kRgba8}));
+}
+
+TEST_F(VulkanImageTest, IgnoresPaddingOfLines) {
+  const cv::Mat image = noise(301, 200, 3);
+  expect_same_as_cpu({image(cv::Rect(5, 7, 211, 150)), PixelFormat::kBgr8});
+}
+
+TEST_F(VulkanImageTest, ReadsSharedMemoryInEveryRun) {
+  for (const auto format : {PixelFormat::kBgr8, PixelFormat::kRgb8, PixelFormat::kBgra8, PixelFormat::kRgba8}) {
+    SCOPED_TRACE(static_cast<int>(format));
+    const int channels = format == PixelFormat::kBgr8 || format == PixelFormat::kRgb8 ? 3 : 4;
+    const auto image = std::make_shared<cv::Mat>(noise(641, 480, channels));
+    for (int seed = 0; seed < 3; ++seed) {
+      noise(641, 480, channels, seed).copyTo(*image);  // Keeps the memory
+      SCOPED_TRACE(seed);
+      expect_same_as_cpu({*image, format}, memory_of(image));
+    }
+  }
+  if (!engine_->uses_image_memory()) {
+    GTEST_SKIP() << "The device can't access host memory, so only copies were tested";
+  }
+}
+
+TEST_F(VulkanImageTest, SwitchesBetweenMemory) {
+  const auto small = std::make_shared<cv::Mat>(noise(320, 240, 3, 1));
+  const auto large = std::make_shared<cv::Mat>(noise(1280, 720, 3, 2));
+  for (int i = 0; i < 2; ++i) {
+    expect_same_as_cpu({*small, PixelFormat::kBgr8}, memory_of(small));
+    expect_same_as_cpu({*large, PixelFormat::kBgr8}, memory_of(large));
+    expect_same_as_cpu({*small, PixelFormat::kBgr8});  // Copied
+    EXPECT_FALSE(engine_->uses_image_memory());
+    expect_same_as_cpu({*large, PixelFormat::kBgr8});  // Needs more memory than the previous copy
+  }
+}
+
+TEST_F(VulkanImageTest, RejectsInvalidImages) {
+  const auto image = std::make_shared<cv::Mat>(noise(64, 64, 3));
+  EXPECT_THROW(engine_->run(), std::logic_error);
+  EXPECT_THROW(engine_->set_image({}), std::invalid_argument);
+  const cv::Mat other = noise(64, 64, 3);
+  EXPECT_THROW(engine_->set_image({other, PixelFormat::kBgr8}, memory_of(image)), std::invalid_argument);
+  EXPECT_THROW(engine_->run(), std::logic_error) << "The previous image must not be used instead";
+}
+
 INSTANTIATE_TEST_SUITE_P(Kernels, VulkanVariantTest, ::testing::Values("fp32", "fp16", "khr", "nv", "cm2"),
                          [](const auto& info) { return std::string(info.param); });
 
@@ -432,7 +531,7 @@ TEST_F(RfdetrEngineTest, HandlerProvidesResultsInImageResolution) {
   RfdetrHandler handler(directory_.string(), config, rclcpp::get_logger("test"));
   unsetenv("BITBOTS_VISION_DEVICE");
   EXPECT_FALSE(handler.predict()) << "There is no image yet";
-  handler.set_image(cv::Mat(120, 200, CV_8UC3, cv::Scalar(30, 90, 60)));
+  handler.set_image({cv::Mat(120, 200, CV_8UC3, cv::Scalar(30, 90, 60)), PixelFormat::kBgr8});
   ASSERT_TRUE(handler.predict());
   size_t candidates = 0;
   for (const std::string& name : handler.detection_class_names()) {

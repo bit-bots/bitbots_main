@@ -52,6 +52,7 @@ struct ggml_vk_device_caps {
     bool     coopmat_nv;         // the same for VK_NV_cooperative_matrix
     bool     coopmat2;           // VK_NV_cooperative_matrix2 with f16 * f16 -> f32 and workgroups with 128 (32x16x16) and 256
                                  // (32x32x16) invocations, where the sizes of the matrices are multiples of these
+    bool     host_import;        // kernels can access application memory, see ggml_vk_program_import_external
     bool     subgroup_size_control;
     uint32_t subgroup_size;
     uint32_t subgroup_min_size;
@@ -71,12 +72,22 @@ GGML_BACKEND_API struct ggml_tensor * ggml_vk_kernel_node(
         enum ggml_type type, int64_t ne0, int64_t ne1, struct ggml_tensor ** srcs, int n_srcs);
 
 // The graph must be allocated and must not be reallocated during the lifetime of the program. Returns NULL on failure.
+// `external` is an optional source of kernels that is a placeholder for host memory, which has to be set before the program
+// is run. The kernels access this memory directly, regardless of the shape of the tensor.
 GGML_BACKEND_API ggml_vk_program_t ggml_vk_program_create(
-        ggml_backend_t backend, struct ggml_cgraph * graph, struct ggml_tensor * input, struct ggml_tensor * output);
+        ggml_backend_t backend, struct ggml_cgraph * graph, struct ggml_tensor * input, struct ggml_tensor * output,
+        struct ggml_tensor * external);
 GGML_BACKEND_API void              ggml_vk_program_free(ggml_vk_program_t program);
 // Host memory of the input and the output, both are valid during the lifetime of the program
 GGML_BACKEND_API void *            ggml_vk_program_input (ggml_vk_program_t program);
 GGML_BACKEND_API const void *      ggml_vk_program_output(ggml_vk_program_t program);
+// Uses application memory as the external memory, without copying it. This records all commands again, so it should not be
+// done for every run. The binding starts at the page that contains `data`, `offset` is set to the position of `data` in it.
+// The memory must stay allocated until other memory is set or the program is freed, and it must not be modified during a run.
+// Returns false if the device is unable to access this memory. The previous memory is still used in this case.
+GGML_BACKEND_API bool              ggml_vk_program_import_external(ggml_vk_program_t program, const void * data, size_t size, size_t * offset);
+// Allocates external memory that is owned by the program and replaces the previous one. Returns NULL on failure.
+GGML_BACKEND_API void *            ggml_vk_program_alloc_external(ggml_vk_program_t program, size_t size);
 // Uploads the input, runs all kernels, downloads the output and waits for completion
 GGML_BACKEND_API enum ggml_status  ggml_vk_program_run(ggml_vk_program_t program);
 // Prints the GPU time per kernel of the last run. Needs GGML_VK_PROGRAM_TIMINGS=1 in the environment during creation.

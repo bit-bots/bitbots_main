@@ -1,5 +1,6 @@
 #include <bitbots_vision/candidate.hpp>
 #include <bitbots_vision/debug_image.hpp>
+#include <bitbots_vision/image_message.hpp>
 #include <bitbots_vision/rfdetr_config.hpp>
 #include <bitbots_vision/rfdetr_handler.hpp>
 #include <bitbots_vision/rfdetr_processing.hpp>
@@ -11,6 +12,7 @@
 #include <functional>
 #include <memory>
 #include <opencv2/core.hpp>
+#include <optional>
 #include <rclcpp/experimental/executors/events_executor/events_executor.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/image.hpp>
@@ -109,7 +111,7 @@ class VisionNode : public rclcpp::Node {
     image_sub_opts.callback_group = image_cb_group_;
     image_sub_ = create_subscription<sensor_msgs::msg::Image>(
         params_.topics.image, rclcpp::QoS(1), std::bind(&VisionNode::image_callback, this, std::placeholders::_1),
-        image_sub_opts);
+        image_sub_opts, std::make_shared<ReusedImageStrategy>());
 
     RCLCPP_INFO(get_logger(), "bitbots_vision ready");
   }
@@ -208,7 +210,8 @@ class VisionNode : public rclcpp::Node {
   // Image callback – main processing pipeline
   // ---------------------------------------------------------------------------
 
-  void image_callback(const sensor_msgs::msg::Image::SharedPtr image_msg) {
+  /// The message is reused for the next image, so it must not be stored
+  void image_callback(const sensor_msgs::msg::Image::ConstSharedPtr& image_msg) {
     // Pick up any parameter changes
     if (param_listener_->is_old(params_)) {
       params_ = param_listener_->get_params();
@@ -222,21 +225,31 @@ class VisionNode : public rclcpp::Node {
       return;
     }
 
-    cv::Mat bgr_image;
+    const auto& header = image_msg->header;
+    debug_image_ = DebugImage(params_.components.debug_active);
+
     try {
-      bgr_image = cv_bridge::toCvCopy(image_msg, "bgr8")->image;
-    } catch (const cv_bridge::Exception& e) {
-      RCLCPP_ERROR(get_logger(), "cv_bridge exception: %s", e.what());
+      const std::optional<ImageView> image = view_image(*image_msg);
+      cv_bridge::CvImageConstPtr bgr;
+      if (!image || params_.components.debug_active) {
+        bgr = cv_bridge::toCvShare(image_msg, "bgr8");
+      }
+      if (params_.components.debug_active) {
+        debug_image_.set_image(bgr->image);
+      }
+      if (image) {
+        handler_->set_image(*image, image_memory(image_msg));
+      } else {
+        RCLCPP_WARN_ONCE(get_logger(), "Images with the encoding '%s' have to be converted on the CPU, which is slower",
+                         image_msg->encoding.c_str());
+        handler_->set_image({bgr->image, PixelFormat::kBgr8});
+      }
+    } catch (const std::exception& e) {  // Malformed messages and unsupported encodings
+      RCLCPP_ERROR_THROTTLE(get_logger(), *get_clock(), 5000, "Dropping an image: %s", e.what());
       return;
     }
 
-    const auto& header = image_msg->header;
-
-    debug_image_ = DebugImage(params_.components.debug_active);
-    debug_image_.set_image(bgr_image);
-
     // Run the network once
-    handler_->set_image(bgr_image);
     if (!handler_->predict()) {
       return;  // The handler reports the reason
     }
@@ -287,7 +300,7 @@ class VisionNode : public rclcpp::Node {
     candidates = Candidate::filter_by_rating(candidates, static_cast<float>(params_.ball.rating_threshold));
 
     // Debug – draw all candidates with thin line, selected with thick line
-    {
+    if (params_.components.debug_active) {
       auto all_cands = handler_->get_detection_candidates_for("ball");
       debug_image_.draw_ball_candidates(all_cands, DebugImage::kBall, 1);
       debug_image_.draw_ball_candidates(candidates, DebugImage::kBall, 3);

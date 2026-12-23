@@ -31,6 +31,23 @@ The first usable GPU is selected automatically, and the CPU is only used as a la
 device is logged at startup. If the model can't be loaded at all, the node keeps running but publishes nothing and
 repeatedly logs an error saying so. The results of an image are dropped with an error if its inference fails.
 
+Image input
+~~~~~~~~~~~
+
+The Vulkan engine reads the pixels directly from the memory of the ROS message, so the CPU neither converts nor copies them.
+The first kernel (``preprocess.comp``) resizes and normalizes the image, and splits it into patches. It supports the
+encodings ``bgr8``, ``rgb8``, ``bgra8`` and ``rgba8``. Other encodings are converted on the CPU first, which is reported by a
+warning.
+
+The device needs access to the memory of the message (``VK_EXT_external_memory_host``). It is expensive to grant this, so the
+subscription receives all images in the same message (``ReusedImageStrategy``), and it is only done again if its memory
+changed. Therefore, the message must not be used after the callback. If a device doesn't support this, every image is copied
+once. The node logs which of both is the case with the first image.
+
+The middleware still copies the image while it receives the message.
+
+The graph engine does the same conversion on the CPU (``PatchPreprocessor``).
+
 Precision
 ~~~~~~~~~
 
@@ -139,7 +156,8 @@ Code structure
 --------------
 
 * ``VisionNode`` (``vision_node.cpp``) handles the parameters and publishes ROS messages.
-* ``RfdetrHandler`` connects the pre- and postprocessing with the engine.
+* ``RfdetrHandler`` connects the engine with the postprocessing.
+* ``image_message`` provides access to the pixels of ROS messages, and reuses their memory.
 * ``rfdetr_processing`` contains the pre- and postprocessing as pure functions.
 * ``RfdetrEngine`` is the interface of the engines, see above.
 * ``RfdetrModel`` loads and validates the GGUF file.

@@ -1,11 +1,12 @@
 // Measures the speed of the vision on this machine and compares its results with the generic implementation on the CPU.
 #include <algorithm>
 #include <bitbots_vision/rfdetr_engine.hpp>
-#include <bitbots_vision/rfdetr_processing.hpp>
 #include <chrono>
 #include <cmath>
 #include <iostream>
+#include <memory>
 #include <opencv2/imgcodecs.hpp>
+#include <opencv2/imgproc.hpp>
 #include <vector>
 
 namespace {
@@ -48,22 +49,31 @@ int main(int argc, char** argv) {
   try {
     using namespace bitbots_vision;
     cv::setNumThreads(1);
-    const cv::Mat image = cv::imread(argv[2]);
-    if (image.empty()) {
+    const cv::Mat bgr = cv::imread(argv[2]);
+    if (bgr.empty()) {
       throw std::runtime_error(std::string("could not read the image ") + argv[2]);
     }
+    const auto pixels = std::make_shared<cv::Mat>();
+    cv::cvtColor(bgr, *pixels, cv::COLOR_BGR2BGRA);  // Format of our camera
+    const ImageView image(*pixels, PixelFormat::kBgra8);
+    const ImageMemory memory{pixels, image.data, image.size()};
     const auto warn = [](const std::string& message) { std::cerr << "Warning: " << message << std::endl; };
     const RfdetrModel model(argv[1]);
     const auto engine = create_engine(model, argc > 3 ? argv[3] : "", warn);
     std::cout << "Device: " << engine->description() << std::endl;
 
-    processing::PatchPreprocessor preprocessor(model.image_size, model.patch_size, model.windows);
-    measure("Preprocessing", [&] { preprocessor.write_patches(image, engine->input()); });
+    measure("Set image (copied)", [&] { engine->set_image(image); });
+    engine->set_image(image, memory);
+    if (engine->uses_image_memory()) {
+      measure("Set image (shared memory)", [&] { engine->set_image(image, memory); });
+    } else {
+      std::cout << "The device is not able to read images directly from host memory" << std::endl;
+    }
     measure("Inference", [&] { engine->run(); });
     engine->print_timings();
 
     const auto reference = create_engine(model, "CPU", warn);
-    preprocessor.write_patches(image, reference->input());
+    reference->set_image(image);
     reference->run();
     // The order of the queries depends on almost identical scores, so only the confident ones are compared
     int compared = 0;

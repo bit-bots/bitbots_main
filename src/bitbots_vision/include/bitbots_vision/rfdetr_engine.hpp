@@ -1,7 +1,7 @@
 #pragma once
 
+#include <bitbots_vision/image_view.hpp>
 #include <bitbots_vision/rfdetr_model.hpp>
-#include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
@@ -15,11 +15,19 @@ class RfdetrEngine {
  public:
   virtual ~RfdetrEngine() = default;
 
-  /// Host memory of the network input as half precision floats [tokens][patch_values], see PatchPreprocessor.
-  /// The rows of the class tokens are zero and must not be modified.
-  virtual uint16_t* input() = 0;
+  /// Sets the image for the next runs. Throws if it is invalid, or if the device reports an error.
+  ///
+  /// @param image   The aspect ratio is ignored, see PatchPreprocessor
+  /// @param memory  Allows the device to read the image directly from the memory that contains it. In this case, the
+  /// image
+  ///                must not be modified until the run is finished. The engine owns the memory until the next image is
+  ///                set.
+  virtual void set_image(const ImageView& image, const ImageMemory& memory = {}) = 0;
 
-  /// Processes the current input. Throws if the device reports an error.
+  /// Whether the device reads the current image directly from the provided memory, so there is no copy of it
+  virtual bool uses_image_memory() const = 0;
+
+  /// Processes the current image. Throws if there is none, or if the device reports an error.
   virtual void run() = 0;
 
   // Results of the last run

@@ -1,0 +1,82 @@
+#version 460
+// Converts an image to patches like PatchPreprocessor: bilinear resize without antialiasing, normalization, and split into
+// windows and patches. The resize uses the same fixed point arithmetic as OpenCV.
+#include "common.glsl"
+
+layout(constant_id = 0) const uint LOCAL_SIZE = 32;
+layout(constant_id = 1) const uint SIZE = 384;   // Width and height of the network input
+layout(constant_id = 2) const uint PATCH = 16;   // Width and height of a patch
+layout(constant_id = 3) const uint WINDOWS = 2;  // Per axis
+layout(constant_id = 4) const uint TOKENS = 580;
+
+layout(local_size_x_id = 0) in;
+
+layout(binding = 0) readonly buffer Image { uint image[]; };  // Host memory
+layout(binding = 1) readonly buffer Layout {                  // See ImageLayout
+    uint width;
+    uint height;
+    uint stride;    // Bytes per line
+    uint offset;    // Position of the first pixel in bytes
+    uint channels;  // Bytes per pixel
+    uint red;       // Position of the red channel, blue is at the opposite side of green
+};
+layout(binding = 2) writeonly buffer Out { float16_t result[]; };
+
+const uint WINDOW_PATCHES = SIZE / PATCH / WINDOWS;
+const uint WINDOW_TOKENS = WINDOW_PATCHES * WINDOW_PATCHES + 1;
+const uint VALUES = PATCH * PATCH * 3;
+const uint ONE = 2048;  // Fixed point representation of the interpolation weights
+
+const vec3 MEAN = vec3(0.485, 0.456, 0.406);
+const vec3 STD = vec3(0.229, 0.224, 0.225);
+
+uint load_byte(uint address) {
+    return (image[address / 4] >> (address % 4 * 8)) & 0xff;
+}
+
+uvec3 load_rgb(uint x, uint y) {
+    const uint address = offset + y * stride + x * channels;
+    return uvec3(load_byte(address + red), load_byte(address + 1), load_byte(address + 2 - red));
+}
+
+// Returns the first of the two neighboring source pixels, and the weight of the second one
+uvec2 source_position(uint target, uint size) {
+    const int position = int((2 * target + 1) * size) - int(SIZE);  // In units of 1 / (2 * SIZE) pixels
+    if (position < 0) {
+        return uvec2(0, 0);
+    }
+    const uint first = uint(position) / (2 * SIZE);
+    const uint remainder = uint(position) % (2 * SIZE);
+    return first + 1 < size ? uvec2(first, (remainder * ONE + SIZE) / (2 * SIZE)) : uvec2(size - 1, 0);
+}
+
+uvec3 interpolate_line(uvec2 x, uint y) {
+    return load_rgb(x[0], y) * (ONE - x[1]) + load_rgb(min(x[0] + 1, width - 1), y) * x[1];
+}
+
+void main() {
+    const uint token = gl_WorkGroupID.x;
+    const uint window = token / WINDOW_TOKENS;
+    if (token % WINDOW_TOKENS == 0) {  // Class token
+        for (uint i = gl_LocalInvocationIndex; i < VALUES; i += LOCAL_SIZE) {
+            result[matrix_index(token, i, TOKENS, VALUES)] = float16_t(0.0);
+        }
+        return;
+    }
+    const uint patch_index = token % WINDOW_TOKENS - 1;
+    const uvec2 window_position = uvec2(window % WINDOWS, window / WINDOWS);
+    const uvec2 patch_position = uvec2(patch_index % WINDOW_PATCHES, patch_index / WINDOW_PATCHES);
+    const uvec2 origin = (window_position * WINDOW_PATCHES + patch_position) * PATCH;
+
+    for (uint i = gl_LocalInvocationIndex; i < PATCH * PATCH; i += LOCAL_SIZE) {
+        const uvec2 x = source_position(origin.x + i % PATCH, width);
+        const uvec2 y = source_position(origin.y + i / PATCH, height);
+        const uvec3 line0 = interpolate_line(x, y[0]);
+        const uvec3 line1 = interpolate_line(x, min(y[0] + 1, height - 1));
+        const uvec3 rgb = ((((ONE - y[1]) * (line0 >> 4)) >> 16) + ((y[1] * (line1 >> 4)) >> 16) + 2) >> 2;
+        const vec4 normalized = round_half(vec4((vec3(rgb) / 255.0 - MEAN) / STD, 0.0));
+        for (uint c = 0; c < 3; c++) {
+            result[matrix_index(token, i * 3 + c, TOKENS, VALUES)] = float16_t(normalized[c]);
+        }
+    }
+}

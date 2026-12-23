@@ -2,6 +2,7 @@
 
 #include <array>
 #include <bitbots_vision/candidate.hpp>
+#include <bitbots_vision/image_view.hpp>
 #include <cstdint>
 #include <opencv2/core.hpp>
 #include <string>
@@ -19,12 +20,12 @@ namespace bitbots_vision::processing {
 // Preprocessing
 // ---------------------------------------------------------------------------
 
-/// Converts images to the input of the inference engine.
+/// Converts images to patches on the CPU. The Vulkan engine does the same on the GPU, see preprocess.comp.
 ///
 ///   1. Direct resize to the size of the network input — NOT aspect-ratio preserving, no padding. Normalized box
 ///      coordinates from the model survive this independent-per-axis resize, so postprocessing can decode boxes
 ///      directly against the original image dimensions.
-///   2. BGR -> RGB, normalise to [0, 1]
+///   2. Convert to RGB, normalise to [0, 1]
 ///   3. ImageNet standardisation: (x - mean) / std per RGB channel
 ///   4. Split the image into windows, and the windows into patches
 class PatchPreprocessor {
@@ -34,10 +35,10 @@ class PatchPreprocessor {
   /// @param windows     Number of windows per axis
   PatchPreprocessor(int image_size, int patch_size, int windows);
 
-  /// @param bgr   Input image (CV_8UC3, BGR colour order)
+  /// @param image Input image
   /// @param rows  Matrix of half precision floats. Every window consists of a row for the class token, which is not
   ///              modified, and a row for each of its patches. A patch is stored like a small RGB image.
-  void write_patches(const cv::Mat& bgr, uint16_t* rows);
+  void write_patches(const ImageView& image, uint16_t* rows);
 
  private:
   int image_size_;

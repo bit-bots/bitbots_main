@@ -1,12 +1,14 @@
 #pragma once
 
 #include <bitbots_vision/candidate.hpp>
+#include <bitbots_vision/image_view.hpp>
 #include <bitbots_vision/rfdetr_config.hpp>
 #include <bitbots_vision/rfdetr_engine.hpp>
 #include <bitbots_vision/rfdetr_model.hpp>
 #include <bitbots_vision/rfdetr_processing.hpp>
 #include <memory>
 #include <opencv2/core.hpp>
+#include <optional>
 #include <rclcpp/clock.hpp>
 #include <rclcpp/logger.hpp>
 #include <string>
@@ -28,8 +30,11 @@ class RfdetrHandler {
   void reconfigure(const RfdetrConfig& cfg);
 
   /// Set the image to be processed by the next call to predict().
-  /// The image must be in BGR8 format (as delivered by cv_bridge).
-  void set_image(const cv::Mat& bgr_image);
+  ///
+  /// @param memory  Avoids a copy of the image if the device is able to access this memory. The image must not be
+  /// modified
+  ///                before predict() returned. The memory is owned until the next image is set.
+  void set_image(const ImageView& image, const ImageMemory& memory = {});
 
   /// Run the network on the current image (no-op if already up to date).
   /// Returns false if this failed, so there are no results for this image.
@@ -50,7 +55,8 @@ class RfdetrHandler {
 
   RfdetrModel model_;
   std::unique_ptr<RfdetrEngine> engine_;
-  processing::PatchPreprocessor preprocessor_;
+  /// Whether the device was able to use the provided memory of the previous image, to report changes
+  std::optional<bool> uses_image_memory_;
 
   int orig_h_{0};
   int orig_w_{0};
