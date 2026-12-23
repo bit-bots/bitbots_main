@@ -48,4 +48,5 @@
     battery:
       voltage_threshold: 18.0 # Voltage under which the battery is considered low
       debounce_time: 5.0 # Time the battery has to be under the threshold to be considered low [s]
+      timeout: 5.0 # Time without a battery message after which the voltage is considered unknown [s]
 

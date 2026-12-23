@@ -1,111 +1,100 @@
 #include "livelybot_can_driver.hpp"
-#include <thread>
+
+#include <linux/can/raw.h>
+#include <net/if.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <cerrno>
+#include <cstdio>
+#include <cstring>
+#include <system_error>
 
 using namespace livelybot_can;
 
-CAN_Driver::CAN_Driver(const char* can_dev)
+CAN_Driver::CAN_Driver(const std::string &can_dev) : can_dev_(can_dev)
 {
-    this->can_dev = can_dev;
-    this->init();    
-    this->run_flag = 1;
-}
+    can_socket_ = socket(PF_CAN, SOCK_RAW, CAN_RAW);
+    if (can_socket_ < 0)
+        throw std::system_error(errno, std::generic_category(), "socket(PF_CAN)");
 
-CAN_Driver::~CAN_Driver(void)
-{       
-    this->run_flag = 0;
-    if(receive_thread.joinable())
+    ifreq ifr{};
+    std::strncpy(ifr.ifr_name, can_dev_.c_str(), IFNAMSIZ - 1);
+    sockaddr_can addr{};
+    addr.can_family = AF_CAN;
+
+    if (ioctl(can_socket_, SIOCGIFINDEX, &ifr) < 0 ||
+        (addr.can_ifindex = ifr.ifr_ifindex,
+         bind(can_socket_, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) < 0))
     {
-        receive_thread.join();
-    }
-    close(this->can_socket);
-}
-
-void CAN_Driver::start(void)
-{
-    receive_thread = std::thread(&CAN_Driver::receive, this);
-}
-
-void CAN_Driver::start_callback(callback_func func)
-{
-    receive_thread = std::thread(&CAN_Driver::receive_callback, this, func);
-}
-
-void CAN_Driver::init(void)
-{
-    this->can_socket = socket(PF_CAN, SOCK_RAW, CAN_RAW);
-    if (this->can_socket == -1) {
-        perror("Error creating can socket");
+        const int err = errno;
+        close(can_socket_);
+        can_socket_ = -1;
+        throw std::system_error(err, std::generic_category(), "CAN interface '" + can_dev_ + "' unavailable");
     }
 
-    strcpy(this->ifr.ifr_name, this->can_dev);
-    ioctl(this->can_socket, SIOCGIFINDEX, &this->ifr);
-
-    this->addr.can_family = AF_CAN;
-    this->addr.can_ifindex = this->ifr.ifr_ifindex;
-
-    if (bind(this->can_socket, (struct sockaddr*)&this->addr, sizeof(this->addr)) == -1) {
-        perror("Error binding socket");
-        close(this->can_socket);
-    }
+    // Lets the receive loop re-check run_flag_ so the destructor's join() returns.
+    timeval tv{0, 200 * 1000};
+    setsockopt(can_socket_, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 }
 
-void CAN_Driver::send(unsigned int can_id, unsigned char* data, unsigned char len)
+CAN_Driver::~CAN_Driver()
 {
-    this->frame_tx.can_id = can_id;
-    this->frame_tx.can_dlc = len;
-    memcpy(this->frame_tx.data, data, len);
+    run_flag_ = false;
+    if (receive_thread_.joinable())
+        receive_thread_.join();
+    if (can_socket_ >= 0)
+        close(can_socket_);
+}
 
-    int retval = write(this->can_socket, &this->frame_tx, sizeof(this->frame_tx));
+void CAN_Driver::start_callback(Callback callback)
+{
+    run_flag_ = true;
+    receive_thread_ = std::thread(&CAN_Driver::receive_loop, this, std::move(callback));
+}
 
-    if(retval == -1)
+void CAN_Driver::receive_loop(Callback callback)
+{
+    bool reported = false;
+    while (run_flag_)
     {
-        perror("Error sending CAN frame");
-    }
-}
-
-void CAN_Driver::receive(void)
-{
-    while (1)
-    {
-        int n_bytes;
-
-        n_bytes = read(this->can_socket, &this->frame_rx, sizeof(struct can_frame));
-
-        if(n_bytes < 0)
+        can_frame frame{};
+        const ssize_t n = read(can_socket_, &frame, sizeof(frame));
+        if (n == static_cast<ssize_t>(sizeof(frame)))
         {
-            perror("Error receiving CAN frame");
-            break;
+            reported = false;
+            callback(frame);
+            continue;
         }
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR))
+            continue;  // timeout or signal: re-check run_flag_
 
-        printf("Received CAN frame - ID: 0x%03X, Length: %d, Data: ", this->frame_rx.can_id, this->frame_rx.can_dlc);
-        for (int i = 0; i < this->frame_rx.can_dlc; i++) {
-            printf("0x%02X ", this->frame_rx.data[i]);
-        }
-        printf("\n");
-
-        usleep(10000);
-    }
-    pthread_exit(NULL);
-}
-
-void CAN_Driver::receive_callback(callback_func recv_callback)
-{
-    while (run_flag)
-    {
-        int n_bytes;
-
-        n_bytes = read(this->can_socket, &this->frame_rx, sizeof(struct can_frame));
-
-        if(n_bytes < 0)
+        // ENETDOWN (link down / not configured), bus-off, ...: keep retrying instead of
+        // ending the thread, so the node recovers once the interface comes up.
+        if (!reported)
         {
-            perror("Error receiving CAN frame");
-            break;
+            std::fprintf(stderr, "CAN read on %s failed: %s, retrying\n", can_dev_.c_str(),
+                         n < 0 ? std::strerror(errno) : "short read");
+            reported = true;
         }
-
-        recv_callback(this->frame_rx.can_id, this->frame_rx.data, this->frame_rx.can_dlc);
-        
-        usleep(10000);
+        usleep(500 * 1000);
     }
-    pthread_exit(NULL);
 }
 
+bool CAN_Driver::send(canid_t can_id, const unsigned char *data, unsigned char len)
+{
+    if (len > CAN_MAX_DLEN)
+        return false;
+    can_frame frame{};
+    frame.can_id = can_id;
+    frame.can_dlc = len;
+    std::memcpy(frame.data, data, len);
+
+    if (write(can_socket_, &frame, sizeof(frame)) != static_cast<ssize_t>(sizeof(frame)))
+    {
+        std::perror("CAN send");
+        return false;
+    }
+    return true;
+}

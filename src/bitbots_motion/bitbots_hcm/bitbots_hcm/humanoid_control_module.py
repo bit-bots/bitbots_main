@@ -145,6 +145,7 @@ class HardwareControlManager:
     def voltage_cb(self, msg: Float32):
         """Receives data sent by the battery management system."""
         self.blackboard.battery_voltage = msg.data
+        self.blackboard.battery_last_msg_time = self.node.get_clock().now()
 
     def diag_cb(self, msg: DiagnosticArray):
         """Updates the diagnostic state."""

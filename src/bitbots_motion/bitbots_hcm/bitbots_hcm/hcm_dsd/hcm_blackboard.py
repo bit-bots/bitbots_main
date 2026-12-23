@@ -117,7 +117,9 @@ class HcmBlackboard:
         # Battery state
         self.battery_voltage_threshold: float = self.node.get_parameter("battery.voltage_threshold").value
         self.battery_debounce_time: float = self.node.get_parameter("battery.debounce_time").value
+        self.battery_timeout: float = self.node.get_parameter("battery.timeout").value
         self.battery_voltage: Optional[float] = None
+        self.battery_last_msg_time: Optional[Time] = None
 
         # Diagnostics state
         self.servo_diag_error: bool = False

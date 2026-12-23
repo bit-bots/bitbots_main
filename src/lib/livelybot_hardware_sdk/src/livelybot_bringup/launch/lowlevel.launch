@@ -7,4 +7,10 @@
 
   <!-- Start IMU driver -->
   <include file="$(find-pkg-share yesense_imu)/launch/run_without_rviz.launch"/>
+
+  <!-- Back screen (OLED) on UART1 of the Orin NX -->
+  <node pkg="livelybot_oled" exec="livelybot_oled_node" name="livelybot_oled_node" output="screen">
+    <param from="$(find-pkg-share livelybot_serial)/config/robot.yaml"/>
+    <param name="oled_uart_dev_name" value="/dev/ttyTHS0"/>
+  </node>
 </launch>

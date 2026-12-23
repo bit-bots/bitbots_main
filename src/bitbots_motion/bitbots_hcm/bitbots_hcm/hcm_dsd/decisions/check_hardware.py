@@ -172,12 +172,27 @@ class CheckBattery(AbstractHCMDecisionElement):
         self.last_battery_high_time: Optional[Time] = None
 
     def perform(self, reevaluate=False):
-        if (
-            self.blackboard.battery_voltage
-            is None  # TODO: This becomes a problem if we never get a battery message. Create a separate state for that?
-            or self.blackboard.battery_voltage >= self.blackboard.battery_voltage_threshold
-        ):
-            self.last_battery_high_time = self.blackboard.node.get_clock().now()
+        now = self.blackboard.node.get_clock().now()
+
+        if self.blackboard.simulation_active or self.blackboard.visualization_active:
+            # No BMS in simulation or visualization
+            return "OKAY"
+
+        last_msg = self.blackboard.battery_last_msg_time
+        if last_msg is None or now.nanoseconds - last_msg.nanoseconds > self.blackboard.battery_timeout * 1e9:
+            # Without data we cannot judge the battery, so keep the robot running but make the
+            # missing low-battery protection visible (e.g. can0 down or power_node not running).
+            if now.nanoseconds - self.blackboard.start_time.nanoseconds > self.blackboard.battery_timeout * 1e9:
+                self.blackboard.node.get_logger().warn(
+                    f"No battery voltage for more than {self.blackboard.battery_timeout:.0f}s, "
+                    "low battery protection is inactive. Is power_node running and can0 up?",
+                    throttle_duration_sec=10.0,
+                )
+            self.last_battery_high_time = now
+            return "OKAY"
+
+        if self.blackboard.battery_voltage >= self.blackboard.battery_voltage_threshold:
+            self.last_battery_high_time = now
 
         if self.last_battery_high_time is None or (
             self.blackboard.node.get_clock().now().nanoseconds - self.last_battery_high_time.nanoseconds
