@@ -1,0 +1,77 @@
+#version 460
+// Layer normalization, optionally followed by SiLU. A row map allows to change the spatial layout on the fly.
+#include "common.glsl"
+
+layout(constant_id = 0) const uint LOCAL_SIZE = 32;
+layout(constant_id = 1) const uint CHANNELS = 384;
+layout(constant_id = 2) const uint STRIDE_X = 384;
+layout(constant_id = 3) const uint STRIDE_OUT = 384;
+layout(constant_id = 4) const uint ROWS = 1;
+layout(constant_id = 5) const float EPS = 1e-6;
+layout(constant_id = 6) const uint SILU = 0;
+layout(constant_id = 7) const uint ROW_MAP = 0;  // 0: none, 1: rows with a negative index are filled with zeros
+layout(constant_id = 8) const uint OFFSET_OUT = 0;
+
+layout(constant_id = 9) const uint ROWS_X = 1;
+layout(constant_id = 10) const uint ROWS_OUT = 1;
+
+layout(local_size_x_id = 0) in;
+
+layout(binding = 0) readonly buffer X { f16vec4 x[]; };
+layout(binding = 1) readonly buffer Weight { vec4 weight[]; };
+layout(binding = 2) readonly buffer Bias { vec4 bias[]; };
+layout(binding = 3) readonly buffer RowMap { int row_map[]; };
+layout(binding = 4) writeonly buffer Out { f16vec4 result[]; };
+
+const uint COUNT = CHANNELS / 4;
+const uint PER_INVOCATION = (COUNT + LOCAL_SIZE - 1) / LOCAL_SIZE;
+
+shared float partial[LOCAL_SIZE];
+
+float workgroup_sum(float value) {
+    partial[gl_SubgroupID] = subgroupAdd(value);
+    barrier();
+    float sum = 0.0;
+    for (uint i = 0; i < gl_NumSubgroups; i++) {
+        sum += partial[i];
+    }
+    barrier();
+    return sum;
+}
+
+void main() {
+    const uint row = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    const uint id = gl_LocalInvocationIndex;
+    const int source = ROW_MAP != 0 ? row_map[row] : int(row);
+    if (source < 0) {
+        for (uint c = id; c < COUNT; c += LOCAL_SIZE) {
+            result[matrix_index(row, OFFSET_OUT + c * 4, ROWS_OUT, STRIDE_OUT) / 4] = f16vec4(0.0);
+        }
+        return;
+    }
+
+    vec4 v[PER_INVOCATION];
+    float sum = 0.0;
+    [[unroll]] for (uint i = 0; i < PER_INVOCATION; i++) {
+        const uint c = id + i * LOCAL_SIZE;
+        v[i] = c < COUNT ? vec4(x[matrix_index(uint(source), c * 4, ROWS_X, STRIDE_X) / 4]) : vec4(0.0);
+        sum += dot(v[i], vec4(1.0));
+    }
+    const float mean = workgroup_sum(sum) / CHANNELS;
+    sum = 0.0;
+    [[unroll]] for (uint i = 0; i < PER_INVOCATION; i++) {
+        v[i] -= mean;
+        sum += id + i * LOCAL_SIZE < COUNT ? dot(v[i], v[i]) : 0.0;
+    }
+    const float factor = inversesqrt(workgroup_sum(sum) / CHANNELS + EPS);
+    [[unroll]] for (uint i = 0; i < PER_INVOCATION; i++) {
+        const uint c = id + i * LOCAL_SIZE;
+        if (c < COUNT) {
+            vec4 y = v[i] * factor * weight[c] + bias[c];
+            if (SILU != 0) {
+                y = y / (1.0 + exp(-y));
+            }
+            result[matrix_index(row, OFFSET_OUT + c * 4, ROWS_OUT, STRIDE_OUT) / 4] = f16vec4(round_half(y));
+        }
+    }
+}

@@ -1,0 +1,54 @@
+#version 460
+// Selects the proposals with the highest class score. A workgroup determines the rank of a single proposal, and copies its
+// features to this row of the result, followed by its index.
+#include "common.glsl"
+
+layout(constant_id = 0) const uint LOCAL_SIZE = 32;
+layout(constant_id = 1) const uint ROWS = 576;
+layout(constant_id = 2) const uint SELECTED = 300;
+layout(constant_id = 3) const uint CHANNELS = 256;
+layout(constant_id = 4) const uint CLASSES = 5;
+layout(constant_id = 5) const uint STRIDE_SCORES = 16;
+layout(constant_id = 6) const uint STRIDE_OUT = 272;
+
+layout(local_size_x_id = 0) in;
+
+layout(binding = 0) readonly buffer Features { f16vec4 features[]; };
+layout(binding = 1) readonly buffer Scores { float16_t scores[]; };
+layout(binding = 2) writeonly buffer Out { f16vec4 result[]; };
+
+shared uint partial[LOCAL_SIZE];
+
+float score(uint row) {
+    float largest = float(scores[row * STRIDE_SCORES]);
+    [[unroll]] for (uint c = 1; c < CLASSES; c++) {
+        largest = max(largest, float(scores[row * STRIDE_SCORES + c]));
+    }
+    return largest;
+}
+
+void main() {
+    const uint own = gl_WorkGroupID.x;
+    const uint id = gl_LocalInvocationIndex;
+    const float own_score = score(own);
+    uint better = 0;
+    for (uint i = id; i < ROWS; i += LOCAL_SIZE) {
+        const float s = score(i);
+        better += s > own_score || (s == own_score && i < own) ? 1 : 0;
+    }
+    partial[gl_SubgroupID] = subgroupAdd(better);
+    barrier();
+    uint rank = 0;
+    for (uint i = 0; i < gl_NumSubgroups; i++) {
+        rank += partial[i];
+    }
+    if (rank >= SELECTED) {
+        return;
+    }
+    for (uint c = id; c < CHANNELS / 4; c += LOCAL_SIZE) {
+        result[matrix_index(rank, c * 4, SELECTED, STRIDE_OUT) / 4] = f16vec4(vec4(features[matrix_index(own, c * 4, ROWS, CHANNELS) / 4]));
+    }
+    if (id == 0) {
+        result[matrix_index(rank, CHANNELS, SELECTED, STRIDE_OUT) / 4] = f16vec4(vec4(own, 0.0, 0.0, 0.0));
+    }
+}

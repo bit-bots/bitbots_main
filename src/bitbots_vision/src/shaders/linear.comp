@@ -1,0 +1,284 @@
+#version 460
+// Linear layer including everything that is applied to its result element by element:
+//     out = activation((x + x2) * weight + bias) * scale + residual
+// It also computes 3x3 convolutions on feature maps with a border, whose kernel is a weight matrix with nine column blocks.
+//
+// A workgroup computes a block of the output. The speed is mostly limited by the memory bandwidth, so the inputs are staged
+// in shared memory, where they are used by all invocations.
+//
+// With SPLIT, the input columns are also distributed among multiple parts of the workgroup, whose results are added. This
+// is faster if there are not enough workgroups to utilize the device, but it needs more shared memory.
+//
+// With COOPMAT2, the block is a single matrix. The driver loads the inputs without staging.
+#include "common.glsl"
+
+layout(constant_id = 0) const uint LOCAL_SIZE = 32;
+layout(constant_id = 1) const uint BLOCK_M = 32;      // Channels and rows of the output block
+layout(constant_id = 2) const uint BLOCK_N = 32;
+layout(constant_id = 3) const uint K = 16;
+layout(constant_id = 4) const uint STRIDE_X = 16;
+layout(constant_id = 5) const uint STRIDE_OUT = 16;
+layout(constant_id = 6) const uint ACTIVATION = 0;    // 0: none, 1: ReLU, 2: GELU
+layout(constant_id = 7) const uint EXTRA = 0;         // 0: none, 1: scale + residual, 2: residual, 3: second input
+layout(constant_id = 8) const uint OFFSET_X = 0;
+layout(constant_id = 9) const uint CONV_CHANNELS = 0; // Channels per column block, 0 if this is not a convolution
+layout(constant_id = 10) const uint CONV_WIDTH = 0;   // Width of the feature map including the border
+layout(constant_id = 11) const uint BIAS = 1;         // 0: none, 1: one row, 2: one value per output element
+layout(constant_id = 12) const uint ROWS = 32;        // Number of output rows
+layout(constant_id = 13) const uint CHUNK = 16;       // Number of staged columns
+layout(constant_id = 14) const uint TILES_M = 2;      // Tiles per subgroup, only used with cooperative matrices
+layout(constant_id = 15) const uint TILES_N = 2;
+layout(constant_id = 16) const uint PARTS = 1;        // Only used if SPLIT is defined, see below
+layout(constant_id = 17) const uint UNROLL = 1;       // Unrolled iterations, only used with COOPMAT2
+
+layout(local_size_x_id = 0) in;
+
+layout(binding = 0) readonly buffer Weight { f16vec4 weight[]; };
+layout(binding = 1) readonly buffer X { f16vec4 x[]; };
+layout(binding = 2) readonly buffer Bias { float bias[]; };
+#ifdef EXTRA_INPUTS
+layout(binding = 3) readonly buffer Extra { f16vec4 extra4[]; };  // Residual or second input
+layout(binding = 3) readonly buffer Extra1 { float16_t extra[]; };
+layout(binding = 4) readonly buffer Scale { float scale[]; };
+layout(binding = 5) writeonly buffer Out { float16_t result[]; };
+layout(binding = 5) writeonly buffer Out4 { f16vec4 result4[]; };
+#else
+layout(binding = 3) writeonly buffer Out { float16_t result[]; };
+layout(binding = 3) writeonly buffer Out4 { f16vec4 result4[]; };
+#endif
+
+#ifdef COOPMAT2
+layout(binding = 0) readonly buffer Weight1 { float16_t weight1[]; };
+layout(binding = 1) readonly buffer X1 { float16_t x1[]; };
+#else
+#ifdef COOPMAT
+// Two buffers, one is filled while the other one is used
+shared float16_t stage_w[PARTS * 2 * BLOCK_M * CHUNK];
+shared float16_t stage_x[PARTS * 2 * BLOCK_N * CHUNK];
+#ifdef SPLIT
+shared float partial[PARTS * BLOCK_M * BLOCK_N];  // [part][row][output]
+#else
+shared float stage_position[256];
+#endif
+#define STORE(array, i, value) { const f16vec4 v4 = value; array[(i) * 4] = v4.x; array[(i) * 4 + 1] = v4.y; array[(i) * 4 + 2] = v4.z; array[(i) * 4 + 3] = v4.w; }
+const uint PART_SIZE = LOCAL_SIZE / PARTS;
+#define PART_ID ((gl_SubgroupID * gl_SubgroupSize + gl_SubgroupInvocationID) % PART_SIZE)
+#else
+#define PART_SIZE LOCAL_SIZE
+#define PART_ID gl_LocalInvocationIndex
+shared real4 stage_w[2 * BLOCK_M * CHUNK / 4];
+shared real4 stage_x[2 * BLOCK_N * CHUNK / 4];
+#define STORE(array, i, value) array[i] = value;
+#endif
+#endif
+
+// Position of the input element that is multiplied with weight column k for output row n
+uint x_position(uint n, uint k) {
+    if (CONV_CHANNELS == 0) {
+        return OFFSET_X + n * STRIDE_X + k;
+    }
+    // The first output row belongs to the first position inside of the border, whose upper left neighbor is input row 0
+    const uint tap = k / CONV_CHANNELS;
+    return OFFSET_X + (n + (tap / 3) * CONV_WIDTH + tap % 3) * STRIDE_X + k % CONV_CHANNELS;
+}
+
+#ifndef COOPMAT2
+void stage_inputs(uint m0, uint n0, uint k, uint buf) {
+    [[unroll]] for (uint i = PART_ID; i < BLOCK_M * CHUNK / 4; i += PART_SIZE) {
+        const uint column = k + i % (CHUNK / 4) * 4;
+        STORE(stage_w, buf * (BLOCK_M * CHUNK / 4) + i, real4(weight[((m0 + i / (CHUNK / 4)) * K + column) / 4]));
+    }
+    [[unroll]] for (uint i = PART_ID; i < BLOCK_N * CHUNK / 4; i += PART_SIZE) {
+        const uint n = n0 + i / (CHUNK / 4);
+        const uint column = k + i % (CHUNK / 4) * 4;
+        real4 v = real4(x[x_position(n, column) / 4]);
+#ifdef EXTRA_INPUTS
+        if (EXTRA == 3) {
+            v += real4(extra4[(n * STRIDE_X + column) / 4]);
+        }
+#endif
+        STORE(stage_x, buf * (BLOCK_N * CHUNK / 4) + i, v);
+    }
+}
+
+#endif
+
+// Applies the element-wise operations to elements with arbitrary positions
+vec4 finish(vec4 v, uvec4 m, uvec4 n) {
+    const uvec4 position = n * STRIDE_OUT + m;
+    if (BIAS != 0) {
+        const uvec4 i = BIAS == 1 ? m : position;
+        v += vec4(bias[i.x], bias[i.y], bias[i.z], bias[i.w]);
+    }
+    if (ACTIVATION == 1) {
+        v = max(v, 0.0);
+    } else if (ACTIVATION == 2) {
+        v = gelu(v);
+    }
+#ifdef EXTRA_INPUTS
+    if (EXTRA == 1) {
+        v *= vec4(scale[m.x], scale[m.y], scale[m.z], scale[m.w]);
+    }
+    if (EXTRA == 1 || EXTRA == 2) {
+        v += vec4(float(extra[position.x]), float(extra[position.y]), float(extra[position.z]), float(extra[position.w]));
+    }
+#endif
+    return round_half(v);
+}
+
+#ifdef COOPMAT2
+float finish_element(const in uint row, const in uint column, const in float value, const in uint m0,
+                     const in uint n0) {
+    return finish(vec4(value), uvec4(m0 + row), uvec4(n0 + column)).x;
+}
+#endif
+
+void main() {
+    const uint m0 = gl_WorkGroupID.x * BLOCK_M;
+    // The last block is moved, so that it never accesses more than the existing rows. It recomputes some rows identically.
+    const uint n0 = min(gl_WorkGroupID.y * BLOCK_N, ROWS - BLOCK_N);
+    const uint id = gl_LocalInvocationIndex;
+
+#ifdef COOPMAT2
+    matrix(float, BLOCK_M, BLOCK_N, Accumulator) acc = matrix(float, BLOCK_M, BLOCK_N, Accumulator)(0.0);
+    [[dont_unroll]] for (uint k0 = 0; k0 < K; k0 += UNROLL * CHUNK) {
+        [[unroll]] for (uint u = 0; u < UNROLL; u++) {
+            const uint k = k0 + u * CHUNK;
+            matrix(float16_t, BLOCK_M, CHUNK, A) w;
+            matrix(float16_t, CHUNK, BLOCK_N, B) v;
+            coopMatLoadTensorNV(w, weight1, m0 * K + k, matrix_layout(BLOCK_M, CHUNK, K));
+            coopMatLoadTensorNV(v, x1, x_position(n0, k), matrix_layout(BLOCK_N, CHUNK, STRIDE_X), TRANSPOSE);
+#ifdef EXTRA_INPUTS
+            if (EXTRA == 3) {
+                matrix(float16_t, CHUNK, BLOCK_N, B) second;
+                coopMatLoadTensorNV(second, extra, n0 * STRIDE_X + k, matrix_layout(BLOCK_N, CHUNK, STRIDE_X), TRANSPOSE);
+                v += second;
+            }
+#endif
+            acc = coopMatMulAdd(w, v, acc);
+        }
+    }
+    coopMatPerElementNV(acc, acc, finish_element, m0, n0);
+    coopMatStoreTensorNV(matrix(float16_t, BLOCK_M, BLOCK_N, Accumulator)(acc), result, n0 * STRIDE_OUT + m0,
+                         matrix_layout(BLOCK_N, BLOCK_M, STRIDE_OUT), TRANSPOSE);
+#elif defined(COOPMAT)
+    const uint TILES = TILES_M * TILES_N;
+    const uint SUBGROUPS_M = BLOCK_M / (TILES_M * 16);
+    const uint SUBGROUPS = SUBGROUPS_M * BLOCK_N / (TILES_N * 16);
+    const uint part = gl_SubgroupID / SUBGROUPS;
+    const uint own_m = gl_SubgroupID % SUBGROUPS_M * TILES_M * 16;
+    const uint own_n = gl_SubgroupID % SUBGROUPS / SUBGROUPS_M * TILES_N * 16;
+
+#ifndef SPLIT
+    // The assignment of matrix components to invocations is up to the driver. Load a matrix of positions to query it.
+    // It can differ between matrix types, so this has to be the same type as the result.
+    for (uint i = id; i < 256; i += LOCAL_SIZE) {
+        stage_position[i] = float(i);
+    }
+    barrier();
+    mat_acc positions;
+    load_cols(positions, stage_position, 0, 16);
+#endif
+
+    mat_acc acc[TILES];
+    [[unroll]] for (uint i = 0; i < TILES; i++) {
+        acc[i] = mat_acc(0.0);
+    }
+    const uint STEP = PARTS * CHUNK;
+    stage_inputs(m0, n0, part * CHUNK, part * 2);
+    [[dont_unroll]] for (uint k = 0; k < K; k += STEP) {
+        const uint buf = part * 2 + k / STEP % 2;
+        barrier();
+        if (k + STEP < K) {
+            stage_inputs(m0, n0, k + STEP + part * CHUNK, part * 2 + 1 - k / STEP % 2);
+        }
+        [[unroll]] for (uint c = 0; c < CHUNK; c += 16) {
+            mat_a w[TILES_M];
+            [[unroll]] for (uint i = 0; i < TILES_M; i++) {
+                load_rows(w[i], stage_w, (buf * BLOCK_M + own_m + i * 16) * CHUNK + c, CHUNK);
+            }
+            [[unroll]] for (uint j = 0; j < TILES_N; j++) {
+                mat_b v;
+                load_cols(v, stage_x, (buf * BLOCK_N + own_n + j * 16) * CHUNK + c, CHUNK);
+                [[unroll]] for (uint i = 0; i < TILES_M; i++) {
+                    acc[j * TILES_M + i] = mul_add(w[i], v, acc[j * TILES_M + i]);
+                }
+            }
+        }
+    }
+#ifdef SPLIT
+    [[unroll]] for (uint t = 0; t < TILES; t++) {
+        const uint row = part * BLOCK_N + own_n + t / TILES_M * 16;
+        store_cols(acc[t], partial, row * BLOCK_M + own_m + t % TILES_M * 16, BLOCK_M);
+    }
+    barrier();
+    [[unroll]] for (uint i = id; i < BLOCK_M * BLOCK_N / 4; i += LOCAL_SIZE) {
+        vec4 sum = vec4(0.0);
+        [[unroll]] for (uint p = 0; p < PARTS; p++) {
+            const uint o = p * BLOCK_M * BLOCK_N + i * 4;
+            sum += vec4(partial[o], partial[o + 1], partial[o + 2], partial[o + 3]);
+        }
+        const uint m = m0 + i * 4 % BLOCK_M;
+        const uint n = n0 + i * 4 / BLOCK_M;
+        result4[(n * STRIDE_OUT + m) / 4] = f16vec4(finish(sum, m + uvec4(0, 1, 2, 3), uvec4(n)));
+    }
+#else
+    [[unroll]] for (uint t = 0; t < TILES; t++) {
+        const uint m = m0 + own_m + t % TILES_M * 16;
+        const uint n = n0 + own_n + t / TILES_M * 16;
+        [[unroll]] for (uint i = 0; i < positions.length(); i += 4) {
+            const uvec4 p = uvec4(positions[i], positions[i + 1], positions[i + 2], positions[i + 3]);
+            const uvec4 pm = m + p % 16;
+            const uvec4 pn = n + p / 16;
+            const f16vec4 v = f16vec4(finish(vec4(acc[t][i], acc[t][i + 1], acc[t][i + 2], acc[t][i + 3]), pm, pn));
+            const uvec4 position = pn * STRIDE_OUT + pm;
+            result[position.x] = v.x;
+            result[position.y] = v.y;
+            result[position.z] = v.z;
+            result[position.w] = v.w;
+        }
+    }
+#endif
+#else
+    // Every invocation computes a cell of 8x8 outputs. This is limited by the bandwidth of the shared memory, which is
+    // utilized best by large cells.
+    const uint cell_m = id % (BLOCK_M / 8) * 8;
+    const uint cell_n = id / (BLOCK_M / 8) * 8;
+    vec4 acc[8][2];
+    [[unroll]] for (uint i = 0; i < 8; i++) {
+        acc[i][0] = vec4(0.0);
+        acc[i][1] = vec4(0.0);
+    }
+    stage_inputs(m0, n0, 0, 0);
+    [[dont_unroll]] for (uint k = 0; k < K; k += CHUNK) {
+        const uint buf = k / CHUNK % 2;
+        barrier();
+        if (k + CHUNK < K) {
+            stage_inputs(m0, n0, k + CHUNK, 1 - buf);
+        }
+        [[dont_unroll]] for (uint q = 0; q < CHUNK / 4; q++) {
+            real4 w[8];
+            [[unroll]] for (uint i = 0; i < 8; i++) {
+                w[i] = stage_w[(buf * BLOCK_M + cell_m + i) * (CHUNK / 4) + q];
+            }
+            [[unroll]] for (uint i = 0; i < 8; i++) {
+                const real4 v = stage_x[(buf * BLOCK_N + cell_n + i) * (CHUNK / 4) + q];
+                [[unroll]] for (uint j = 0; j < 2; j++) {
+                    const uint o = j * 4;
+                    acc[i][j] += vec4(w[o].x, w[o + 1].x, w[o + 2].x, w[o + 3].x) * vec4(v.x);
+                    acc[i][j] += vec4(w[o].y, w[o + 1].y, w[o + 2].y, w[o + 3].y) * vec4(v.y);
+                    acc[i][j] += vec4(w[o].z, w[o + 1].z, w[o + 2].z, w[o + 3].z) * vec4(v.z);
+                    acc[i][j] += vec4(w[o].w, w[o + 1].w, w[o + 2].w, w[o + 3].w) * vec4(v.w);
+                }
+            }
+        }
+    }
+    [[unroll]] for (uint i = 0; i < 8; i++) {
+        [[unroll]] for (uint j = 0; j < 2; j++) {
+            const uint m = m0 + cell_m + j * 4;
+            const uint n = n0 + cell_n + i;
+            result4[(n * STRIDE_OUT + m) / 4] = f16vec4(finish(acc[i][j], m + uvec4(0, 1, 2, 3), uvec4(n)));
+        }
+    }
+#endif
+}

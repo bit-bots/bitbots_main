@@ -1,9 +1,10 @@
 #pragma once
 
+#include <array>
 #include <bitbots_vision/candidate.hpp>
+#include <bitbots_vision/image_view.hpp>
 #include <cstdint>
 #include <opencv2/core.hpp>
-#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -11,7 +12,7 @@
 /// Pure preprocessing / postprocessing functions for RF-DETR inference.
 ///
 /// Extracted as standalone free functions so they can be unit-tested
-/// without an ONNX session. Mirrors the reference Python implementation
+/// without a model. Mirrors the reference Python implementation
 /// (rf-detr-webgpu/demo.py) exactly.
 namespace bitbots_vision::processing {
 
@@ -19,23 +20,40 @@ namespace bitbots_vision::processing {
 // Preprocessing
 // ---------------------------------------------------------------------------
 
-/// Convert a BGR uint8 image to a normalised float32 CHW tensor suitable for
-/// RF-DETR inference.
+/// Resizes an image to a square with bilinear interpolation and without antialiasing.
 ///
-/// Steps (matching demo.py's preprocess()):
-///   1. Direct resize to (net_h, net_w) — NOT aspect-ratio preserving, no
-///      padding. Normalized box coordinates from the model survive this
-///      independent-per-axis resize, so postprocessing can decode boxes
+/// This is the same calculation as in preprocess.comp, and as cv::resize on x86. The latter is less accurate on ARM,
+/// and even tiny differences have a measurable influence on the network, so the results would depend on the platform.
+void resize_bilinear(const ImageView& image, int size, cv::Mat& result);
+
+/// Converts images to patches on the CPU. The Vulkan engine does the same on the GPU, see preprocess.comp.
+///
+///   1. Direct resize to the size of the network input — NOT aspect-ratio preserving, no padding. Normalized box
+///      coordinates from the model survive this independent-per-axis resize, so postprocessing can decode boxes
 ///      directly against the original image dimensions.
-///   2. BGR -> RGB, normalise to [0, 1]
+///   2. Convert to RGB, normalise to [0, 1]
 ///   3. ImageNet standardisation: (x - mean) / std per RGB channel
-///   4. Rearrange axes HWC -> CHW
-///
-/// @param bgr    Input image (CV_8UC3, BGR colour order)
-/// @param net_h  Network input height
-/// @param net_w  Network input width
-/// @return       Flattened CHW float32 tensor of size 3 * net_h * net_w
-std::vector<float> preprocess_image_rfdetr(const cv::Mat& bgr, int net_h, int net_w);
+///   4. Split the image into windows, and the windows into patches
+class PatchPreprocessor {
+ public:
+  /// @param image_size  Width and height of the network input
+  /// @param patch_size  Width and height of a patch
+  /// @param windows     Number of windows per axis
+  PatchPreprocessor(int image_size, int patch_size, int windows);
+
+  /// @param image Input image
+  /// @param rows  Matrix of half precision floats. Every window consists of a row for the class token, which is not
+  ///              modified, and a row for each of its patches. A patch is stored like a small RGB image.
+  void write_patches(const ImageView& image, uint16_t* rows);
+
+ private:
+  int image_size_;
+  int patch_size_;
+  int windows_;
+  /// Normalized half precision value for every channel (RGB) and pixel value
+  std::array<std::array<uint16_t, 256>, 3> lookup_;
+  cv::Mat resized_;
+};
 
 // ---------------------------------------------------------------------------
 // Detection postprocessing
@@ -82,28 +100,6 @@ std::unordered_map<std::string, std::vector<Candidate>> postprocess_detections_r
 /// @return                  CV_8UC1 binary mask (0 / 255) at original image resolution
 cv::Mat postprocess_line_mask_rfdetr(const float* line_mask_logits, int mask_h, int mask_w, float threshold, int orig_h,
                                      int orig_w);
-
-// ---------------------------------------------------------------------------
-// Model I/O shape contract
-// ---------------------------------------------------------------------------
-//
-// The postprocessing above indexes the raw output buffers using sizes taken
-// from these shapes, so every backend must check them before handing buffers
-// over. Each check returns a description of the violation, or std::nullopt if
-// the shape is valid. Negative dimensions denote dynamic dimensions that are
-// only known at inference time; they are accepted here and must be checked
-// again against the concrete shapes of the actual output tensors.
-
-/// Input must be [1, 3, H, W].
-std::optional<std::string> check_input_shape(const std::vector<int64_t>& input);
-
-/// Detection outputs must be dets [1, N, 4] and labels [1, N, C] with the
-/// same number of queries N.
-std::optional<std::string> check_detection_output_shapes(const std::vector<int64_t>& dets,
-                                                         const std::vector<int64_t>& labels);
-
-/// The line-segmentation output must be [1, 1, H, W].
-std::optional<std::string> check_line_mask_output_shape(const std::vector<int64_t>& line_mask);
 
 // ---------------------------------------------------------------------------
 // Candidate suppression

@@ -1,0 +1,13 @@
+; DO NOT EDIT (unless you know what you are doing)
+;
+; This subdirectory is a git "subrepo", and this file is maintained by the
+; git-include command (compatible with git-subrepo).
+; See https://github.com/flova/git-include
+;
+[subrepo]
+	remote = https://github.com/ggml-org/ggml.git
+	branch = 1b7fc2e968acd728a254926a97e673ce375e0942
+	commit = 1b7fc2e968acd728a254926a97e673ce375e0942
+	parent = df49bd7262d58adcf3680bb1a65de3f886d87cea
+	method = merge
+	cmdver = git-include/0.1.5

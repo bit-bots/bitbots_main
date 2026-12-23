@@ -1,0 +1,83 @@
+#version 460
+// Depthwise 3x3 convolution followed by a layer normalization. A workgroup computes a block of 4x4 pixels, which share most
+// of their inputs. Every invocation processes four channels of all pixels.
+#include "common.glsl"
+
+layout(constant_id = 0) const uint LOCAL_SIZE = 64;  // A quarter of the channels
+layout(constant_id = 1) const uint SIZE = 96;
+layout(constant_id = 2) const float EPS = 1e-6;
+
+layout(local_size_x_id = 0) in;
+
+layout(binding = 0) readonly buffer X { f16vec4 x[]; };
+layout(binding = 1) readonly buffer Kernel { vec4 kernel[]; };  // [taps][channels]
+layout(binding = 2) readonly buffer KernelBias { vec4 kernel_bias[]; };
+layout(binding = 3) readonly buffer Weight { vec4 weight[]; };
+layout(binding = 4) readonly buffer Bias { vec4 bias[]; };
+layout(binding = 5) writeonly buffer Out { f16vec4 result[]; };
+
+const uint BLOCK = 4;
+const uint COUNT = LOCAL_SIZE;
+
+shared mat4 partial[LOCAL_SIZE];
+
+// Sums of the values of all invocations, the components belong to the pixels
+mat4 workgroup_sum(mat4 value) {
+    [[unroll]] for (uint i = 0; i < BLOCK; i++) {
+        partial[gl_SubgroupID][i] = subgroupAdd(value[i]);
+    }
+    barrier();
+    mat4 sum = mat4(0.0);
+    for (uint i = 0; i < gl_NumSubgroups; i++) {
+        sum += partial[i];
+    }
+    barrier();
+    return sum;
+}
+
+void main() {
+    const ivec2 corner = ivec2(gl_WorkGroupID.xy * BLOCK);
+    const uint c = gl_LocalInvocationIndex;
+
+    vec4 taps[9];
+    [[unroll]] for (uint i = 0; i < 9; i++) {
+        taps[i] = kernel[i * COUNT + c];
+    }
+    vec4 v[BLOCK * BLOCK];
+    [[unroll]] for (uint i = 0; i < BLOCK * BLOCK; i++) {
+        v[i] = kernel_bias[c];
+    }
+    // Add every input to all pixels in its neighborhood
+    [[unroll]] for (int y = -1; y <= int(BLOCK); y++) {
+        [[unroll]] for (int px = -1; px <= int(BLOCK); px++) {
+            const ivec2 p = corner + ivec2(px, y);
+            const bool inside = all(greaterThanEqual(p, ivec2(0))) && all(lessThan(p, ivec2(SIZE)));
+            const vec4 value = inside ? vec4(x[matrix_index(uint(p.y) * SIZE + uint(p.x), c * 4, SIZE * SIZE, COUNT * 4) / 4]) : vec4(0.0);
+            [[unroll]] for (int dy = -1; dy <= 1; dy++) {
+                [[unroll]] for (int dx = -1; dx <= 1; dx++) {
+                    const ivec2 target = ivec2(px + dx, y + dy);
+                    if (target.x >= 0 && target.x < int(BLOCK) && target.y >= 0 && target.y < int(BLOCK)) {
+                        // The mask changes nothing, but unrolling must not result in constant indices outside of the array
+                        v[uint(target.y * int(BLOCK) + target.x) % (BLOCK * BLOCK)] += value * taps[(1 - dy) * 3 + 1 - dx];
+                    }
+                }
+            }
+        }
+    }
+
+    mat4 sums;
+    [[unroll]] for (uint i = 0; i < BLOCK * BLOCK; i++) {
+        sums[i / BLOCK][i % BLOCK] = dot(v[i], vec4(1.0));
+    }
+    const mat4 mean = workgroup_sum(sums) / float(COUNT * 4);
+    [[unroll]] for (uint i = 0; i < BLOCK * BLOCK; i++) {
+        v[i] -= mean[i / BLOCK][i % BLOCK];
+        sums[i / BLOCK][i % BLOCK] = dot(v[i], v[i]);
+    }
+    const mat4 variance = workgroup_sum(sums) / float(COUNT * 4);
+    [[unroll]] for (uint i = 0; i < BLOCK * BLOCK; i++) {
+        const float factor = inversesqrt(variance[i / BLOCK][i % BLOCK] + EPS);
+        const uvec2 p = uvec2(corner) + uvec2(i % BLOCK, i / BLOCK);
+        result[matrix_index(p.y * SIZE + p.x, c * 4, SIZE * SIZE, COUNT * 4) / 4] = f16vec4(round_half(v[i] * factor * weight[c] + bias[c]));
+    }
+}

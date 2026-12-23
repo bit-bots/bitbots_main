@@ -1,0 +1,39 @@
+#version 460
+// Bilinear upsampling with half-pixel centers
+#include "common.glsl"
+
+layout(constant_id = 0) const uint LOCAL_SIZE = 32;
+layout(constant_id = 1) const uint CHANNELS = 256;
+layout(constant_id = 2) const uint GRID = 24;
+layout(constant_id = 3) const uint FACTOR = 4;
+
+layout(local_size_x_id = 0) in;
+
+layout(binding = 0) readonly buffer X { f16vec4 x[]; };
+layout(binding = 1) writeonly buffer Out { f16vec4 result[]; };
+
+void main() {
+    // A workgroup computes a block of FACTOR x FACTOR pixels, which have the same four neighbors. The blocks are shifted by
+    // half of their size, so there is an additional one per axis.
+    const ivec2 corner = ivec2(gl_WorkGroupID.xy) - 1;
+    const uvec2 low = uvec2(max(corner, ivec2(0)));
+    const uvec2 high = uvec2(min(corner + 1, ivec2(GRID - 1)));
+    const uint SIZE = GRID * FACTOR;
+    for (uint c = gl_LocalInvocationIndex; c < CHANNELS / 4; c += LOCAL_SIZE) {
+        const vec4 v00 = vec4(x[matrix_index(low.y * GRID + low.x, c * 4, GRID * GRID, CHANNELS) / 4]);
+        const vec4 v01 = vec4(x[matrix_index(low.y * GRID + high.x, c * 4, GRID * GRID, CHANNELS) / 4]);
+        const vec4 v10 = vec4(x[matrix_index(high.y * GRID + low.x, c * 4, GRID * GRID, CHANNELS) / 4]);
+        const vec4 v11 = vec4(x[matrix_index(high.y * GRID + high.x, c * 4, GRID * GRID, CHANNELS) / 4]);
+        [[unroll]] for (uint dy = 0; dy < FACTOR; dy++) {
+            const vec4 left = mix(v00, v10, (dy + 0.5) / FACTOR);
+            const vec4 right = mix(v01, v11, (dy + 0.5) / FACTOR);
+            const int py = corner.y * int(FACTOR) + int(FACTOR / 2 + dy);
+            [[unroll]] for (uint dx = 0; dx < FACTOR; dx++) {
+                const int px = corner.x * int(FACTOR) + int(FACTOR / 2 + dx);
+                if (px >= 0 && py >= 0 && px < GRID * FACTOR && py < GRID * FACTOR) {
+                    result[matrix_index(uint(py) * SIZE + uint(px), c * 4, SIZE * SIZE, CHANNELS) / 4] = f16vec4(round_half(mix(left, right, (dx + 0.5) / FACTOR)));
+                }
+            }
+        }
+    }
+}

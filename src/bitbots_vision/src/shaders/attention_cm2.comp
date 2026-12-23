@@ -1,0 +1,91 @@
+#version 460
+// Multi-head attention like attention.comp, but with matrices that are distributed among the whole workgroup. Therefore, the
+// softmax does not need any shared memory.
+#include "common.glsl"
+
+layout(constant_id = 0) const uint LOCAL_SIZE = 128;
+layout(constant_id = 1) const uint HEAD_DIM = 64;
+layout(constant_id = 2) const uint ROWS = 145;        // Number of queries and keys per window
+layout(constant_id = 3) const uint STRIDE_QK = 1152;
+layout(constant_id = 4) const uint STRIDE_V = 1152;
+layout(constant_id = 5) const uint STRIDE_OUT = 384;
+layout(constant_id = 6) const uint OFFSET_K = 384;
+layout(constant_id = 7) const uint OFFSET_V = 768;
+layout(constant_id = 8) const float SCALE = 0.125;
+layout(constant_id = 9) const uint QUERIES = 32;      // Size of the blocks
+layout(constant_id = 10) const uint KEYS = 32;
+
+layout(local_size_x_id = 0) in;
+
+layout(binding = 0) readonly buffer Qk { float16_t qk[]; };
+layout(binding = 1) readonly buffer V { float16_t v[]; };
+layout(binding = 2) writeonly buffer Out { float16_t result[]; };
+
+#define scores_t matrix(float, QUERIES, KEYS, Accumulator)
+#define values_t matrix(float, QUERIES, HEAD_DIM, Accumulator)
+
+const float NONE = -1e30;
+
+float largest(const in float a, const in float b) { return max(a, b); }
+float sum(const in float a, const in float b) { return a + b; }
+// Removes the keys that were already processed
+float mask_score(const in uint row, const in uint column, const in float s, const in uint first) {
+    return column >= first ? s * SCALE : NONE;
+}
+float exponential(const in uint row, const in uint column, const in float s) { return s < -80.0 ? 0.0 : exp(s); }
+float normalized(const in uint row, const in uint column, const in float value, const in float total) {
+    return round_half(vec4(value / total)).x;
+}
+float product(const in uint row, const in uint column, const in float a, const in float b) { return a * b; }
+float maximum(const in uint row, const in uint column, const in float a, const in float b) { return max(a, b); }
+
+void main() {
+    // The last blocks of queries and keys are moved, so that they never access more than the existing rows
+    const uint q0 = min(gl_WorkGroupID.x * QUERIES, ROWS - QUERIES);
+    const uint head = gl_WorkGroupID.y * HEAD_DIM;
+    const uint first_row = gl_WorkGroupID.z * ROWS;
+
+    matrix(float16_t, QUERIES, HEAD_DIM, A) q;
+    coopMatLoadTensorNV(q, qk, (first_row + q0) * STRIDE_QK + head, matrix_layout(QUERIES, HEAD_DIM, STRIDE_QK));
+
+    values_t acc = values_t(0.0);
+    scores_t total = scores_t(0.0);        // Sum of the probabilities per query, the same in all columns
+    scores_t reference = scores_t(NONE);   // Maximum score per query
+
+    [[dont_unroll]] for (uint next = 0; next < ROWS; next += KEYS) {
+        const uint key = min(next, ROWS - KEYS);
+        matrix(float16_t, HEAD_DIM, KEYS, B) k;
+        coopMatLoadTensorNV(k, qk, (first_row + key) * STRIDE_QK + OFFSET_K + head, matrix_layout(KEYS, HEAD_DIM, STRIDE_QK),
+                            TRANSPOSE);
+        scores_t s = coopMatMulAdd(q, k, scores_t(0.0));
+        coopMatPerElementNV(s, s, mask_score, next - key);
+
+        // The probabilities are relative to the maximum of all previous scores
+        scores_t row_max;
+        coopMatReduceNV(row_max, s, gl_CooperativeMatrixReduceRowNV, largest);
+        coopMatPerElementNV(row_max, row_max, maximum, reference);
+        scores_t factor;
+        coopMatPerElementNV(factor, reference - row_max, exponential);
+        reference = row_max;
+        coopMatPerElementNV(s, s - row_max, exponential);
+
+        scores_t row_sum;
+        coopMatReduceNV(row_sum, s, gl_CooperativeMatrixReduceRowNV, sum);
+        coopMatPerElementNV(total, total, product, factor);
+        total += row_sum;
+
+        values_t value_factor;
+        coopMatReduceNV(value_factor, factor, gl_CooperativeMatrixReduceRowNV, largest);
+        coopMatPerElementNV(acc, acc, product, value_factor);
+
+        matrix(float16_t, KEYS, HEAD_DIM, B) value;
+        coopMatLoadTensorNV(value, v, (first_row + key) * STRIDE_V + OFFSET_V + head, matrix_layout(KEYS, HEAD_DIM, STRIDE_V));
+        acc = coopMatMulAdd(matrix(float16_t, QUERIES, KEYS, A)(s), value, acc);
+    }
+
+    values_t value_total;
+    coopMatReduceNV(value_total, total, gl_CooperativeMatrixReduceRowNV, largest);
+    coopMatPerElementNV(acc, acc, normalized, value_total);
+    coopMatStoreTensorNV(matrix(float16_t, QUERIES, HEAD_DIM, Accumulator)(acc), result, (first_row + q0) * STRIDE_OUT + head,
+                         matrix_layout(QUERIES, HEAD_DIM, STRIDE_OUT));
+}
