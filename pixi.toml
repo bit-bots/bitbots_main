@@ -111,6 +111,7 @@ transforms3d = ">=0.4.2,<0.5"
 yaml-cpp = ">=0.8.0,<0.9"
 regex = ">=2026.4.4,<2027"
 onnxruntime = ">=1.24.2,<2"  # CPU Onnxruntime for python (motion, tts, ...)
+libdrm = ">=2.4.134,<3"  # Shadows the libdrm of the system, the Vulkan drivers of recent Mesa versions fail with older ones
 libvulkan-headers = ">=1.4.370.0,<2"  # Vulkan backend of ggml (vision)
 libvulkan-loader = ">=1.4.370.0,<2"  # Vulkan backend of ggml (vision)
 shaderc = ">=2025.5,<2027"  # Compiles the compute shaders of the vision
