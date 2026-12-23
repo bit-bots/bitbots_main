@@ -58,7 +58,14 @@ def generate_launch_description() -> LaunchDescription:
                 arguments=["--ros-args", "--log-level", "WARN"],
                 parameters=parameters,
                 namespace="/",
-            )
+            ),
+            Node(
+                package=package_name,
+                executable="field_publisher",
+                name="field_publisher",
+                output="screen",
+                parameters=[{"field_name": field_name, "use_sim_time": in_sim}],
+            ),
         ]
 
     sim = LaunchConfiguration("sim")

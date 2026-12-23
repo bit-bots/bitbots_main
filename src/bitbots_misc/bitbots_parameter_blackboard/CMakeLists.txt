@@ -15,4 +15,14 @@ install(DIRECTORY config DESTINATION share/${PROJECT_NAME})
 
 install(DIRECTORY launch DESTINATION share/${PROJECT_NAME})
 
+install(
+  PROGRAMS ${PROJECT_NAME}/field_publisher.py
+  DESTINATION lib/${PROJECT_NAME}
+  RENAME field_publisher)
+
+if(BUILD_TESTING)
+  find_package(ament_cmake_pytest REQUIRED)
+  ament_add_pytest_test(field_publisher_py_test test)
+endif()
+
 ament_package()

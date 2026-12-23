@@ -25,12 +25,11 @@
   <depend>bitbots_parameter_blackboard</depend>
   <depend>bitbots_utils</depend>
   <depend>geometry_msgs</depend>
-  <depend>nav_msgs</depend>
+  <depend>rcl_interfaces</depend>
   <depend>tf2_ros</depend>
   <depend>ament_index_python</depend>
   <depend>python3-numpy</depend>
   <depend>python3-mujoco</depend>
-  <depend>python3-opencv</depend>
   <depend>python3-pil</depend>
   <depend>python3-transforms3d</depend>
   <exec_depend>python3-yaml</exec_depend>
