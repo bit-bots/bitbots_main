@@ -129,6 +129,22 @@ intended power mode and run ``jetson_clocks`` before measuring.
 After the shaders were changed or the shader cache was deleted, the driver on a Jetson keeps compiling in the background for a
 while. This occupies a CPU core, but it stops on its own. Wait for it before measuring the CPU load.
 
+Performance under load
+~~~~~~~~~~~~~~~~~~~~~~
+
+The vision processes one image at a time, and only the most recent image waits for it. This leads to two different situations:
+
+* If processing an image takes less time than the interval of the camera, every image is processed immediately.
+* If it takes longer, there is always a waiting image. The latency suddenly increases by about half of this interval, even if
+  the processing is only slightly slower. The waiting image is replaced by newer ones, so some images are dropped, but the
+  latency does not grow any further.
+
+Therefore, the latency is not the inverse of the frame rate, and there should be some margin to the interval of the camera.
+
+Other programs that use the GPU have the largest influence on a Jetson, because the vision has to wait for their work. Load on
+some of the CPU cores and memory traffic matter much less, but the vision slows down if all cores are occupied. Keep this in
+mind before moving other networks to the GPU.
+
 Model
 -----
 
