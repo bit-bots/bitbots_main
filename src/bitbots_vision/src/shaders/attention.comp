@@ -17,7 +17,6 @@ layout(constant_id = 7) const uint OFFSET_V = 768;
 layout(constant_id = 8) const float SCALE = 0.125;
 layout(constant_id = 9) const uint QUERIES = 32;      // Size of the blocks, both are multiples of 16
 layout(constant_id = 10) const uint KEYS = 16;
-layout(constant_id = 11) const uint PARTS = 1;        // The keys are distributed among the subgroups, only used with cooperative matrices
 
 layout(local_size_x_id = 0) in;
 
@@ -33,29 +32,19 @@ const float MARGIN = 6.0;
 #else
 #define PROBABILITY float
 #endif
-#ifdef COOPMAT
-const uint PART_SIZE = LOCAL_SIZE / PARTS;
-#define PART_ID gl_SubgroupInvocationID
-#define PART gl_SubgroupID
-#else
-const uint PART_SIZE = LOCAL_SIZE;
-#define PART_ID gl_LocalInvocationIndex
-#define PART 0
-#endif
-const uint SCRATCH = QUERIES * (KEYS > HEAD_DIM ? KEYS : HEAD_DIM);
-shared float scores[PARTS * SCRATCH];  // Also used for the results of the parts
-shared PROBABILITY probs[PARTS * QUERIES * KEYS];
+shared float scores[QUERIES * KEYS];
+shared PROBABILITY probs[QUERIES * KEYS];
 
 // State of the softmax of the queries that are assigned to this invocation
-const uint OWN = (QUERIES + PART_SIZE - 1) / PART_SIZE;
+const uint OWN = (QUERIES + LOCAL_SIZE - 1) / LOCAL_SIZE;
 float reference[OWN];
 float total[OWN];
 float factor[OWN];  // Has to be applied to the previous results
 
 // Replaces the scores by unnormalized probabilities. Keys in front of the given one were already processed.
-void update_softmax(uint key, uint first_new_key, bool first) {
+void update_softmax(uint key, uint first_new_key) {
     [[unroll]] for (uint o = 0; o < OWN; o++) {
-        const uint row = PART_ID + o * PART_SIZE;
+        const uint row = gl_LocalInvocationIndex + o * LOCAL_SIZE;
         factor[o] = 1.0;
         if (row >= QUERIES) {
             continue;
@@ -63,10 +52,10 @@ void update_softmax(uint key, uint first_new_key, bool first) {
         float value[KEYS];
         float largest = -1e30;
         [[unroll]] for (uint i = 0; i < KEYS; i++) {
-            value[i] = key + i >= first_new_key ? scores[PART * SCRATCH + row * KEYS + i] * SCALE : -1e30;
+            value[i] = key + i >= first_new_key ? scores[row * KEYS + i] * SCALE : -1e30;
             largest = max(largest, value[i]);
         }
-        if (first) {
+        if (first_new_key == 0) {
             reference[o] = largest;
             total[o] = 0.0;
         } else if (largest > reference[o] + MARGIN) {
@@ -75,9 +64,9 @@ void update_softmax(uint key, uint first_new_key, bool first) {
             total[o] *= factor[o];
         }
         [[unroll]] for (uint i = 0; i < KEYS; i++) {
-            const PROBABILITY p = PROBABILITY(value[i] > -1e29 ? exp(max(value[i] - reference[o], -80.0)) : 0.0);
+            const PROBABILITY p = PROBABILITY(exp(max(value[i] - reference[o], -80.0)));
             total[o] += float(p);
-            probs[(PART * QUERIES + row) * KEYS + i] = p;
+            probs[row * KEYS + i] = p;
         }
     }
 }
@@ -87,22 +76,14 @@ const uint TILES_D = HEAD_DIM / 16;
 const uint TILES_Q = QUERIES / 16;
 const uint TILES_K = KEYS / 16;
 
-shared vec2 states[PARTS * QUERIES];  // Reference score and sum of the probabilities
+shared float values[QUERIES * HEAD_DIM];
 mat_acc acc[TILES_Q * TILES_D];
-
-void part_barrier() {
-    if (PARTS == 1) {
-        barrier();
-    } else {
-        subgroupMemoryBarrierShared();
-        subgroupBarrier();
-    }
-}
 
 void store_values() {
     [[unroll]] for (uint i = 0; i < TILES_Q * TILES_D; i++) {
-        store_rows(acc[i], scores, PART * SCRATCH + (i / TILES_D * HEAD_DIM + i % TILES_D) * 16, HEAD_DIM);
+        store_rows(acc[i], values, (i / TILES_D * HEAD_DIM + i % TILES_D) * 16, HEAD_DIM);
     }
+    barrier();
 }
 
 void main() {
@@ -120,10 +101,7 @@ void main() {
         }
     }
 
-    // All parts have the same number of steps, so there can be steps without new keys at the end
-    const uint STEPS = (ROWS + KEYS * PARTS - 1) / (KEYS * PARTS);
-    [[dont_unroll]] for (uint step = 0; step < STEPS; step++) {
-        const uint next = (step * PARTS + PART) * KEYS;
+    [[dont_unroll]] for (uint next = 0; next < ROWS; next += KEYS) {
         const uint key = min(next, ROWS - KEYS);
         mat_acc s[TILES_Q * TILES_K];
         [[unroll]] for (uint i = 0; i < TILES_Q * TILES_K; i++) {
@@ -139,38 +117,37 @@ void main() {
             }
         }
         [[unroll]] for (uint i = 0; i < TILES_Q * TILES_K; i++) {
-            store_rows(s[i], scores, PART * SCRATCH + (i % TILES_Q * KEYS + i / TILES_Q) * 16, KEYS);
+            store_rows(s[i], scores, (i % TILES_Q * KEYS + i / TILES_Q) * 16, KEYS);
         }
-        part_barrier();
-        update_softmax(key, next, step == 0);
-        part_barrier();
+        barrier();
+        update_softmax(key, next);
+        barrier();
 
         float smallest = 1.0;
         [[unroll]] for (uint o = 0; o < OWN; o++) {
             smallest = min(smallest, factor[o]);
         }
-        // All invocations of a subgroup take the same branch
+        // The workgroup consists of a single subgroup, so all invocations take the same branch
         if (subgroupMin(smallest) < 1.0) {
             store_values();
-            part_barrier();
             [[unroll]] for (uint o = 0; o < OWN; o++) {
-                const uint row = PART_ID + o * PART_SIZE;
+                const uint row = id + o * LOCAL_SIZE;
                 if (row < QUERIES) {
                     [[unroll]] for (uint d = 0; d < HEAD_DIM; d++) {
-                        scores[PART * SCRATCH + row * HEAD_DIM + d] *= factor[o];
+                        values[row * HEAD_DIM + d] *= factor[o];
                     }
                 }
             }
-            part_barrier();
+            barrier();
             [[unroll]] for (uint i = 0; i < TILES_Q * TILES_D; i++) {
-                load_rows(acc[i], scores, PART * SCRATCH + (i / TILES_D * HEAD_DIM + i % TILES_D) * 16, HEAD_DIM);
+                load_rows(acc[i], values, (i / TILES_D * HEAD_DIM + i % TILES_D) * 16, HEAD_DIM);
             }
         }
 
         [[unroll]] for (uint t = 0; t < TILES_K; t++) {
             mat_a p[TILES_Q];
             [[unroll]] for (uint i = 0; i < TILES_Q; i++) {
-                load_rows(p[i], probs, PART * QUERIES * KEYS + (i * KEYS + t) * 16, KEYS);
+                load_rows(p[i], probs, (i * KEYS + t) * 16, KEYS);
             }
             [[unroll]] for (uint d = 0; d < TILES_D; d++) {
                 mat_b value;
@@ -180,37 +157,18 @@ void main() {
                 }
             }
         }
-        part_barrier();
+        barrier();
     }
 
-    // Combine the results of all parts, whose probabilities have different references
     store_values();
     [[unroll]] for (uint o = 0; o < OWN; o++) {
-        const uint row = PART_ID + o * PART_SIZE;
+        const uint row = id + o * LOCAL_SIZE;
         if (row < QUERIES) {
-            states[PART * QUERIES + row] = vec2(reference[o], total[o]);
-        }
-    }
-    barrier();
-    const uint COUNT = (QUERIES * DIM4 + LOCAL_SIZE - 1) / LOCAL_SIZE;
-    [[unroll]] for (uint c = 0; c < COUNT; c++) {
-        const uint cell = id + c * LOCAL_SIZE;
-        if (cell < QUERIES * DIM4) {
-            const uint row = cell / DIM4;
-            float largest = states[row].x;
-            [[unroll]] for (uint p = 1; p < PARTS; p++) {
-                largest = max(largest, states[p * QUERIES + row].x);
+            [[unroll]] for (uint d = 0; d < DIM4; d++) {
+                const uint i = row * HEAD_DIM + d * 4;
+                const vec4 sum = vec4(values[i], values[i + 1], values[i + 2], values[i + 3]);
+                result[((first_row + q0 + row) * STRIDE_OUT + head) / 4 + d] = f16vec4(round_half(sum / total[o]));
             }
-            vec4 sum = vec4(0.0);
-            float sum_total = 0.0;
-            [[unroll]] for (uint p = 0; p < PARTS; p++) {
-                const vec2 state = states[p * QUERIES + row];
-                const float weight = exp(max(state.x - largest, -80.0));
-                const uint i = p * SCRATCH + cell * 4;
-                sum += weight * vec4(scores[i], scores[i + 1], scores[i + 2], scores[i + 3]);
-                sum_total += weight * state.y;
-            }
-            result[((first_row + q0 + row) * STRIDE_OUT + head) / 4 + cell % DIM4] = f16vec4(round_half(sum / sum_total));
         }
     }
 }
@@ -267,7 +225,7 @@ void main() {
             }
         }
         barrier();
-        update_softmax(key, next, next == 0);
+        update_softmax(key, next);
         [[unroll]] for (uint o = 0; o < OWN; o++) {
             if (id + o * LOCAL_SIZE < QUERIES) {
                 factors[id + o * LOCAL_SIZE] = factor[o];

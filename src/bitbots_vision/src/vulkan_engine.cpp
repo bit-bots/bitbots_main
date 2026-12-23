@@ -604,13 +604,10 @@ class VulkanEngine : public RfdetrEngine {
     }
     const int query_block = cooperative_ || large ? 2 * kTile : kTile;
     const int key_block = cooperative_ ? std::min(large ? 5 : 2, rows / kTile) * kTile : kTile;
-    // The keys are distributed among two subgroups, if this does not result in additional steps without any keys
-    const int parts = cooperative_ && large && groups(rows, key_block) % 2 == 0 ? 2 : 1;
-    return kernel(
-        attention_, name, cooperative_ ? parts * caps_.subgroup_size : 2 * kLocalSize,
-        {uint32_t(dim / heads), uint32_t(rows), uint32_t(qk->ne[0]), uint32_t(v->ne[0]), uint32_t(dim), uint32_t(dim),
-         uint32_t(value_offset), bits(scale), uint32_t(query_block), uint32_t(key_block), uint32_t(parts)},
-        {groups(rows, query_block), heads, windows}, {qk, v}, nullptr, GGML_TYPE_F16, dim, rows * windows);
+    return kernel(attention_, name, cooperative_ ? caps_.subgroup_size : 2 * kLocalSize,
+                  {uint32_t(dim / heads), uint32_t(rows), uint32_t(qk->ne[0]), uint32_t(v->ne[0]), uint32_t(dim),
+                   uint32_t(dim), uint32_t(value_offset), bits(scale), uint32_t(query_block), uint32_t(key_block)},
+                  {groups(rows, query_block), heads, windows}, {qk, v}, nullptr, GGML_TYPE_F16, dim, rows * windows);
   }
 
   // ---------------------------------------------------------------------------
