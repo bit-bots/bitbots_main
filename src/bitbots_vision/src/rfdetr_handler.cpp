@@ -22,7 +22,7 @@ bool cpu_fallback_forced() {
 // Construction
 // ---------------------------------------------------------------------------
 
-RfdetrHandler::RfdetrHandler(const std::string& model_path, const ModelConfig& model_config, const Config& cfg,
+RfdetrHandler::RfdetrHandler(const std::string& model_path, const ModelConfig& model_config, const RfdetrConfig& cfg,
                              const rclcpp::Logger& logger)
     : env_(ORT_LOGGING_LEVEL_WARNING, "bitbots_vision"), cfg_(cfg), logger_(logger) {
   det_class_names_ = model_config.detection_classes();
@@ -130,14 +130,17 @@ void RfdetrHandler::init_session(const std::string& model_path) {
   input_name_ = std::string(in_name_ptr.get());
   input_shape_ = session_->GetInputTypeInfo(0).GetTensorTypeAndShapeInfo().GetShape();
   // Expected shape: [1, 3, H_net, W_net], fixed at 384x384 for the current RF-DETR export.
-  if (input_shape_.size() == 4) {
-    if (input_shape_[0] < 0) {
-      input_shape_[0] = 1;
-    }
-    if (input_shape_[2] != 384 || input_shape_[3] != 384) {
-      RCLCPP_WARN(logger_, "RF-DETR model input is %lldx%lld, expected 384x384 — proceeding anyway",
-                  static_cast<long long>(input_shape_[2]), static_cast<long long>(input_shape_[3]));
-    }
+  if (const auto error = processing::check_input_shape(input_shape_)) {
+    throw std::runtime_error("RF-DETR model " + *error);
+  }
+  // Preprocessing resizes to the network resolution, so it must be fixed.
+  if (input_shape_[2] <= 0 || input_shape_[3] <= 0) {
+    throw std::runtime_error("RF-DETR model input height and width must be static");
+  }
+  input_shape_[0] = 1;  // a dynamic batch dimension is run with batch size 1
+  if (input_shape_[2] != 384 || input_shape_[3] != 384) {
+    RCLCPP_WARN(logger_, "RF-DETR model input is %lldx%lld, expected 384x384 — proceeding anyway",
+                static_cast<long long>(input_shape_[2]), static_cast<long long>(input_shape_[3]));
   }
 
   // Outputs — resolved by name (not position), since the output set/order
@@ -163,6 +166,21 @@ void RfdetrHandler::init_session(const std::string& model_path) {
     RCLCPP_WARN(logger_, "RF-DETR model has no 'line_mask' output — line segmentation will be empty");
   }
 
+  // Reject models that violate the output contract up front. Dynamic
+  // dimensions are checked again against the actual outputs per inference.
+  const auto output_shape = [this](int idx) {
+    return session_->GetOutputTypeInfo(static_cast<size_t>(idx)).GetTensorTypeAndShapeInfo().GetShape();
+  };
+  if (const auto error =
+          processing::check_detection_output_shapes(output_shape(dets_idx_), output_shape(labels_idx_))) {
+    throw std::runtime_error("RF-DETR model " + *error);
+  }
+  if (line_mask_idx_ >= 0) {
+    if (const auto error = processing::check_line_mask_output_shape(output_shape(line_mask_idx_))) {
+      throw std::runtime_error("RF-DETR model " + *error);
+    }
+  }
+
   RCLCPP_INFO(logger_, "Model loaded – input '%s' [1, 3, %lld, %lld], %zu outputs (line_mask: %s)", input_name_.c_str(),
               static_cast<long long>(input_shape_[2]), static_cast<long long>(input_shape_[3]), num_outputs,
               line_mask_idx_ >= 0 ? "yes" : "no");
@@ -172,7 +190,7 @@ void RfdetrHandler::init_session(const std::string& model_path) {
 // Public interface
 // ---------------------------------------------------------------------------
 
-void RfdetrHandler::reconfigure(const Config& cfg) { cfg_ = cfg; }
+void RfdetrHandler::reconfigure(const RfdetrConfig& cfg) { cfg_ = cfg; }
 
 void RfdetrHandler::set_image(const cv::Mat& bgr_image) {
   det_results_.clear();
@@ -240,8 +258,10 @@ void RfdetrHandler::run_inference() {
 
   const auto dets_shape = dets_out.GetTensorTypeAndShapeInfo().GetShape();
   const auto labels_shape = labels_out.GetTensorTypeAndShapeInfo().GetShape();
-  if (dets_shape.size() < 3 || labels_shape.size() < 3) {
-    RCLCPP_ERROR(logger_, "Unexpected RF-DETR output tensor rank");
+  // The postprocessing indexes the raw buffers with sizes taken from these
+  // shapes, so a mismatch would read out of bounds. Drop this frame instead.
+  if (const auto error = processing::check_detection_output_shapes(dets_shape, labels_shape)) {
+    RCLCPP_ERROR_THROTTLE(logger_, throttle_clock_, 5000, "Skipping frame: RF-DETR %s", error->c_str());
     return;
   }
 
@@ -255,13 +275,13 @@ void RfdetrHandler::run_inference() {
   if (line_mask_idx_ >= 0) {
     const auto& line_mask_out = outputs[static_cast<size_t>(line_mask_idx_)];
     const auto line_mask_shape = line_mask_out.GetTensorTypeAndShapeInfo().GetShape();
-    if (line_mask_shape.size() == 4) {
+    if (const auto error = processing::check_line_mask_output_shape(line_mask_shape)) {
+      RCLCPP_ERROR_THROTTLE(logger_, throttle_clock_, 5000, "Skipping line mask: RF-DETR %s", error->c_str());
+    } else {
       const int mask_h = static_cast<int>(line_mask_shape[2]);
       const int mask_w = static_cast<int>(line_mask_shape[3]);
       line_mask_result_ = processing::postprocess_line_mask_rfdetr(line_mask_out.GetTensorData<float>(), mask_h, mask_w,
                                                                    cfg_.line_mask_threshold, orig_h_, orig_w_);
-    } else {
-      RCLCPP_ERROR(logger_, "Unexpected 'line_mask' output tensor rank");
     }
   }
 }

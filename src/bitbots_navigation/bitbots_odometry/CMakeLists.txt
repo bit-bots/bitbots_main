@@ -18,7 +18,6 @@ find_package(biped_interfaces REQUIRED)
 find_package(bitbots_docs REQUIRED)
 find_package(bitbots_utils REQUIRED)
 find_package(Eigen3 REQUIRED)
-find_package(generate_parameter_library REQUIRED)
 find_package(geometry_msgs REQUIRED)
 find_package(message_filters REQUIRED)
 find_package(nav_msgs REQUIRED)
@@ -30,14 +29,11 @@ find_package(tf2_eigen REQUIRED)
 find_package(tf2_geometry_msgs REQUIRED)
 find_package(tf2_ros REQUIRED)
 
-generate_parameter_library(odometry_parameters
-                           config/odometry_config_template.yaml)
-
 add_compile_options(-Wall -Werror -Wno-unused)
 
 add_executable(motion_odometry src/motion_odometry.cpp)
 
-target_link_libraries(motion_odometry rclcpp::rclcpp odometry_parameters)
+target_link_libraries(motion_odometry rclcpp::rclcpp)
 
 # Specify libraries to link a library or executable target against
 ament_target_dependencies(
@@ -47,7 +43,6 @@ ament_target_dependencies(
   biped_interfaces
   bitbots_docs
   bitbots_utils
-  generate_parameter_library
   geometry_msgs
   message_filters
   nav_msgs
@@ -64,7 +59,5 @@ enable_bitbots_docs()
 install(TARGETS motion_odometry DESTINATION lib/${PROJECT_NAME})
 
 install(DIRECTORY launch DESTINATION share/${PROJECT_NAME})
-
-install(DIRECTORY config DESTINATION share/${PROJECT_NAME})
 
 ament_package()

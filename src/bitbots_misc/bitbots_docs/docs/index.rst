@@ -26,6 +26,7 @@ The main repository is `bitbots_main <https://github.com/bit-bots/bitbots_main>`
     manual/physical_robot/starting_robot
     manual/physical_robot/connecting
     manual/physical_robot/testing_robot
+    manual/physical_robot/joystick_controls
     manual/physical_robot/extrinsic_calibration
     manual/physical_robot/hardware_checklist
     manual/physical_robot/configure_launch

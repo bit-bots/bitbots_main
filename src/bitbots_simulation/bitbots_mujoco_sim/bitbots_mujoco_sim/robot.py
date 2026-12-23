@@ -16,11 +16,12 @@ class Robot:
         index: int = 0,
         noise_config: dict[str, float] | None = None,
         rng: np.random.Generator | None = None,
+        camera_renderer: mujoco.Renderer | None = None,
     ):
         self.index: int = index
         self._rng = rng or np.random.default_rng()
         self.noise_config = noise_config or {}
-        self.camera = Camera(model, data, name=self._get_name("head_camera"))
+        self.camera = Camera(model, data, name=self._get_name("head_camera"), renderer=camera_renderer)
         self.base_body_id = model.body(self._get_name("base_link")).id
 
         def joint(ros_name: str) -> Joint:
@@ -96,7 +97,9 @@ class Robot:
         )
 
     def _get_name(self, base_name: str) -> str:
-        return f"robot_{base_name}_{self.index}"
+        # Each robot is attached with a unique "robot_<index>_" prefix in the world XML,
+        # so its element names are the prefix followed by the bare model element name.
+        return f"robot_{self.index}_{base_name}"
 
     @property
     def domain(self) -> int:
@@ -110,24 +113,32 @@ class Robot:
 class RobotSensors(list[Sensor]):
     """A list of Robot Sensors with additional helper methods."""
 
+    def __init__(self, sensors: list[Sensor]):
+        super().__init__(sensors)
+        self._by_ros_name: dict[str, Sensor] = {sensor.ros_name: sensor for sensor in sensors}
+
     def get(self, name: str) -> Sensor:
-        return next(filter(lambda sensor: sensor.ros_name == name, self))
+        return self._by_ros_name[name]
 
     @property
     def gyro(self) -> Sensor:
-        return self.get("IMU_gyro")
+        return self._by_ros_name["IMU_gyro"]
 
     @property
     def accelerometer(self) -> Sensor:
-        return self.get("IMU_accelerometer")
+        return self._by_ros_name["IMU_accelerometer"]
 
     @property
     def orientation(self) -> Sensor:
-        return self.get("IMU_orientation")
+        return self._by_ros_name["IMU_orientation"]
 
 
 class RobotJoints(list[Joint]):
     """A list of Robot Joints with additional helper methods."""
 
+    def __init__(self, joints: list[Joint]):
+        super().__init__(joints)
+        self._by_ros_name: dict[str, Joint] = {joint.ros_name: joint for joint in joints}
+
     def get(self, name: str) -> Joint | None:
-        return next((j for j in self if j.ros_name == name), None)
+        return self._by_ros_name.get(name)
