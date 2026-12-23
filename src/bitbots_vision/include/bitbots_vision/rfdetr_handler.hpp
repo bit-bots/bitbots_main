@@ -17,6 +17,16 @@
 
 namespace bitbots_vision {
 
+/// Deterministic synthetic float32 input tensor [1, channels, height, width]
+/// used to verify that a freshly initialized WebGPU session produces
+/// consistent outputs rather than corrupted GPU weights.
+std::vector<float> make_verification_probe_input(int64_t channels, int64_t height, int64_t width);
+
+/// Returns true iff both output snapshots have identical shapes, contain only
+/// finite values, and agree elementwise within `tolerance`.
+bool probe_outputs_match(const std::vector<std::vector<float>>& a, const std::vector<std::vector<float>>& b,
+                         float tolerance = 1e-4f);
+
 /// ONNX-Runtime-based RF-DETR inference handler.
 ///
 /// Execution providers are tried in priority order:
@@ -103,7 +113,16 @@ class RfdetrHandler : public RfdetrHandlerInterface {
   void init_session(const std::string& model_path);
   // Builds a fresh SessionOptions with execution providers registered in
   // priority order (TensorRT -> CUDA -> WebGPU), or CPU-only if force_cpu is set.
-  Ort::SessionOptions build_session_options(bool force_cpu) const;
+  // If webgpu_primary is non-null, sets it to true when WebGPU is the highest
+  // priority GPU provider registered on the returned options.
+  Ort::SessionOptions build_session_options(bool force_cpu, bool verbose_log = true,
+                                            bool* webgpu_primary = nullptr) const;
+  std::vector<std::vector<float>> run_verification_probe(const std::vector<float>& probe_input) const;
+  // Verifies that the active WebGPU session agrees with an independently
+  // created session on a deterministic probe input, retrying on mismatch.
+  // Returns true if session_ holds a verified WebGPU session, or false if all
+  // attempts failed and the caller should fall back to CPU.
+  bool verify_webgpu_session(const std::string& onnx_file);
   void preprocess(const cv::Mat& bgr_image);
   void run_inference();
 };

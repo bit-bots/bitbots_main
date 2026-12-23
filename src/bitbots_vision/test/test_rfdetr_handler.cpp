@@ -2,6 +2,9 @@
 #include <onnxruntime/core/session/onnxruntime_cxx_api.h>
 
 #include <algorithm>
+#include <bitbots_vision/rfdetr_handler.hpp>
+#include <cmath>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -123,4 +126,65 @@ TEST(ProviderPrioritySelection, RealOrtBuildAlwaysSelectsCPU) {
 
   EXPECT_FALSE(selected.empty()) << "At least CPUExecutionProvider should be selected";
   EXPECT_EQ(selected.back(), "CPUExecutionProvider");
+}
+
+// ---------------------------------------------------------------------------
+// WebGPU startup verification helpers
+// ---------------------------------------------------------------------------
+
+TEST(VerificationProbeInput, DeterministicAndBounded) {
+  const auto a = bitbots_vision::make_verification_probe_input(3, 16, 20);
+  const auto b = bitbots_vision::make_verification_probe_input(3, 16, 20);
+  ASSERT_EQ(a.size(), static_cast<size_t>(3 * 16 * 20));
+  EXPECT_EQ(a, b);
+  float mn = a[0];
+  float mx = a[0];
+  for (float v : a) {
+    ASSERT_TRUE(std::isfinite(v));
+    mn = std::min(mn, v);
+    mx = std::max(mx, v);
+  }
+  EXPECT_GE(mn, -1.0f);
+  EXPECT_LE(mx, 1.0f);
+  EXPECT_GT(mx - mn, 0.5f) << "Probe input should not be constant";
+}
+
+TEST(VerificationProbeInput, NonPositiveDimensionsReturnEmpty) {
+  EXPECT_TRUE(bitbots_vision::make_verification_probe_input(0, 16, 16).empty());
+  EXPECT_TRUE(bitbots_vision::make_verification_probe_input(3, -1, 16).empty());
+  EXPECT_TRUE(bitbots_vision::make_verification_probe_input(3, 16, 0).empty());
+}
+
+TEST(ProbeOutputsMatch, IdenticalAndWithinToleranceMatch) {
+  const std::vector<std::vector<float>> a = {{0.1f, -2.5f, 3.0f}, {10.0f, 0.0f}};
+  const std::vector<std::vector<float>> b = {{0.1f + 5e-5f, -2.5f, 3.0f - 5e-5f}, {10.0f, 0.0f}};
+  EXPECT_TRUE(bitbots_vision::probe_outputs_match(a, a, 1e-4f));
+  EXPECT_TRUE(bitbots_vision::probe_outputs_match(a, b, 1e-4f));
+}
+
+TEST(ProbeOutputsMatch, ExceedingToleranceFails) {
+  const std::vector<std::vector<float>> a = {{0.1f, -2.5f}, {1.0f}};
+  const std::vector<std::vector<float>> b = {{0.1f, -2.5f}, {1.001f}};
+  EXPECT_FALSE(bitbots_vision::probe_outputs_match(a, b, 1e-4f));
+}
+
+TEST(ProbeOutputsMatch, NonFiniteValuesNeverMatch) {
+  const float nan_val = std::numeric_limits<float>::quiet_NaN();
+  const float inf_val = std::numeric_limits<float>::infinity();
+  const std::vector<std::vector<float>> with_nan = {{0.1f, nan_val}};
+  const std::vector<std::vector<float>> with_inf = {{0.1f, inf_val}};
+  EXPECT_FALSE(bitbots_vision::probe_outputs_match(with_nan, with_nan, 1e-4f));
+  EXPECT_FALSE(bitbots_vision::probe_outputs_match(with_inf, with_inf, 1e-4f));
+}
+
+TEST(ProbeOutputsMatch, EmptyOrShapeMismatchFails) {
+  const std::vector<std::vector<float>> empty = {};
+  const std::vector<std::vector<float>> empty_tensor = {{}};
+  const std::vector<std::vector<float>> one = {{1.0f, 2.0f}};
+  const std::vector<std::vector<float>> two = {{1.0f, 2.0f}, {3.0f}};
+  const std::vector<std::vector<float>> diff_len = {{1.0f}};
+  EXPECT_FALSE(bitbots_vision::probe_outputs_match(empty, empty, 1e-4f));
+  EXPECT_FALSE(bitbots_vision::probe_outputs_match(empty_tensor, empty_tensor, 1e-4f));
+  EXPECT_FALSE(bitbots_vision::probe_outputs_match(one, two, 1e-4f));
+  EXPECT_FALSE(bitbots_vision::probe_outputs_match(one, diff_len, 1e-4f));
 }

@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <bitbots_vision/rfdetr_handler.hpp>
 #include <bitbots_vision/rfdetr_processing.hpp>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <rclcpp/logging.hpp>
@@ -16,7 +17,50 @@ bool cpu_fallback_forced() {
   const char* val = std::getenv("BITBOTS_VISION_FORCE_CPU");
   return val != nullptr && std::string(val) != "0" && std::string(val) != "";
 }
+
+constexpr int kMaxWebGpuVerificationAttempts = 16;
+constexpr float kWebGpuProbeTolerance = 1e-4f;
 }  // namespace
+
+std::vector<float> make_verification_probe_input(int64_t channels, int64_t height, int64_t width) {
+  if (channels <= 0 || height <= 0 || width <= 0) {
+    return {};
+  }
+  const size_t plane = static_cast<size_t>(height) * static_cast<size_t>(width);
+  std::vector<float> data(static_cast<size_t>(channels) * plane);
+  for (int64_t c = 0; c < channels; ++c) {
+    const size_t c_offset = static_cast<size_t>(c) * plane;
+    for (int64_t y = 0; y < height; ++y) {
+      const size_t row_offset = c_offset + static_cast<size_t>(y) * static_cast<size_t>(width);
+      for (int64_t x = 0; x < width; ++x) {
+        data[row_offset + static_cast<size_t>(x)] =
+            std::sin(0.05f * static_cast<float>(x) + 0.03f * static_cast<float>(y) + static_cast<float>(c));
+      }
+    }
+  }
+  return data;
+}
+
+bool probe_outputs_match(const std::vector<std::vector<float>>& a, const std::vector<std::vector<float>>& b,
+                         float tolerance) {
+  if (a.empty() || a.size() != b.size()) {
+    return false;
+  }
+  for (size_t k = 0; k < a.size(); ++k) {
+    if (a[k].empty() || a[k].size() != b[k].size()) {
+      return false;
+    }
+    for (size_t i = 0; i < a[k].size(); ++i) {
+      if (!std::isfinite(a[k][i]) || !std::isfinite(b[k][i])) {
+        return false;
+      }
+      if (std::fabs(a[k][i] - b[k][i]) > tolerance) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
 
 // ---------------------------------------------------------------------------
 // Construction
@@ -34,7 +78,7 @@ RfdetrHandler::RfdetrHandler(const std::string& model_path, const ModelConfig& m
 // init_session – builds the ONNX session with provider fallback chain
 // ---------------------------------------------------------------------------
 
-Ort::SessionOptions RfdetrHandler::build_session_options(bool force_cpu) const {
+Ort::SessionOptions RfdetrHandler::build_session_options(bool force_cpu, bool verbose_log, bool* webgpu_primary) const {
   Ort::SessionOptions session_options;
   session_options.SetIntraOpNumThreads(1);
   session_options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
@@ -47,8 +91,13 @@ Ort::SessionOptions RfdetrHandler::build_session_options(bool force_cpu) const {
     return std::find(available.begin(), available.end(), name) != available.end();
   };
 
+  bool higher_priority_gpu = false;
+  bool webgpu_registered = false;
+
   if (force_cpu) {
-    RCLCPP_WARN(logger_, "Skipping all GPU execution providers, using CPU only");
+    if (verbose_log) {
+      RCLCPP_WARN(logger_, "Skipping all GPU execution providers, using CPU only");
+    }
   } else {
     // TRT and CUDA use typed registration APIs and dynamically load their provider shared
     // libraries at registration time. Wrap in try/catch so a missing system library
@@ -57,9 +106,14 @@ Ort::SessionOptions RfdetrHandler::build_session_options(bool force_cpu) const {
       try {
         OrtTensorRTProviderOptions trt_opts{};
         session_options.AppendExecutionProvider_TensorRT(trt_opts);
-        RCLCPP_INFO(logger_, "ONNX Runtime: registered TensorrtExecutionProvider");
+        higher_priority_gpu = true;
+        if (verbose_log) {
+          RCLCPP_INFO(logger_, "ONNX Runtime: registered TensorrtExecutionProvider");
+        }
       } catch (const Ort::Exception& e) {
-        RCLCPP_WARN(logger_, "TensorrtExecutionProvider unavailable: %s", e.what());
+        if (verbose_log) {
+          RCLCPP_WARN(logger_, "TensorrtExecutionProvider unavailable: %s", e.what());
+        }
       }
     }
 
@@ -67,30 +121,156 @@ Ort::SessionOptions RfdetrHandler::build_session_options(bool force_cpu) const {
       try {
         OrtCUDAProviderOptions cuda_opts{};
         session_options.AppendExecutionProvider_CUDA(cuda_opts);
-        RCLCPP_INFO(logger_, "ONNX Runtime: registered CUDAExecutionProvider");
+        higher_priority_gpu = true;
+        if (verbose_log) {
+          RCLCPP_INFO(logger_, "ONNX Runtime: registered CUDAExecutionProvider");
+        }
       } catch (const Ort::Exception& e) {
-        RCLCPP_WARN(logger_, "CUDAExecutionProvider unavailable: %s", e.what());
+        if (verbose_log) {
+          RCLCPP_WARN(logger_, "CUDAExecutionProvider unavailable: %s", e.what());
+        }
       }
     }
 
     if (has_ep("WebGpuExecutionProvider")) {
       try {
         session_options.AppendExecutionProvider("WebGPU", {});
-        RCLCPP_INFO(logger_, "ONNX Runtime: registered WebGpuExecutionProvider");
+        webgpu_registered = true;
+        if (verbose_log) {
+          RCLCPP_INFO(logger_, "ONNX Runtime: registered WebGpuExecutionProvider");
+        }
       } catch (const Ort::Exception& e) {
-        RCLCPP_WARN(logger_, "WebGpuExecutionProvider unavailable: %s", e.what());
+        if (verbose_log) {
+          RCLCPP_WARN(logger_, "WebGpuExecutionProvider unavailable: %s", e.what());
+        }
       }
     }
   }
 
-  // List available providers for debugging
-  RCLCPP_INFO(logger_, "Available ONNX Runtime execution providers:");
-  for (const auto& ep : available) {
-    RCLCPP_INFO(logger_, "  %s", ep.c_str());
+  if (webgpu_primary != nullptr) {
+    *webgpu_primary = !higher_priority_gpu && webgpu_registered;
+  }
+
+  if (verbose_log) {
+    // List available providers for debugging
+    RCLCPP_INFO(logger_, "Available ONNX Runtime execution providers:");
+    for (const auto& ep : available) {
+      RCLCPP_INFO(logger_, "  %s", ep.c_str());
+    }
   }
 
   // CPU is always the implicit fallback — no explicit registration needed.
   return session_options;
+}
+
+std::vector<std::vector<float>> RfdetrHandler::run_verification_probe(const std::vector<float>& probe_input) const {
+  auto memory_info = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
+  std::vector<int64_t> shape = input_shape_;
+  Ort::Value input_tensor = Ort::Value::CreateTensor<float>(memory_info, const_cast<float*>(probe_input.data()),
+                                                            probe_input.size(), shape.data(), shape.size());
+
+  const char* input_name_cstr = input_name_.c_str();
+  std::vector<const char*> out_name_cstrs;
+  out_name_cstrs.reserve(output_names_.size());
+  for (const auto& n : output_names_) {
+    out_name_cstrs.push_back(n.c_str());
+  }
+
+  auto outputs = session_->Run(Ort::RunOptions{nullptr}, &input_name_cstr, &input_tensor, 1, out_name_cstrs.data(),
+                               out_name_cstrs.size());
+
+  std::vector<int> checked_indices = {dets_idx_, labels_idx_};
+  if (line_mask_idx_ >= 0) {
+    checked_indices.push_back(line_mask_idx_);
+  }
+
+  std::vector<std::vector<float>> snapshot;
+  snapshot.reserve(checked_indices.size());
+  for (int idx : checked_indices) {
+    const auto& tensor = outputs[static_cast<size_t>(idx)];
+    const size_t count = tensor.GetTensorTypeAndShapeInfo().GetElementCount();
+    const float* data = tensor.GetTensorData<float>();
+    snapshot.emplace_back(data, data + count);
+  }
+  return snapshot;
+}
+
+bool RfdetrHandler::verify_webgpu_session(const std::string& onnx_file) {
+  // WebGPU/Dawn on some NVIDIA drivers can silently corrupt model weights
+  // during session initialization, leaving the session deterministically
+  // broken for its entire lifetime. Verify by requiring two independently
+  // initialized sessions to produce matching outputs on a fixed synthetic
+  // probe input, releasing the previous session before creating the next so
+  // VRAM usage stays bounded to a single session.
+  const auto probe_input = make_verification_probe_input(input_shape_[1], input_shape_[2], input_shape_[3]);
+  std::vector<std::vector<std::vector<float>>> seen_outputs;
+
+  try {
+    seen_outputs.push_back(run_verification_probe(probe_input));
+  } catch (const Ort::Exception& e) {
+    RCLCPP_ERROR(logger_,
+                 "\n========================================================================\n"
+                 "ERROR: WebGPU session verification probe FAILED on initial session!\n"
+                 "  Reason: %s\n"
+                 "  Retrying session creation (known ORT WebGPU/Dawn driver issue).\n"
+                 "========================================================================",
+                 e.what());
+  }
+
+  for (int attempt = 2; attempt <= kMaxWebGpuVerificationAttempts; ++attempt) {
+    session_.reset();
+    try {
+      Ort::SessionOptions retry_options = build_session_options(/*force_cpu=*/false, /*verbose_log=*/false);
+      session_ = std::make_unique<Ort::Session>(env_, onnx_file.c_str(), retry_options);
+      auto outputs = run_verification_probe(probe_input);
+
+      const bool matched = std::any_of(seen_outputs.begin(), seen_outputs.end(), [&](const auto& prev) {
+        return probe_outputs_match(outputs, prev, kWebGpuProbeTolerance);
+      });
+      if (matched) {
+        if (attempt == 2 && seen_outputs.size() == 1) {
+          RCLCPP_INFO(logger_, "WebGPU session startup verification passed");
+        } else {
+          RCLCPP_ERROR(logger_,
+                       "\n========================================================================\n"
+                       "ERROR: WebGPU session corruption was detected on startup!\n"
+                       "  Discarded %d corrupted/failed session(s) before recovering on attempt %d/%d.\n"
+                       "  Vision is running on a verified WebGPU session, but the underlying\n"
+                       "  ORT WebGPU/Dawn driver bug is active on this machine.\n"
+                       "========================================================================",
+                       attempt - 2, attempt, kMaxWebGpuVerificationAttempts);
+        }
+        return true;
+      }
+
+      RCLCPP_ERROR(logger_,
+                   "\n========================================================================\n"
+                   "ERROR: WebGPU session verification FAILED (probe mismatch on attempt %d/%d)!\n"
+                   "  Independently initialized WebGPU sessions produced different outputs,\n"
+                   "  indicating silent GPU weight corruption during session creation.\n"
+                   "  Discarding session and retrying...\n"
+                   "========================================================================",
+                   attempt, kMaxWebGpuVerificationAttempts);
+      seen_outputs.push_back(std::move(outputs));
+    } catch (const Ort::Exception& e) {
+      RCLCPP_ERROR(logger_,
+                   "\n========================================================================\n"
+                   "ERROR: WebGPU session verification attempt %d/%d FAILED with exception!\n"
+                   "  Reason: %s\n"
+                   "  Discarding session and retrying...\n"
+                   "========================================================================",
+                   attempt, kMaxWebGpuVerificationAttempts, e.what());
+      session_.reset();
+    }
+  }
+
+  RCLCPP_ERROR(logger_,
+               "\n========================================================================\n"
+               "ERROR: WebGPU session startup verification FAILED after %d attempts!\n"
+               "  Falling back to CPU-only inference (DEGRADED PERFORMANCE).\n"
+               "========================================================================",
+               kMaxWebGpuVerificationAttempts);
+  return false;
 }
 
 void RfdetrHandler::init_session(const std::string& model_path) {
@@ -104,9 +284,10 @@ void RfdetrHandler::init_session(const std::string& model_path) {
     RCLCPP_WARN(logger_, "BITBOTS_VISION_FORCE_CPU is set — forcing CPU-only inference");
   }
 
+  bool webgpu_primary = false;
   RCLCPP_INFO(logger_, "Loading ONNX model: %s", onnx_file.c_str());
   try {
-    Ort::SessionOptions session_options = build_session_options(force_cpu);
+    Ort::SessionOptions session_options = build_session_options(force_cpu, /*verbose_log=*/true, &webgpu_primary);
     session_ = std::make_unique<Ort::Session>(env_, onnx_file.c_str(), session_options);
   } catch (const Ort::Exception& e) {
     if (force_cpu) {
@@ -118,7 +299,8 @@ void RfdetrHandler::init_session(const std::string& model_path) {
     // support). That failure throws out of the Session constructor itself,
     // so it has to be caught here rather than around AppendExecutionProvider.
     RCLCPP_ERROR(logger_, "Session creation with GPU execution providers failed (%s) — retrying CPU-only", e.what());
-    Ort::SessionOptions cpu_only_options = build_session_options(true);
+    webgpu_primary = false;
+    Ort::SessionOptions cpu_only_options = build_session_options(/*force_cpu=*/true, /*verbose_log=*/true);
     session_ = std::make_unique<Ort::Session>(env_, onnx_file.c_str(), cpu_only_options);
   }
 
@@ -179,6 +361,12 @@ void RfdetrHandler::init_session(const std::string& model_path) {
     if (const auto error = processing::check_line_mask_output_shape(output_shape(line_mask_idx_))) {
       throw std::runtime_error("RF-DETR model " + *error);
     }
+  }
+
+  if (webgpu_primary && !verify_webgpu_session(onnx_file)) {
+    session_.reset();
+    Ort::SessionOptions cpu_only_options = build_session_options(/*force_cpu=*/true, /*verbose_log=*/false);
+    session_ = std::make_unique<Ort::Session>(env_, onnx_file.c_str(), cpu_only_options);
   }
 
   RCLCPP_INFO(logger_, "Model loaded – input '%s' [1, 3, %lld, %lld], %zu outputs (line_mask: %s)", input_name_.c_str(),
