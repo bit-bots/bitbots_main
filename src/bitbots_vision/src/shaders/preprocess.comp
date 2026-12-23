@@ -1,6 +1,6 @@
 #version 460
 // Converts an image to patches like PatchPreprocessor: bilinear resize without antialiasing, normalization, and split into
-// windows and patches. The resize uses the same fixed point arithmetic as OpenCV.
+// windows and patches. The resize is the same calculation as in resize_bilinear.
 #include "common.glsl"
 
 layout(constant_id = 0) const uint LOCAL_SIZE = 32;

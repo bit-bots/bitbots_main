@@ -20,6 +20,12 @@ namespace bitbots_vision::processing {
 // Preprocessing
 // ---------------------------------------------------------------------------
 
+/// Resizes an image to a square with bilinear interpolation and without antialiasing.
+///
+/// This is the same calculation as in preprocess.comp, and as cv::resize on x86. The latter is less accurate on ARM,
+/// and even tiny differences have a measurable influence on the network, so the results would depend on the platform.
+void resize_bilinear(const ImageView& image, int size, cv::Mat& result);
+
 /// Converts images to patches on the CPU. The Vulkan engine does the same on the GPU, see preprocess.comp.
 ///
 ///   1. Direct resize to the size of the network input — NOT aspect-ratio preserving, no padding. Normalized box

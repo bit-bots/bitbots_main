@@ -6,6 +6,62 @@
 
 namespace bitbots_vision::processing {
 
+namespace {
+
+/// Fixed point representation of the weights for the interpolation
+constexpr int kOne = 2048;
+
+/// Two neighboring source pixels, and the weight of the second one
+struct SourcePosition {
+  int first;
+  int second;
+  int weight;
+};
+
+std::vector<SourcePosition> source_positions(int source_size, int target_size) {
+  std::vector<SourcePosition> positions;
+  positions.reserve(static_cast<size_t>(target_size));
+  const int unit = 2 * target_size;  // Positions are multiples of 1 / unit pixels
+  for (int target = 0; target < target_size; ++target) {
+    const int position = (2 * target + 1) * source_size - target_size;
+    const int first = position / unit;
+    if (position < 0) {
+      positions.push_back({0, 0, 0});
+    } else if (first + 1 >= source_size) {
+      positions.push_back({source_size - 1, source_size - 1, 0});
+    } else {
+      positions.push_back({first, first + 1, (position % unit * kOne + target_size) / unit});
+    }
+  }
+  return positions;
+}
+
+}  // namespace
+
+void resize_bilinear(const ImageView& image, int size, cv::Mat& result) {
+  CV_Assert(image.valid() && size > 0);
+  const int channels = image.channels();
+  result.create(size, size, CV_8UC(channels));
+  const auto columns = source_positions(image.width, size);
+  const auto lines = source_positions(image.height, size);
+  for (int y = 0; y < size; ++y) {
+    const SourcePosition& line = lines[static_cast<size_t>(y)];
+    const uint8_t* line0 = image.data + static_cast<size_t>(line.first) * image.step;
+    const uint8_t* line1 = image.data + static_cast<size_t>(line.second) * image.step;
+    uint8_t* out = result.ptr<uint8_t>(y);
+    for (const SourcePosition& column : columns) {
+      const int x0 = column.first * channels;
+      const int x1 = column.second * channels;
+      for (int c = 0; c < channels; ++c) {
+        const int value0 = line0[x0 + c] * (kOne - column.weight) + line0[x1 + c] * column.weight;
+        const int value1 = line1[x0 + c] * (kOne - column.weight) + line1[x1 + c] * column.weight;
+        const int sum = (((kOne - line.weight) * (value0 >> 4)) >> 16) + ((line.weight * (value1 >> 4)) >> 16);
+        *out++ = static_cast<uint8_t>((sum + 2) >> 2);
+      }
+    }
+  }
+}
+
 // ---------------------------------------------------------------------------
 // PatchPreprocessor
 // ---------------------------------------------------------------------------
@@ -31,9 +87,7 @@ PatchPreprocessor::PatchPreprocessor(int image_size, int patch_size, int windows
 void PatchPreprocessor::write_patches(const ImageView& image, uint16_t* rows) {
   CV_Assert(image.valid());
   const int channels = image.channels();
-  // OpenCV has no type for constant memory, but it is only read
-  const cv::Mat source(image.height, image.width, CV_8UC(channels), const_cast<uint8_t*>(image.data), image.step);
-  cv::resize(source, resized_, cv::Size(image_size_, image_size_));
+  resize_bilinear(image, image_size_, resized_);
   const int red = image.red_first() ? 0 : 2;
   const int blue = 2 - red;
 

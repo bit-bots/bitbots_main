@@ -4,6 +4,7 @@
 #include <bitbots_vision/rfdetr_processing.hpp>
 #include <cmath>
 #include <opencv2/core.hpp>
+#include <opencv2/imgproc.hpp>
 #include <unordered_map>
 #include <vector>
 
@@ -34,6 +35,25 @@ std::vector<float> preprocess(const cv::Mat& image, int image_size, int patch_si
 }
 
 }  // namespace
+
+TEST(ResizeBilinear, IsAccurateOnAllPlatforms) {
+  cv::RNG random(3);
+  for (const int channels : {3, 4}) {
+    // Smaller, equal, exactly twice as large, and larger than the result
+    for (const cv::Size size :
+         {cv::Size(1, 1), cv::Size(20, 31), cv::Size(64, 64), cv::Size(128, 128), cv::Size(301, 200)}) {
+      cv::Mat image(size, CV_8UC(channels));
+      random.fill(image, cv::RNG::UNIFORM, 0, 256);
+      cv::Mat result;
+      resize_bilinear({image, channels == 3 ? PixelFormat::kBgr8 : PixelFormat::kBgra8}, 64, result);
+      cv::Mat expected;
+      image.convertTo(expected, CV_64F);
+      cv::resize(expected, expected, cv::Size(64, 64));
+      result.convertTo(result, CV_64F);
+      EXPECT_LT(cv::norm(result, expected, cv::NORM_INF), 1.0) << size << " " << channels;
+    }
+  }
+}
 
 TEST(PatchPreprocessor, NormalizesAndConvertsToRgb) {
   // The resize ignores the aspect ratio, so there must not be a border
