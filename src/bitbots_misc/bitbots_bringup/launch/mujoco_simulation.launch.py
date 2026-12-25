@@ -48,6 +48,7 @@ def generate_domain_bridge_config(
     output_dir: Path,
     *,
     camera_active: bool = True,
+    bridge_ground_truth: bool = False,
 ) -> Path:
     """Generate domain bridge config file for a single robot.
 
@@ -69,6 +70,15 @@ def generate_domain_bridge_config(
             },
         },
     }
+
+    # Global ground-truth world topics: main → robot domain
+    if bridge_ground_truth:
+        config["topics"]["ground_truth/ball"] = {
+            "type": "geometry_msgs/msg/PoseStamped",
+        }
+        config["topics"]["ground_truth/robots"] = {
+            "type": "geometry_msgs/msg/PoseArray",
+        }
 
     # Sensor topics: main → robot domain (with remap to remove namespace)
     sensor_topics = [

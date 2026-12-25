@@ -6,7 +6,7 @@ from pathlib import Path
 import mujoco
 import numpy as np
 from ament_index_python.packages import get_package_share_directory
-from geometry_msgs.msg import PoseStamped
+from geometry_msgs.msg import Pose, PoseArray, PoseStamped
 from mujoco import viewer
 from rclpy.node import Node
 from rclpy.time import Time
@@ -23,6 +23,7 @@ from bitbots_mujoco_sim.camera import CAMERA_HEIGHT, CAMERA_WIDTH
 from bitbots_mujoco_sim.robot import Robot
 from bitbots_mujoco_sim.world import generate_world_xml
 
+BALL_BODY_NAME = "ball"
 BALL_JOINT_NAME = "ball-root"
 
 # Vertical distance (meters) of web viewer plane images from their plane, to avoid z-fighting
@@ -130,23 +131,27 @@ class Simulation(Node):
         self.real_time_factor = 1.0 / 0.94  # add a small buffer to try to achieve the requested RTF
         self.measured_rtf = 1.0
         self.clock_publisher = self.create_publisher(Clock, "clock", 1)
+        self.ground_truth_ball_publisher = self.create_publisher(PoseStamped, "ground_truth/ball", 1)
+        self.ground_truth_robots_publisher = self.create_publisher(PoseArray, "ground_truth/robots", 1)
         self.create_subscription(Float32, "real_time_factor", self.real_time_factor_callback, 1)
 
         # The ball is a free-floating body shared by all robots, so its reset lives on the
         # simulation node rather than per-robot. Use a global topic so the teleop keyboard
         # script reaches it regardless of any node namespace.
+        self.ball_body_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, BALL_BODY_NAME)
         self.ball_joint_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT, BALL_JOINT_NAME)
         self.create_service(Empty, "/reset_ball", self.reset_ball_callback)
         self.create_service(MoveBall, "/move_ball", self.move_ball_callback)
 
         self.early_events = []
         self.events = [
-            # Publish /clock, sensors, and cameras on aligned step multiples so every
-            # message stamp matches a /clock tick and periodic/sleep-based control loops
+            # Publish /clock, sensors, cameras, and ground truth on aligned step multiples so
+            # every message stamp matches a /clock tick and periodic/sleep-based control loops
             # divide cleanly without aliasing.
             {"frequency": 5, "handler": self.publish_clock_event},
             {"frequency": 5, "handler": self._publish_robot_states},
             {"frequency": 30, "handler": self._publish_cameras},
+            {"frequency": 30, "handler": self._publish_ground_truth},
         ]
 
     def _apply_jersey_overrides(self) -> None:
@@ -660,6 +665,36 @@ class Simulation(Node):
         for robot in self.robots:
             robot.publish_ros_joint_states_event()
             robot.publish_imu_event()
+
+    def _publish_ground_truth(self) -> None:
+        robots_msg = PoseArray()
+        robots_msg.header.stamp = self.time_message
+        robots_msg.header.frame_id = "world"
+        for robot in self.robots:
+            pose = Pose()
+            pose.position.x, pose.position.y, pose.position.z = self.data.xpos[robot.robot.base_body_id]
+            pose.orientation.w, pose.orientation.x, pose.orientation.y, pose.orientation.z = self.data.xquat[
+                robot.robot.base_body_id
+            ]
+            robots_msg.poses.append(pose)
+        self.ground_truth_robots_publisher.publish(robots_msg)
+
+        if self.ball_body_id >= 0:
+            ball_msg = PoseStamped()
+            ball_msg.header.stamp = self.time_message
+            ball_msg.header.frame_id = "world"
+            ball_msg.pose.position.x, ball_msg.pose.position.y, ball_msg.pose.position.z = self.data.xpos[
+                self.ball_body_id
+            ]
+            (
+                ball_msg.pose.orientation.w,
+                ball_msg.pose.orientation.x,
+                ball_msg.pose.orientation.y,
+                ball_msg.pose.orientation.z,
+            ) = self.data.xquat[self.ball_body_id]
+            self.ground_truth_ball_publisher.publish(ball_msg)
+
+        for robot in self.robots:
             robot.publish_ground_truth_event()
 
     def _publish_cameras(self) -> None:
