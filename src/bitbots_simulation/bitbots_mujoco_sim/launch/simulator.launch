@@ -1,13 +1,15 @@
 <launch>
   <arg name="web" default="true" description="Use web-based mjviser viewer instead of the native MuJoCo viewer"/>
   <arg name="fake_localization" default="false" description="Publish the map frame from the ground truth instead of running the localization"/>
+  <arg name="camera_active" default="true" description="Whether to render and publish simulated RGB camera images"/>
 
   <!-- The web viewer runs headless (no X server), so MuJoCo needs to render the cameras via EGL instead of GLFW -->
-  <set_env name="MUJOCO_GL" value="egl" if="$(var web)"/>
+  <set_env name="MUJOCO_GL" value="egl" if="$(eval '\'$(var web)\'.lower() in (\'true\', \'1\') and \'$(var camera_active)\'.lower() in (\'true\', \'1\') and \'$(env MUJOCO_GL __unset__)\' in (\'__unset__\', \'\')')"/>
 
   <node pkg="bitbots_mujoco_sim" exec="sim" name="sim_interface" output="screen">
     <param name="use_namespace" value="false"/>
-    <param name="web" value="$(var web)"/>
+    <param name="web" value="$(var web)" type="bool"/>
+    <param name="camera_active" value="$(var camera_active)" type="bool"/>
   </node>
 
   <group if="$(var fake_localization)">

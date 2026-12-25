@@ -56,6 +56,7 @@ class Simulation(Node):
 
         self.declare_parameter("imu_frame", "imu_frame")
         self.declare_parameter("camera_optical_frame", "zed_left_camera_optical_frame")
+        self.declare_parameter("camera_active", True)
 
         self.package_path = get_package_share_directory("bitbots_mujoco_sim")
         world_file = self.get_parameter("world_file").get_parameter_value().string_value
@@ -63,6 +64,7 @@ class Simulation(Node):
             world_file = self._generate_default_world()
 
         self.use_namespace: bool = self.get_parameter("use_namespace").get_parameter_value().bool_value
+        self.camera_active: bool = self.get_parameter("camera_active").get_parameter_value().bool_value
         self.imu_accelerometer_gaussian_stddev = (
             self.get_parameter("imu_accelerometer_gaussian_stddev").get_parameter_value().double_value
         )
@@ -85,9 +87,12 @@ class Simulation(Node):
         self._apply_jersey_overrides()
         self.data: mujoco.MjData = mujoco.MjData(self.model)
         robot_indices = self._find_robot_indices()
-        # Share a single EGL/OpenGL renderer across all robots to avoid context switching and duplicate VRAM
+        # Share a single EGL/OpenGL renderer across all robots to avoid context switching and duplicate VRAM.
+        # Skip instantiating the renderer altogether when offscreen camera rendering is disabled.
         self.camera_renderer: mujoco.Renderer | None = (
-            mujoco.Renderer(self.model, height=CAMERA_HEIGHT, width=CAMERA_WIDTH) if robot_indices else None
+            mujoco.Renderer(self.model, height=CAMERA_HEIGHT, width=CAMERA_WIDTH)
+            if self.camera_active and robot_indices
+            else None
         )
         self.robots: list[RobotSimulation] = [
             RobotSimulation(
@@ -106,6 +111,7 @@ class Simulation(Node):
                     },
                     rng=self._rng,
                     camera_renderer=self.camera_renderer,
+                    create_camera_renderer=self.camera_active,
                 ),
             )
             for idx in robot_indices
@@ -133,7 +139,6 @@ class Simulation(Node):
         self.create_service(Empty, "/reset_ball", self.reset_ball_callback)
         self.create_service(MoveBall, "/move_ball", self.move_ball_callback)
 
-        self.camera_active = True
         self.early_events = []
         self.events = [
             # Publish /clock, sensors, and cameras on aligned step multiples so every
@@ -681,10 +686,13 @@ class RobotSimulation:
         self.node_publishers = {
             "joint_states": self.simulation.create_publisher(JointState, _topic("joint_states"), 1),
             "imu": self.simulation.create_publisher(Imu, _topic("imu/data"), 1),
-            "camera_proc": self.simulation.create_publisher(Image, _topic("zed/zed_node/rgb/image_rect_color"), 1),
             "camera_info": self.simulation.create_publisher(CameraInfo, _topic("zed/zed_node/rgb/camera_info"), 1),
             "ground_truth": self.simulation.create_publisher(PoseStamped, _topic("ground_truth/pose"), 1),
         }
+        if simulation.camera_active:
+            self.node_publishers["camera_proc"] = self.simulation.create_publisher(
+                Image, _topic("zed/zed_node/rgb/image_rect_color"), 1
+            )
 
         self.simulation.create_subscription(JointCommand, _topic("joint_command"), self.joint_command_callback, 1)
         self.simulation.create_service(SimulatorPush, _topic("simulator_push"), self.simulator_push_callback)
@@ -784,13 +792,12 @@ class RobotSimulation:
         self.node_publishers["ground_truth"].publish(pose)
 
     def publish_camera_event(self) -> None:
-        if not self.simulation.camera_active:
-            return
-
         stamp = self.simulation.time_message
-        self._img_msg.header.stamp = stamp
-        self._img_msg.data = self.robot.camera.render()
-        self.node_publishers["camera_proc"].publish(self._img_msg)
+
+        if self.simulation.camera_active:
+            self._img_msg.header.stamp = stamp
+            self._img_msg.data = self.robot.camera.render()
+            self.node_publishers["camera_proc"].publish(self._img_msg)
 
         self._cam_info_msg.header.stamp = stamp
         self.node_publishers["camera_info"].publish(self._cam_info_msg)

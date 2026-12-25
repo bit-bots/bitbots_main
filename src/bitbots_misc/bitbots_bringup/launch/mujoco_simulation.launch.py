@@ -12,6 +12,7 @@ from launch.actions import (
     OpaqueFunction,
     TimerAction,
 )
+from launch.conditions import evaluate_condition_expression
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
@@ -42,7 +43,12 @@ TEAMPLAYER_ARGS = [
 ]
 
 
-def generate_domain_bridge_config(robot_domain: int, output_dir: Path) -> Path:
+def generate_domain_bridge_config(
+    robot_domain: int,
+    output_dir: Path,
+    *,
+    camera_active: bool = True,
+) -> Path:
     """Generate domain bridge config file for a single robot.
 
     Returns the config file path.
@@ -68,10 +74,11 @@ def generate_domain_bridge_config(robot_domain: int, output_dir: Path) -> Path:
     sensor_topics = [
         ("joint_states", "sensor_msgs/msg/JointState"),
         ("imu/data", "sensor_msgs/msg/Imu"),
-        ("zed/zed_node/rgb/image_rect_color", "sensor_msgs/msg/Image"),
         ("zed/zed_node/rgb/camera_info", "sensor_msgs/msg/CameraInfo"),
         ("ground_truth/pose", "geometry_msgs/msg/PoseStamped"),
     ]
+    if camera_active:
+        sensor_topics.append(("zed/zed_node/rgb/image_rect_color", "sensor_msgs/msg/Image"))
 
     for topic_suffix, msg_type in sensor_topics:
         src_topic = f"{namespace}/{topic_suffix}"
@@ -96,6 +103,17 @@ def generate_domain_bridge_config(robot_domain: int, output_dir: Path) -> Path:
     return config_path
 
 
+def get_flag(context, name: str) -> bool | None:
+    """Evaluate a boolean launch argument like the conditions in XML launch files do.
+
+    Returns None if the argument is empty (not set) and raises if it is not a valid boolean.
+    """
+    argument = LaunchConfiguration(name)
+    if not argument.perform(context):
+        return None
+    return evaluate_condition_expression(context, [argument])
+
+
 def launch_setup(context):
     """Dynamically set up launches based on num_robots."""
     num_robots_spec = LaunchConfiguration("num_robots").perform(context)
@@ -103,11 +121,13 @@ def launch_setup(context):
     num_robots = sum(teams)  # total robots across all teams
     robot_type = str(LaunchConfiguration("robot_type").perform(context))
     field_name = LaunchConfiguration("fieldname").perform(context)
-    use_web = LaunchConfiguration("web").perform(context).lower() == "true"
-    start_teamplayer = LaunchConfiguration("teamplayer").perform(context).lower() == "true"
+    use_web = bool(get_flag(context, "web"))
+    start_teamplayer = bool(get_flag(context, "teamplayer"))
     package_share = get_package_share_directory("bitbots_mujoco_sim")
     bridge_config_dir = Path(package_share) / "config" / "domain_bridges"
 
+    # An unset vision argument falls back to the teamplayer default, which enables the vision
+    camera_active = get_flag(context, "vision") is not False
     # Get teamplayer argument values - only pass if explicitly set (not empty)
     teamplayer_args = ["sim:=true", f"fieldname:={field_name}"]  # sim is always true for mujoco simulation
     for arg_name, _, _ in TEAMPLAYER_ARGS:
@@ -130,12 +150,12 @@ def launch_setup(context):
     actions = []
 
     sim_env = {}
-    if use_web and "MUJOCO_GL" not in os.environ:
+    if use_web and camera_active and "MUJOCO_GL" not in os.environ:
         # The web viewer runs headless, so MuJoCo needs EGL instead of GLFW for camera rendering
         sim_env["MUJOCO_GL"] = "egl"
 
     actions.append(
-        LogInfo(msg=f"Starting MuJoCo simulation with {num_robots} robot(s)"),
+        LogInfo(msg=f"Starting MuJoCo simulation with {num_robots} robot(s) (camera_active={camera_active})"),
     )
     actions.append(
         Node(
@@ -145,13 +165,23 @@ def launch_setup(context):
             output="screen",
             emulate_tty=True,
             additional_env=sim_env,
-            parameters=[{"world_file": str(world_file), "web": use_web}],
+            parameters=[
+                {
+                    "world_file": str(world_file),
+                    "web": use_web,
+                    "camera_active": camera_active,
+                }
+            ],
         ),
     )
 
     # 11 is the standard starting id for our robots
     for robot_index, robot_domain in enumerate(range(11, num_robots + 11)):
-        config_file = generate_domain_bridge_config(robot_domain, bridge_config_dir)
+        config_file = generate_domain_bridge_config(
+            robot_domain,
+            bridge_config_dir,
+            camera_active=camera_active,
+        )
         actions.append(
             LogInfo(msg=f"Starting domain bridge for robot{robot_domain} (domain {robot_domain})"),
         )

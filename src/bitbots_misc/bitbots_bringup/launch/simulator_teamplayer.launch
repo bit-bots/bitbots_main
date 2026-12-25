@@ -18,6 +18,7 @@
     <!-- load the general simulator -->
     <include file="$(find-pkg-share bitbots_mujoco_sim)/launch/simulator.launch" >
         <arg name="web" value="$(var web)" />
+        <arg name="camera_active" value="$(var vision)" />
     </include>
 
     <!-- load teamplayer software stack -->
