@@ -34,6 +34,7 @@
   <depend>sensor_msgs</depend>
   <depend>std_msgs</depend>
   <depend>livelybot_msg</depend>
+  <exec_depend>bitbots_animation_server</exec_depend>
   <test_depend>ament_cmake_mypy</test_depend>
 
   <export>
