@@ -1,8 +1,14 @@
 import numpy as np
 import pytest
 from bitbots_mujoco_sim.field_publisher import field_map_msg
-from bitbots_mujoco_sim.localization_faker import compute_map_to_odom, planar_transform
-from geometry_msgs.msg import Pose
+from bitbots_mujoco_sim.localization_faker import (
+    compute_map_pose,
+    compute_map_to_odom,
+    planar_transform,
+    pose_with_covariance_msg,
+    yaw_from_quaternion,
+)
+from geometry_msgs.msg import Pose, PoseStamped
 from transforms3d.euler import euler2quat
 
 
@@ -71,3 +77,53 @@ def test_field_map_msg_is_centered_and_inverted():
     assert msg.info.origin.position.x == pytest.approx(-msg.info.width / 2 * msg.info.resolution)
     assert msg.info.origin.position.y == pytest.approx(-msg.info.height / 2 * msg.info.resolution)
     assert list(msg.data) == [100, 0, 50, 0, 100, 75]
+
+
+@pytest.mark.parametrize("flip_side", [False, True])
+def test_pose_with_covariance_matches_ground_truth(flip_side):
+    world_pose = PoseStamped()
+    world_pose.header.stamp.sec = 12
+    world_pose.header.stamp.nanosec = 345
+    world_pose.header.frame_id = "world"
+    world_pose.pose = make_pose(1.5, -2.5, 0.8, z=0.4, roll=0.1, pitch=-0.2)
+
+    msg = pose_with_covariance_msg(world_pose, flip_side, "map")
+
+    expected_x, expected_y, expected_yaw = compute_map_pose(world_pose.pose, flip_side)
+    assert msg.header.frame_id == "map"
+    assert (msg.header.stamp.sec, msg.header.stamp.nanosec) == (12, 345)
+    assert msg.pose.pose.position.x == pytest.approx(expected_x)
+    assert msg.pose.pose.position.y == pytest.approx(expected_y)
+    assert msg.pose.pose.position.z == pytest.approx(0.0)
+    o = msg.pose.pose.orientation
+    assert yaw_from_quaternion(o.w, o.x, o.y, o.z) == pytest.approx(expected_yaw)
+    assert o.x == pytest.approx(0.0)
+    assert o.y == pytest.approx(0.0)
+    assert list(msg.pose.covariance) == [0.0] * 36
+
+
+def test_pose_with_covariance_flip_side_mirrors_pose():
+    world_pose = PoseStamped()
+    world_pose.pose = make_pose(2.0, 1.0, 0.25)
+
+    msg = pose_with_covariance_msg(world_pose, flip_side=True, map_frame="map")
+
+    assert msg.pose.pose.position.x == pytest.approx(-2.0)
+    assert msg.pose.pose.position.y == pytest.approx(-1.0)
+    o = msg.pose.pose.orientation
+    assert yaw_from_quaternion(o.w, o.x, o.y, o.z) == pytest.approx(0.25 - np.pi)
+
+
+@pytest.mark.parametrize("flip_side", [False, True])
+def test_pose_with_covariance_consistent_with_map_to_odom(flip_side):
+    world_pose = PoseStamped()
+    world_pose.pose = make_pose(1.0, -3.0, 1.2)
+    odom_pose = make_pose(0.4, 0.3, -0.7)
+
+    msg = pose_with_covariance_msg(world_pose, flip_side, "map")
+    o = msg.pose.pose.orientation
+    pose_matrix = planar_transform(
+        msg.pose.pose.position.x, msg.pose.pose.position.y, yaw_from_quaternion(o.w, o.x, o.y, o.z)
+    )
+    tf_matrix = map_to_base(compute_map_to_odom(world_pose.pose, odom_pose, flip_side), odom_pose)
+    np.testing.assert_allclose(pose_matrix, tf_matrix, atol=1e-9)

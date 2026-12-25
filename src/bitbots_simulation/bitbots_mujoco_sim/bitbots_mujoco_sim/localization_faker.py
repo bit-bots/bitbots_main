@@ -1,7 +1,7 @@
 import numpy as np
 import rclpy
 import tf2_ros
-from geometry_msgs.msg import Pose, PoseStamped, TransformStamped
+from geometry_msgs.msg import Pose, PoseStamped, PoseWithCovarianceStamped, TransformStamped
 from rclpy.duration import Duration
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
@@ -25,6 +25,27 @@ def yaw_from_quaternion(w: float, x: float, y: float, z: float) -> float:
     return quat2euler([w, x, y, z], axes="sxyz")[2]
 
 
+def compute_map_pose(world_pose: Pose, flip_side: bool) -> tuple[float, float, float]:
+    """
+    Compute the planar pose (x, y, yaw) of the robot in the map frame from the simulation world pose.
+
+    :param world_pose: True pose of the robot's base link in the simulation world frame
+    :param flip_side: Whether the map frame is rotated by half a turn relative to the world frame
+    :returns: Planar position (x, y) and yaw of the robot in the map frame
+    """
+    o = world_pose.orientation
+    map_to_base = planar_transform(
+        world_pose.position.x, world_pose.position.y, yaw_from_quaternion(o.w, o.x, o.y, o.z)
+    )
+    if flip_side:
+        map_to_base = planar_transform(0.0, 0.0, np.pi) @ map_to_base
+    return (
+        float(map_to_base[0, 2]),
+        float(map_to_base[1, 2]),
+        float(np.arctan2(map_to_base[1, 0], map_to_base[0, 0])),
+    )
+
+
 def compute_map_to_odom(world_pose: Pose, odom_pose: Pose, flip_side: bool) -> tuple[float, float, float, float]:
     """
     Compute the planar map -> odom transform so that map -> base_link matches the ground truth.
@@ -34,12 +55,7 @@ def compute_map_to_odom(world_pose: Pose, odom_pose: Pose, flip_side: bool) -> t
     :param flip_side: Whether the map frame is rotated by half a turn relative to the world frame
     :returns: Translation (x, y, z) and yaw of the odom frame in the map frame
     """
-    o = world_pose.orientation
-    map_to_base = planar_transform(
-        world_pose.position.x, world_pose.position.y, yaw_from_quaternion(o.w, o.x, o.y, o.z)
-    )
-    if flip_side:
-        map_to_base = planar_transform(0.0, 0.0, np.pi) @ map_to_base
+    map_to_base = planar_transform(*compute_map_pose(world_pose, flip_side))
 
     o = odom_pose.orientation
     odom_to_base = planar_transform(odom_pose.position.x, odom_pose.position.y, yaw_from_quaternion(o.w, o.x, o.y, o.z))
@@ -53,9 +69,31 @@ def compute_map_to_odom(world_pose: Pose, odom_pose: Pose, flip_side: bool) -> t
     )
 
 
+def pose_with_covariance_msg(world_pose: PoseStamped, flip_side: bool, map_frame: str) -> PoseWithCovarianceStamped:
+    """
+    Build a planar PoseWithCovarianceStamped message in the map frame from the ground truth pose.
+
+    Mirrors the pose estimate published by bitbots_localization, with zero covariance.
+    """
+    x, y, yaw = compute_map_pose(world_pose.pose, flip_side)
+    q = euler2quat(0.0, 0.0, yaw, axes="sxyz")
+
+    pose_msg = PoseWithCovarianceStamped()
+    pose_msg.header.stamp = world_pose.header.stamp
+    pose_msg.header.frame_id = map_frame
+    pose_msg.pose.pose.position.x = x
+    pose_msg.pose.pose.position.y = y
+    pose_msg.pose.pose.orientation.w = float(q[0])
+    pose_msg.pose.pose.orientation.x = float(q[1])
+    pose_msg.pose.pose.orientation.y = float(q[2])
+    pose_msg.pose.pose.orientation.z = float(q[3])
+    return pose_msg
+
+
 class LocalizationFaker(Node):
     """
-    Replaces the localization in simulation by publishing the map -> odom transform from the ground truth pose.
+    Replaces the localization in simulation by publishing the map -> odom transform and
+    pose_with_covariance from the ground truth pose.
 
     The map frame has its origin in the center of the field and its x-axis points towards the opponent goal.
     The robot is assumed to start on its own half, so if it spawns on the positive x half of the simulation world,
@@ -73,19 +111,22 @@ class LocalizationFaker(Node):
         self.tf_buffer = tf2_ros.Buffer(cache_time=Duration(seconds=10.0))
         self.tf_listener = tf2_ros.TransformListener(self.tf_buffer, self)
         self.tf_broadcaster = tf2_ros.TransformBroadcaster(self)
+        self.pose_publisher = self.create_publisher(PoseWithCovarianceStamped, "pose_with_covariance", 1)
         self.create_subscription(PoseStamped, "ground_truth/pose", self.ground_truth_callback, 1)
 
     def ground_truth_callback(self, msg: PoseStamped) -> None:
+        # Decide once on which half the robot started, so the map frame stays fixed afterwards
+        if self.flip_side is None:
+            self.flip_side = msg.pose.position.x > 0
+            self.get_logger().info(f"Robot started on the {'positive' if self.flip_side else 'negative'} x half")
+
+        self.pose_publisher.publish(pose_with_covariance_msg(msg, self.flip_side, self.map_frame))
+
         try:
             odom_to_base = self.tf_buffer.lookup_transform(self.odom_frame, self.base_frame, Time())
         except (tf2_ros.LookupException, tf2_ros.ConnectivityException, tf2_ros.ExtrapolationException) as ex:
             self.get_logger().warn(str(ex), throttle_duration_sec=5.0)
             return
-
-        # Decide once on which half the robot started, so the map frame stays fixed afterwards
-        if self.flip_side is None:
-            self.flip_side = msg.pose.position.x > 0
-            self.get_logger().info(f"Robot started on the {'positive' if self.flip_side else 'negative'} x half")
 
         odom_pose = Pose()
         odom_pose.position.x = odom_to_base.transform.translation.x
