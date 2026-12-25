@@ -75,6 +75,10 @@ body_behavior:
     # the maximal allowed standard deviation of the ball position
     ball_max_covariance: 2.0
 
+    # Time in seconds without a usable ball filter message after which we do not trust our own ball anymore.
+    # The filter publishes continuously, so this only triggers if it (or the transform to the map) is not available.
+    ball_message_timeout: 2.0
+
     # An area in which the ball can be kicked
     # defined by min/max x/y values in meters which represent ball positions relative to base_footprint
     # http://www.ros.org/reps/rep-0103.html#axis-orientation
