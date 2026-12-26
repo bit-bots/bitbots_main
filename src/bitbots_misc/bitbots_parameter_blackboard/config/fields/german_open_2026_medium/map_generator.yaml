@@ -1,0 +1,28 @@
+# Map Generator Config
+
+header:
+  version: '1.0'
+  type: map_generator_config
+parameters:
+  map_type: line
+  penalty_mark: true
+  center_point: true
+  goal_back: false
+  stroke_width: 7
+  field_length: 893
+  field_width: 594
+  goal_depth: 75
+  goal_width: 250
+  goal_area_length: 91
+  goal_area_width: 294
+  penalty_mark_distance: 147
+  center_circle_diameter: 150
+  border_strip_width: 100
+  penalty_area_length: 193
+  penalty_area_width: 490
+  field_feature_size: 30
+  mark_type: cross
+  field_feature_style: exact
+  distance_map: true
+  distance_decay: 0.0
+  invert: true
