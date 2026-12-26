@@ -7,12 +7,10 @@
     <global offwidth="672" offheight="376"/>
   </visual>
 
-  <include file="goal_kid.xml"/>
-
   <asset>
     <texture name="skybox" type="skybox" fileup="backgrounds/kiara_1_dawn_top.png" filedown="backgrounds/kiara_1_dawn_bottom.png" filefront="backgrounds/kiara_1_dawn_front.png" fileback="backgrounds/kiara_1_dawn_back.png" fileleft="backgrounds/kiara_1_dawn_left.png" fileright="backgrounds/kiara_1_dawn_right.png"/>
-    <texture name="pitch" file="kid_field.png" type="2d"/>
-    <material name="pitch" reflectance="0.0" texture="pitch" texrepeat="1 1" texuniform="false"/>
+    <material name="pitch" reflectance="0.0" rgba="0.075 0.592 0.075 1"/>
+    <material name="field_lines" reflectance="0.0" emission="0.25" rgba="1 1 1 1"/>
     <texture name="ball" type="cube" fileup="ball/up.png" filedown="ball/down.png" filefront="ball/front.png" fileback="ball/back.png" fileleft="ball/left.png" fileright="ball/right.png"/>
     <material name="ball" texture="ball"/>
     <model file="pi_plus.xml"/>

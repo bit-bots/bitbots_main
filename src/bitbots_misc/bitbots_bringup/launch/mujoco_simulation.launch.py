@@ -106,13 +106,7 @@ def launch_setup(context):
     use_web = LaunchConfiguration("web").perform(context).lower() == "true"
     start_teamplayer = LaunchConfiguration("teamplayer").perform(context).lower() == "true"
     package_share = get_package_share_directory("bitbots_mujoco_sim")
-    blackboard_share = get_package_share_directory("bitbots_parameter_blackboard")
     bridge_config_dir = Path(package_share) / "config" / "domain_bridges"
-
-    field_config_path = Path(blackboard_share) / "config" / "fields" / field_name / "config.yaml"
-    with open(field_config_path) as field_config_file:
-        field_config = yaml.safe_load(field_config_file)
-        field_size = field_config["parameter_blackboard"]["ros__parameters"]["field"]["size"]
 
     # Get teamplayer argument values - only pass if explicitly set (not empty)
     teamplayer_args = ["sim:=true", f"fieldname:={field_name}"]  # sim is always true for mujoco simulation
@@ -125,8 +119,7 @@ def launch_setup(context):
         teams,
         package_share,
         robot_type,
-        field_size["x"],
-        field_size["y"],
+        field_name=field_name,
     )
 
     # Compute individual game settings for every robot so that each robot gets its
