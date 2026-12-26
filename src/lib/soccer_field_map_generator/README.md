@@ -73,3 +73,19 @@ or this command if you installed the tool using pip:
 ```shell
 python -m soccer_field_map_generator.cli [output_file] [config_file] [options]
 ```
+
+#### Exporting a 3D OBJ line mesh
+
+Passing an output path ending in `.obj` exports an analytical Wavefront OBJ mesh
+of the field line markings in meters (centered on the field origin, with field
+length along X and field width along Y), suitable for physics and rendering
+simulators:
+
+```shell
+ros2 run soccer_field_map_generator cli field_lines.obj config.yaml --no-goal-back
+```
+
+Use `--mesh-z-offset` to elevate the mesh slightly above the ground plane,
+`--circle-segments` to control center-circle tessellation, and `--no-goal-back`
+to omit lines behind the goal lines. The GUI also provides a **Save Mesh (.obj)**
+button.

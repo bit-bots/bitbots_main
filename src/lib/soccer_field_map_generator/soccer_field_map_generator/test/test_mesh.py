@@ -17,6 +17,7 @@
 import math
 
 import pytest
+from soccer_field_map_generator import cli
 from soccer_field_map_generator.mesh import (
     format_obj,
     generate_line_mesh,
@@ -25,6 +26,7 @@ from soccer_field_map_generator.mesh import (
     write_line_mesh_obj,
 )
 from soccer_field_map_generator.primitives import LineSegment
+import yaml
 
 
 def _sample_parameters(**overrides):
@@ -177,3 +179,42 @@ def test_invalid_parameters_raise_value_error(overrides, kwargs):
     """Verify invalid dimensions or segment counts fail loudly."""
     with pytest.raises(ValueError):
         generate_line_mesh(_sample_parameters(**overrides), **kwargs)
+
+
+def test_cli_exports_obj_mesh_and_rejects_metadata(tmp_path):
+    """Verify CLI exports .obj meshes with options and rejects --metadata for .obj."""
+    cfg_path = tmp_path / 'config.yaml'
+    cfg_path.write_text(
+        yaml.safe_dump(
+            {
+                'header': {'version': '1.0', 'type': 'map_generator_config'},
+                'parameters': _sample_parameters(goal_back=True),
+            },
+            sort_keys=False,
+        ),
+        encoding='utf-8',
+    )
+
+    out_obj = tmp_path / 'field_lines.obj'
+    cli.main([
+        str(out_obj),
+        str(cfg_path),
+        '--no-goal-back',
+        '--mesh-z-offset',
+        '0.001',
+        '--circle-segments',
+        '32',
+    ])
+    assert out_obj.is_file()
+    v_coords = [
+        tuple(float(tok) for tok in line.split()[1:])
+        for line in out_obj.read_text(encoding='utf-8').splitlines()
+        if line.startswith('v ')
+    ]
+    assert len(v_coords) > 0
+    assert math.isclose(max(v[0] for v in v_coords), 4.525, abs_tol=1e-6)
+    assert all(math.isclose(v[2], 0.001, abs_tol=1e-6) for v in v_coords)
+
+    with pytest.raises(SystemExit) as exc_info:
+        cli.main([str(out_obj), str(cfg_path), '--metadata'])
+    assert exc_info.value.code == 1
