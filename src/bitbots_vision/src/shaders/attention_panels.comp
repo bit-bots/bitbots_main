@@ -1,0 +1,164 @@
+#version 460
+// Multi-head attention like attention.comp, but for matrices that are stored as panels. A workgroup is a single subgroup. It
+// uses as little shared memory as possible, because this limits the number of workgroups that run at the same time.
+#include "common.glsl"
+
+layout(constant_id = 0) const uint LOCAL_SIZE = 32;
+layout(constant_id = 1) const uint HEAD_DIM = 64;
+layout(constant_id = 2) const uint ROWS = 145;      // Number of queries and keys per window
+layout(constant_id = 3) const uint ALL_ROWS = 580;  // Of all windows
+layout(constant_id = 4) const uint OFFSET_K = 384;
+layout(constant_id = 5) const uint OFFSET_V = 768;
+layout(constant_id = 6) const float SCALE = 0.125;
+layout(constant_id = 7) const uint QUERIES = 32;    // Size of the blocks, both are multiples of 16
+layout(constant_id = 8) const uint KEYS = 80;
+
+layout(local_size_x_id = 0) in;
+
+layout(binding = 0) readonly buffer Qk { float16_t qk[]; };
+layout(binding = 1) readonly buffer V { float16_t v[]; };
+layout(binding = 2) writeonly buffer Out { float16_t result[]; };
+
+const uint TILES_D = HEAD_DIM / 16;
+const uint TILES_Q = QUERIES / 16;
+const uint TILES_K = KEYS / 16;
+const float MARGIN = 6.0;
+
+// Stored as panels of 16 keys, because larger distances between the rows cause conflicts between memory banks
+shared float scores[QUERIES * KEYS];
+shared float16_t probs[QUERIES * KEYS];
+shared float row_factor[QUERIES];
+shared float stage_position[256];
+
+uint shared_index(uint query, uint key) {
+    return (key / 16 * QUERIES + query) * 16 + key % 16;
+}
+
+// State of the softmax of the queries that are assigned to this invocation, see attention.comp
+const uint OWN = (QUERIES + LOCAL_SIZE - 1) / LOCAL_SIZE;
+float reference[OWN];
+float total[OWN];
+mat_acc acc[TILES_Q * TILES_D];
+mat_acc positions;
+
+// Returns whether the previous results have to be multiplied with row_factor
+bool update_softmax(uint key, uint first_new_key) {
+    float smallest = 1.0;
+    [[unroll]] for (uint o = 0; o < OWN; o++) {
+        const uint row = gl_LocalInvocationIndex + o * LOCAL_SIZE;
+        if (row >= QUERIES) {
+            continue;
+        }
+        float value[KEYS];
+        float largest = -1e30;
+        [[unroll]] for (uint i = 0; i < KEYS; i++) {
+            value[i] = key + i >= first_new_key ? scores[shared_index(row, i)] * SCALE : -1e30;
+            largest = max(largest, value[i]);
+        }
+        float factor = 1.0;
+        if (first_new_key == 0) {
+            reference[o] = largest;
+            total[o] = 0.0;
+        } else if (largest > reference[o] + MARGIN) {
+            factor = exp(reference[o] - largest);
+            reference[o] = largest;
+            total[o] *= factor;
+        }
+        row_factor[row] = factor;
+        smallest = min(smallest, factor);
+        [[unroll]] for (uint i = 0; i < KEYS; i++) {
+            const float16_t p = float16_t(value[i] > -1e29 ? exp(max(value[i] - reference[o], -80.0)) : 0.0);
+            total[o] += float(p);
+            probs[shared_index(row, i)] = p;
+        }
+    }
+    return subgroupMin(smallest) < 1.0;
+}
+
+void scale_rows() {
+    [[unroll]] for (uint t = 0; t < TILES_Q * TILES_D; t++) {
+        [[unroll]] for (uint i = 0; i < positions.length(); i++) {
+            acc[t][i] = acc[t][i] * row_factor[t / TILES_D * 16 + uint(positions[i]) / 16];
+        }
+    }
+}
+
+void main() {
+    // The last blocks of queries and keys are moved, so that they never access more than the existing rows
+    const uint q0 = min(gl_WorkGroupID.x * QUERIES, ROWS - QUERIES);
+    const uint head = gl_WorkGroupID.y * HEAD_DIM;
+    const uint first_row = gl_WorkGroupID.z * ROWS;
+
+    for (uint i = gl_LocalInvocationIndex; i < 256; i += LOCAL_SIZE) {
+        stage_position[i] = float(i);
+    }
+    barrier();
+    load_rows(positions, stage_position, 0, 16);
+
+    mat_a q[TILES_Q * TILES_D];
+    [[unroll]] for (uint i = 0; i < TILES_Q * TILES_D; i++) {
+        load_rows(q[i], qk, matrix_index(first_row + q0 + i / TILES_D * 16, head + i % TILES_D * 16, ALL_ROWS, 0), 16);
+        acc[i] = mat_acc(0.0);
+    }
+
+    [[dont_unroll]] for (uint next = 0; next < ROWS; next += KEYS) {
+        const uint key = min(next, ROWS - KEYS);
+        [[unroll]] for (uint t = 0; t < TILES_K; t++) {
+            mat_acc s[TILES_Q];
+            [[unroll]] for (uint i = 0; i < TILES_Q; i++) {
+                s[i] = mat_acc(0.0);
+            }
+            [[unroll]] for (uint d = 0; d < TILES_D; d++) {
+                mat_b k;
+                load_cols(k, qk, matrix_index(first_row + key + t * 16, OFFSET_K + head + d * 16, ALL_ROWS, 0), 16);
+                [[unroll]] for (uint i = 0; i < TILES_Q; i++) {
+                    s[i] = mul_add(q[i * TILES_D + d], k, s[i]);
+                }
+            }
+            [[unroll]] for (uint i = 0; i < TILES_Q; i++) {
+                store_rows(s[i], scores, shared_index(i * 16, t * 16), 16);
+            }
+        }
+        barrier();
+        const bool rescale = update_softmax(key, next);
+        barrier();
+        if (rescale) {
+            scale_rows();
+        }
+        [[unroll]] for (uint t = 0; t < TILES_K; t++) {
+            mat_a p[TILES_Q];
+            [[unroll]] for (uint i = 0; i < TILES_Q; i++) {
+                load_rows(p[i], probs, shared_index(i * 16, t * 16), 16);
+            }
+            [[unroll]] for (uint d = 0; d < TILES_D; d++) {
+                mat_b value;
+                load_rows(value, v, matrix_index(first_row + key + t * 16, OFFSET_V + head + d * 16, ALL_ROWS, 0), 16);
+                [[unroll]] for (uint i = 0; i < TILES_Q; i++) {
+                    acc[i * TILES_D + d] = mul_add(p[i], value, acc[i * TILES_D + d]);
+                }
+            }
+        }
+        // The next iteration overwrites the shared memory
+        barrier();
+    }
+
+    [[unroll]] for (uint o = 0; o < OWN; o++) {
+        const uint row = gl_LocalInvocationIndex + o * LOCAL_SIZE;
+        if (row < QUERIES) {
+            row_factor[row] = 1.0 / total[o];
+        }
+    }
+    barrier();
+    scale_rows();
+    [[unroll]] for (uint t = 0; t < TILES_Q * TILES_D; t++) {
+        [[unroll]] for (uint i = 0; i < positions.length(); i += 4) {
+            const vec4 r = round_half(vec4(acc[t][i], acc[t][i + 1], acc[t][i + 2], acc[t][i + 3]));
+            acc[t][i] = r.x;
+            acc[t][i + 1] = r.y;
+            acc[t][i + 2] = r.z;
+            acc[t][i + 3] = r.w;
+        }
+        const uint tile = matrix_index(first_row + q0 + t / TILES_D * 16, head + t % TILES_D * 16, ALL_ROWS, 0);
+        store_rows(mat_result(acc[t]), result, tile, 16);
+    }
+}

@@ -1,5 +1,7 @@
 <launch>
+    <arg name="sim" default="false" description="Whether to use simulation time"/>
     <node name="bitbots_tts" pkg="bitbots_tts" exec="tts" output="screen">
         <param from="$(find-pkg-share bitbots_tts)/config/tts_config.yaml"/>
+        <param name="use_sim_time" value="$(var sim)"/>
     </node>
 </launch>

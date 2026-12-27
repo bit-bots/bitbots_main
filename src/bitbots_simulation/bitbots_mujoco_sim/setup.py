@@ -18,6 +18,7 @@ setup(
         ("share/" + package_name + "/xml/assets/ball", glob.glob("xml/assets/ball/*.png")),
         ("share/" + package_name + "/xml/assets/backgrounds", glob.glob("xml/assets/backgrounds/*.png")),
         ("share/" + package_name + "/xml/assets/meshes", glob.glob("xml/assets/meshes/*.STL")),
+        ("share/" + package_name + "/xml/assets/meshes", glob.glob("xml/assets/meshes/*.OBJ")),
     ],
     install_requires=["setuptools"],
     zip_safe=True,
@@ -31,6 +32,10 @@ setup(
         ],
     },
     entry_points={
-        "console_scripts": ["sim = bitbots_mujoco_sim.main:main"],
+        "console_scripts": [
+            "sim = bitbots_mujoco_sim.main:main",
+            "localization_faker = bitbots_mujoco_sim.localization_faker:main",
+            "field_publisher = bitbots_mujoco_sim.field_publisher:main",
+        ],
     },
 )

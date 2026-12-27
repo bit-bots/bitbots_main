@@ -1,6 +1,4 @@
 import numpy as np
-import rclpy
-from rclpy.executors import MultiThreadedExecutor
 
 from bitbots_msgs.msg import JointCommand
 from bitbots_rl_motion.handlers.gravity_handler import GravityHandler
@@ -9,7 +7,7 @@ from bitbots_rl_motion.handlers.joint_handler import JointHandler
 from bitbots_rl_motion.handlers.robot_state_handler import RobotStateHandler
 from bitbots_rl_motion.handlers.soccer_command_handler import SoccerCommandHandler
 from bitbots_rl_motion.history_buffer import HistoryBuffer
-from bitbots_rl_motion.nodes.rl_node import RLNode
+from bitbots_rl_motion.nodes.rl_node import RLNode, create_main
 
 
 class KickBallNode(RLNode):
@@ -104,18 +102,4 @@ class KickBallNode(RLNode):
         pass
 
 
-def main():
-    rclpy.init()
-
-    node = KickBallNode()
-
-    # MultiThreadedExecutor so the kick action's timed execute callback (its own
-    # reentrant callback group) runs concurrently with the 50 Hz control timer.
-    executor = MultiThreadedExecutor()
-    executor.add_node(node)
-
-    try:
-        executor.spin()
-    finally:
-        node.destroy_node()
-        rclpy.shutdown()
+main = create_main(KickBallNode)

@@ -285,7 +285,7 @@ class AnimationNode(Node):
 
                 execution_duration = (self.get_clock().now() - last_time).nanoseconds / 1e9
 
-                await async_wait_for(self, execution_duration + 0.02)  # Wait for the next iteration
+                await async_wait_for(self, max(0.0, 0.02 - execution_duration))  # Wait for the next iteration
 
             except (ExternalShutdownException, KeyboardInterrupt):
                 sys.exit(0)

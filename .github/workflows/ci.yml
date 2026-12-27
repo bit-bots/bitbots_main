@@ -15,7 +15,7 @@ jobs:
 
     steps:
       - name: Cancel outdated jobs
-        uses: fkirc/skip-duplicate-actions@v5.3.2
+        uses: fkirc/skip-duplicate-actions@v5.3.3
         with:
           cancel_others: 'true'
 
@@ -33,7 +33,7 @@ jobs:
         run: git config --global --add safe.directory /__w/bitbots_main/bitbots_main
 
       - name: Set up workspace
-        uses: prefix-dev/setup-pixi@v0.11.3
+        uses: prefix-dev/setup-pixi@v0.11.4
         with:
           pixi-version: v0.82.1
           cache: true

@@ -55,17 +55,15 @@ class BodyDSD:
             qos_profile=10,
             callback_group=MutuallyExclusiveCallbackGroup(),
         )
+
+        def _on_robots(msg: RobotArray) -> None:
+            blackboard.costmap.robot_callback(msg)
+            blackboard.world_model.robot_callback(msg)
+
         node.create_subscription(
             RobotArray,
             "robots_relative_filtered",
-            blackboard.costmap.robot_callback,
-            qos_profile=1,
-            callback_group=MutuallyExclusiveCallbackGroup(),
-        )
-        node.create_subscription(
-            RobotArray,
-            "robots_relative_filtered",
-            blackboard.world_model.robot_callback,
+            _on_robots,
             qos_profile=1,
             callback_group=MutuallyExclusiveCallbackGroup(),
         )

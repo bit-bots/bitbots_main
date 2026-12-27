@@ -23,6 +23,10 @@ class SocketCommunication:
             # local mode on loopback device, bind to port depending on bot id and team id
             local_target_ports: list[int] = node.get_parameter("local_target_ports").value
             self.target_ports = [port + 10 * team_id for port in local_target_ports]
+            if not (1 <= robot_id <= len(self.target_ports)):
+                raise ValueError(
+                    f"robot_id {robot_id} is out of range for local_target_ports (expected 1..{len(self.target_ports)})"
+                )
             self.receive_port = self.target_ports[robot_id - 1]
         else:
             target_port: int = node.get_parameter("target_port").value

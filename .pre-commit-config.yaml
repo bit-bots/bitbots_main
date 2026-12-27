@@ -4,6 +4,19 @@ exclude: |
     ^src/bitbots_team_communication/bitbots_team_communication/bitbots_team_communication/RobocupProtocol/
   )
 
+# `pixi run install_hooks` installs git hooks for the pre-commit, commit-msg, and
+# post-checkout stages through scripts/install_git_hooks.sh. Keep this list in
+# sync for anyone who runs `pre-commit install` directly.
+default_install_hook_types:
+  - pre-commit
+  - commit-msg
+  - post-checkout
+
+# Hooks without explicit stages only run before a commit or on demand.
+default_stages:
+  - pre-commit
+  - manual
+
 repos:
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: v0.9.6
@@ -57,3 +70,20 @@ repos:
         entry: cargo fmt
         language: system
         pass_filenames: false
+  - repo: local
+    hooks:
+      - id: branch-name
+        name: branch name follows CONTRIBUTING.md
+        entry: .github/scripts/check_conventions.py branch
+        language: python
+        pass_filenames: false
+        always_run: true
+        stages:
+          - pre-commit
+          - post-checkout
+      - id: commit-subject
+        name: commit subject follows CONTRIBUTING.md
+        entry: .github/scripts/check_conventions.py commit-msg
+        language: python
+        stages:
+          - commit-msg
