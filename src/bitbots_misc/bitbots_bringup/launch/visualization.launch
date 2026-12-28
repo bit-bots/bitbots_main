@@ -24,7 +24,7 @@
         <arg name="ipm" value="$(var ipm)" />
         <arg name="localization" value="static" />
         <arg name="game_controller" value="$(var game_controller)" />
-        <arg name="vision" value="false" />
+        <arg name="vision" value="none" />
         <arg name="ipm" value="false" />
     </include>
 

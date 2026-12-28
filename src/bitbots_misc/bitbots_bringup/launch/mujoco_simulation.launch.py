@@ -34,13 +34,36 @@ TEAMPLAYER_ARGS = [
     ("motion", "Whether the motion control system should be started", ""),
     ("path_planning", "Whether the path planning should be started", ""),
     ("teamcom", "Whether the team communication system should be started", ""),
-    ("vision", "Whether the vision system should be started", ""),
+    (
+        "vision",
+        "Select camera-based vision (real), fake 3D perception from simulator ground truth (fake_3d), "
+        "or disable vision (none)",
+        "",
+    ),
+    (
+        "fake_perception_fov_gated",
+        "Gate fake 3D detections by the robot camera frustum instead of publishing omniscient ground truth",
+        "",
+    ),
+    (
+        "fake_perception_max_range",
+        "Maximum range for fake 3D detections (zero disables the range limit)",
+        "",
+    ),
+    (
+        "fake_perception_noise_stddev",
+        "Standard deviation of additive Gaussian XY noise on fake 3D detections",
+        "",
+    ),
     ("whistle_detector", "Whether the whistle detector should be started", "false"),
     ("world_model", "Whether the world model should be started", ""),
     ("monitoring", "Whether the system monitor and udp bridge should be started", ""),
     ("record", "Whether the ros bag recording should be started", ""),
     ("tts", "Whether to speak", ""),
 ]
+
+
+VALID_VISION_MODES = ("real", "fake_3d", "none")
 
 
 def generate_domain_bridge_config(
@@ -136,8 +159,14 @@ def launch_setup(context):
     package_share = get_package_share_directory("bitbots_mujoco_sim")
     bridge_config_dir = Path(package_share) / "config" / "domain_bridges"
 
-    # An unset vision argument falls back to the teamplayer default, which enables the vision
-    camera_active = get_flag(context, "vision") is not False
+    # An unset vision argument falls back to the teamplayer default ("real")
+    vision_mode = (LaunchConfiguration("vision").perform(context) or "real").strip().lower()
+    if vision_mode not in VALID_VISION_MODES:
+        raise ValueError(f"Invalid vision mode '{vision_mode}'. Expected one of: {', '.join(VALID_VISION_MODES)}")
+
+    camera_active = vision_mode == "real"
+    bridge_ground_truth = vision_mode == "fake_3d"
+
     # Get teamplayer argument values - only pass if explicitly set (not empty)
     teamplayer_args = ["sim:=true", f"fieldname:={field_name}"]  # sim is always true for mujoco simulation
     for arg_name, _, _ in TEAMPLAYER_ARGS:
@@ -159,13 +188,29 @@ def launch_setup(context):
 
     actions = []
 
+    localization_mode = LaunchConfiguration("localization").perform(context).strip().lower()
+    if vision_mode == "fake_3d" and localization_mode in ("", "particle"):
+        actions.append(
+            LogInfo(
+                msg=(
+                    "WARNING: vision:=fake_3d does not publish field line detections required by "
+                    "particle-filter localization; pass localization:=fake unless testing localization without lines."
+                )
+            )
+        )
+
     sim_env = {}
     if use_web and camera_active and "MUJOCO_GL" not in os.environ:
         # The web viewer runs headless, so MuJoCo needs EGL instead of GLFW for camera rendering
         sim_env["MUJOCO_GL"] = "egl"
 
     actions.append(
-        LogInfo(msg=f"Starting MuJoCo simulation with {num_robots} robot(s) (camera_active={camera_active})"),
+        LogInfo(
+            msg=(
+                f"Starting MuJoCo simulation with {num_robots} robot(s) "
+                f"(vision={vision_mode}, camera_active={camera_active})"
+            )
+        ),
     )
     actions.append(
         Node(
@@ -191,6 +236,7 @@ def launch_setup(context):
             robot_domain,
             bridge_config_dir,
             camera_active=camera_active,
+            bridge_ground_truth=bridge_ground_truth,
         )
         actions.append(
             LogInfo(msg=f"Starting domain bridge for robot{robot_domain} (domain {robot_domain})"),

@@ -55,3 +55,12 @@ Test the complete software stack in simulation
 
   The fake localization assumes the robot starts on its own half and orients the map frame accordingly.
   The same arguments can be passed to ``mujoco_simulation.launch.py``, where the ground truth is bridged into each robot's domain.
+
+- Start simulator_teamplayer with *fake 3D perception* (skips camera rendering, ``bitbots_vision``, and ``bitbots_ipm`` and publishes 3D ball and robot detections directly from simulator ground truth):
+
+    .. code-block:: bash
+
+        ros2 launch bitbots_bringup simulator_teamplayer.launch vision:=fake_3d localization:=fake
+
+  Because ``vision:=fake_3d`` does not publish field line detections, combine it with ``localization:=fake`` unless testing without line-based localization.
+  Pass ``vision:=none`` to disable camera rendering and vision completely.

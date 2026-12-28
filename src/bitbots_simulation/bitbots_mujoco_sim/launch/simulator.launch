@@ -1,18 +1,29 @@
 <launch>
   <arg name="web" default="true" description="Use web-based mjviser viewer instead of the native MuJoCo viewer"/>
   <arg name="fake_localization" default="false" description="Publish the map frame from the ground truth instead of running the localization"/>
-  <arg name="camera_active" default="true" description="Whether to render and publish simulated RGB camera images"/>
+  <arg name="vision" default="real" description="Select camera-based vision (real), fake 3D perception from simulator ground truth (fake_3d), or disable vision (none)"/>
+  <arg name="fake_perception_fov_gated" default="true" description="Gate fake 3D detections by the robot camera frustum instead of publishing omniscient ground truth"/>
+  <arg name="fake_perception_max_range" default="0.0" description="Maximum range for fake 3D detections (zero disables the range limit)"/>
+  <arg name="fake_perception_noise_stddev" default="0.0" description="Standard deviation of additive Gaussian XY noise on fake 3D detections"/>
 
   <!-- The web viewer runs headless (no X server), so MuJoCo needs to render the cameras via EGL instead of GLFW -->
-  <set_env name="MUJOCO_GL" value="egl" if="$(eval '\'$(var web)\'.lower() in (\'true\', \'1\') and \'$(var camera_active)\'.lower() in (\'true\', \'1\') and \'$(env MUJOCO_GL __unset__)\' in (\'__unset__\', \'\')')"/>
+  <set_env name="MUJOCO_GL" value="egl" if="$(eval '\'$(var web)\'.lower() in (\'true\', \'1\') and \'$(var vision)\'.strip().lower() == \'real\' and \'$(env MUJOCO_GL __unset__)\' in (\'__unset__\', \'\')')"/>
 
   <node pkg="bitbots_mujoco_sim" exec="sim" name="sim_interface" output="screen">
     <param name="use_namespace" value="false"/>
     <param name="web" value="$(var web)" type="bool"/>
-    <param name="camera_active" value="$(var camera_active)" type="bool"/>
+    <param name="camera_active" value="$(eval '\'true\' if \'$(var vision)\'.strip().lower() == \'real\' else \'false\'')" type="bool"/>
   </node>
 
   <group if="$(var fake_localization)">
     <include file="$(find-pkg-share bitbots_mujoco_sim)/launch/fake_localization.launch"/>
+  </group>
+
+  <group if="$(eval '\'$(var vision)\'.strip().lower() == \'fake_3d\'')">
+    <include file="$(find-pkg-share bitbots_mujoco_sim)/launch/fake_perception.launch">
+      <arg name="fov_gated" value="$(var fake_perception_fov_gated)"/>
+      <arg name="max_range" value="$(var fake_perception_max_range)"/>
+      <arg name="noise_stddev" value="$(var fake_perception_noise_stddev)"/>
+    </include>
   </group>
 </launch>

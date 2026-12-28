@@ -4,22 +4,27 @@
     <arg name="behavior" default="true" description="Whether the behavior control system should be started" />
     <arg name="behavior_dsd_file" default="main.dsd" description="The behavior dsd file that should be used" />
     <arg name="game_controller" default="true" description="Whether the Gamecontroller module should be started" />
-    <arg name="ipm" default="true" description="Whether the inverse perspective mapping should be started"/>
     <arg name="localization" default="particle" description="Select particle-filter localization (particle), simulator-ground-truth localization (fake), or a static map frame (static)" />
     <arg name="motion" default="true" description="Whether the motion control system should be started" />
     <arg name="path_planning" default="true" description="Whether the path planning should be started"/>
     <arg name="teamcom" default="false" description="Whether the team communication system should be started" />
-    <arg name="vision" default="true" description="Whether the vision system should be started" />
+    <arg name="vision" default="real" description="Select camera-based vision (real), fake 3D perception from simulator ground truth (fake_3d), or disable vision (none)" />
+    <arg name="fake_perception_fov_gated" default="true" description="Gate fake 3D detections by the robot camera frustum instead of publishing omniscient ground truth"/>
+    <arg name="fake_perception_max_range" default="0.0" description="Maximum range for fake 3D detections (zero disables the range limit)"/>
+    <arg name="fake_perception_noise_stddev" default="0.0" description="Standard deviation of additive Gaussian XY noise on fake 3D detections"/>
+    <arg name="ipm" default="$(eval '\'false\' if \'$(var vision)\'.strip().lower() in (\'fake_3d\', \'none\') else \'true\'')" description="Whether the inverse perspective mapping should be started"/>
     <arg name="whistle_detector" default="false" description="Whether the whistle detector should be started" />
     <arg name="world_model" default="true" description="Whether the world model should be started"/>
     <arg name="rl_motion" default="true" description="Whether to use the RL motion system instead of the regular one" />
     <arg name="web" default="true" description="Use web-based mjviser viewer instead of the native MuJoCo viewer"/>
 
     <!-- load the general simulator -->
-    <include file="$(find-pkg-share bitbots_mujoco_sim)/launch/simulator.launch" >
-        <arg name="web" value="$(var web)" />
-        <arg name="camera_active" value="$(var vision)" />
-    </include>
+    <group>
+        <include file="$(find-pkg-share bitbots_mujoco_sim)/launch/simulator.launch" >
+            <arg name="web" value="$(var web)" />
+            <arg name="vision" value="$(eval '\'real\' if \'$(var vision)\'.strip().lower() == \'real\' else \'none\'')" />
+        </include>
+    </group>
 
     <!-- load teamplayer software stack -->
     <include file="$(find-pkg-share bitbots_bringup)/launch/teamplayer.launch">
@@ -34,6 +39,9 @@
         <arg name="path_planning" value="$(var path_planning)" />
         <arg name="teamcom" value="$(var teamcom)" />
         <arg name="vision" value="$(var vision)"/>
+        <arg name="fake_perception_fov_gated" value="$(var fake_perception_fov_gated)" />
+        <arg name="fake_perception_max_range" value="$(var fake_perception_max_range)" />
+        <arg name="fake_perception_noise_stddev" value="$(var fake_perception_noise_stddev)" />
         <arg name="whistle_detector" value="$(var whistle_detector)"/>
         <arg name="world_model" value="$(var world_model)"/>
         <arg name="rl_motion" value="$(var rl_motion)"/>

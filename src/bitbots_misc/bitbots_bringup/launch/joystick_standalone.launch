@@ -18,7 +18,7 @@
         <arg name="sim" value="$(var sim)" />
         <arg name="teamcom" value="false" />
         <arg name="tts" value="false" />
-        <arg name="vision" value="true" />
+        <arg name="vision" value="real" />
         <arg name="whistle_detector" value="false" />
         <arg name="world_model" value="true" />
     </include>
