@@ -21,6 +21,7 @@ from bitbots_msgs.msg import JointCommand
 from bitbots_msgs.srv import MoveBall, SimulatorPush
 from bitbots_mujoco_sim.camera import CAMERA_HEIGHT, CAMERA_WIDTH
 from bitbots_mujoco_sim.robot import Robot
+from bitbots_mujoco_sim.segmentation_vision import SegmentationVision
 from bitbots_mujoco_sim.world import generate_world_xml
 
 BALL_BODY_NAME = "ball"
@@ -58,6 +59,8 @@ class Simulation(Node):
         self.declare_parameter("imu_frame", "imu_frame")
         self.declare_parameter("camera_optical_frame", "zed_left_camera_optical_frame")
         self.declare_parameter("camera_active", True)
+        self.declare_parameter("segmentation_vision", False)
+        self.declare_parameter("segmentation_scale", 0.5)
 
         self.package_path = get_package_share_directory("bitbots_mujoco_sim")
         world_file = self.get_parameter("world_file").get_parameter_value().string_value
@@ -66,6 +69,10 @@ class Simulation(Node):
 
         self.use_namespace: bool = self.get_parameter("use_namespace").get_parameter_value().bool_value
         self.camera_active: bool = self.get_parameter("camera_active").get_parameter_value().bool_value
+        self.segmentation_vision_active: bool = (
+            self.get_parameter("segmentation_vision").get_parameter_value().bool_value
+        )
+        self.segmentation_scale: float = self.get_parameter("segmentation_scale").get_parameter_value().double_value
         self.imu_accelerometer_gaussian_stddev = (
             self.get_parameter("imu_accelerometer_gaussian_stddev").get_parameter_value().double_value
         )
@@ -119,6 +126,20 @@ class Simulation(Node):
         ]
 
         self._apply_home_keyframe()
+
+        self.segmentation_vision: SegmentationVision | None = (
+            SegmentationVision(
+                self,
+                self.model,
+                self.data,
+                robot_namespaces={robot_sim.robot.index: robot_sim.namespace for robot_sim in self.robots},
+                use_namespace=self.use_namespace,
+                camera_optical_frame_id=self.camera_optical_frame_id,
+                render_scale=self.segmentation_scale,
+            )
+            if self.segmentation_vision_active and self.robots
+            else None
+        )
 
         self.time = 0.0
         self.time_message = Time(seconds=0, nanoseconds=0).to_msg()
@@ -659,6 +680,9 @@ class Simulation(Node):
         if self.camera_renderer is not None:
             self.camera_renderer.close()
             self.camera_renderer = None
+        if self.segmentation_vision is not None:
+            self.segmentation_vision.close()
+            self.segmentation_vision = None
         return super().destroy_node()
 
     def _publish_robot_states(self) -> None:
@@ -700,6 +724,10 @@ class Simulation(Node):
     def _publish_cameras(self) -> None:
         for robot in self.robots:
             robot.publish_camera_event()
+            if self.segmentation_vision is not None:
+                self.segmentation_vision.publish_for_robot(
+                    robot.robot.index, robot.robot.camera.name, self.time_message
+                )
 
     def publish(self, executor: Callable[["RobotSimulation"], None]) -> None:
         for robot in self.robots:

@@ -36,8 +36,8 @@ TEAMPLAYER_ARGS = [
     ("teamcom", "Whether the team communication system should be started", ""),
     (
         "vision",
-        "Select camera-based vision (real), fake 3D perception from simulator ground truth (fake_3d), "
-        "or disable vision (none)",
+        "Select camera-based vision (real), in-process MuJoCo segmentation 2D vision (segmentation), "
+        "fake 3D perception from simulator ground truth (fake_3d), or disable vision (none)",
         "",
     ),
     (
@@ -63,7 +63,7 @@ TEAMPLAYER_ARGS = [
 ]
 
 
-VALID_VISION_MODES = ("real", "fake_3d", "none")
+VALID_VISION_MODES = ("real", "fake_3d", "segmentation", "none")
 
 
 def generate_domain_bridge_config(
@@ -72,6 +72,7 @@ def generate_domain_bridge_config(
     *,
     camera_active: bool = True,
     bridge_ground_truth: bool = False,
+    bridge_segmentation_vision: bool = False,
 ) -> Path:
     """Generate domain bridge config file for a single robot.
 
@@ -112,6 +113,14 @@ def generate_domain_bridge_config(
     ]
     if camera_active:
         sensor_topics.append(("zed/zed_node/rgb/image_rect_color", "sensor_msgs/msg/Image"))
+    if bridge_segmentation_vision:
+        sensor_topics.extend(
+            [
+                ("balls_in_image", "soccer_vision_2d_msgs/msg/BallArray"),
+                ("robots_in_image", "soccer_vision_2d_msgs/msg/RobotArray"),
+                ("line_mask_in_image", "sensor_msgs/msg/Image"),
+            ]
+        )
 
     for topic_suffix, msg_type in sensor_topics:
         src_topic = f"{namespace}/{topic_suffix}"
@@ -156,6 +165,7 @@ def launch_setup(context):
     field_name = LaunchConfiguration("fieldname").perform(context)
     use_web = bool(get_flag(context, "web"))
     start_teamplayer = bool(get_flag(context, "teamplayer"))
+    segmentation_scale = float(LaunchConfiguration("segmentation_scale").perform(context))
     package_share = get_package_share_directory("bitbots_mujoco_sim")
     bridge_config_dir = Path(package_share) / "config" / "domain_bridges"
 
@@ -165,6 +175,7 @@ def launch_setup(context):
         raise ValueError(f"Invalid vision mode '{vision_mode}'. Expected one of: {', '.join(VALID_VISION_MODES)}")
 
     camera_active = vision_mode == "real"
+    segmentation_vision = vision_mode == "segmentation"
     bridge_ground_truth = vision_mode == "fake_3d"
 
     # Get teamplayer argument values - only pass if explicitly set (not empty)
@@ -200,15 +211,16 @@ def launch_setup(context):
         )
 
     sim_env = {}
-    if use_web and camera_active and "MUJOCO_GL" not in os.environ:
-        # The web viewer runs headless, so MuJoCo needs EGL instead of GLFW for camera rendering
+    if use_web and (camera_active or segmentation_vision) and "MUJOCO_GL" not in os.environ:
+        # The web viewer runs headless, so MuJoCo needs EGL instead of GLFW for camera/segmentation rendering
         sim_env["MUJOCO_GL"] = "egl"
 
     actions.append(
         LogInfo(
             msg=(
                 f"Starting MuJoCo simulation with {num_robots} robot(s) "
-                f"(vision={vision_mode}, camera_active={camera_active})"
+                f"(vision={vision_mode}, camera_active={camera_active}, "
+                f"segmentation_vision={segmentation_vision})"
             )
         ),
     )
@@ -225,6 +237,8 @@ def launch_setup(context):
                     "world_file": str(world_file),
                     "web": use_web,
                     "camera_active": camera_active,
+                    "segmentation_vision": segmentation_vision,
+                    "segmentation_scale": segmentation_scale,
                 }
             ],
         ),
@@ -237,6 +251,7 @@ def launch_setup(context):
             bridge_config_dir,
             camera_active=camera_active,
             bridge_ground_truth=bridge_ground_truth,
+            bridge_segmentation_vision=segmentation_vision,
         )
         actions.append(
             LogInfo(msg=f"Starting domain bridge for robot{robot_domain} (domain {robot_domain})"),
@@ -321,6 +336,11 @@ def generate_launch_description():
             "web",
             default_value="true",
             description="Use web-based mjviser viewer instead of the native MuJoCo viewer",
+        ),
+        DeclareLaunchArgument(
+            "segmentation_scale",
+            default_value="0.5",
+            description="Resolution scale factor in (0, 1] for MuJoCo segmentation rendering when vision:=segmentation",
         ),
     ]
 

@@ -61,6 +61,10 @@ LARGE_GOAL_HEIGHT = 1.80
 LARGE_GOAL_WIDTH_THRESHOLD = 2.20
 GOAL_POST_RADIUS = 0.05
 
+# MuJoCo geom group of the semi-transparent goal nets. It is visible by default and not used by
+# other geoms, so that renderers which ignore transparency can hide the nets.
+GOAL_NET_GEOM_GROUP = 1
+
 
 @dataclass(frozen=True)
 class FieldConfig:
@@ -280,6 +284,7 @@ def build_goal_body_elements(
                 "size": f"{half_w} 0.005 {half_h}",
                 "pos": f"0 {-goal_depth} {half_h}",
                 "rgba": "1 1 1 0.3",
+                "group": f"{GOAL_NET_GEOM_GROUP}",
             },
         )
         ET.SubElement(
@@ -290,6 +295,7 @@ def build_goal_body_elements(
                 "size": f"0.005 {half_d} {half_h}",
                 "pos": f"{half_w} {-half_d} {half_h}",
                 "rgba": "1 1 1 0.3",
+                "group": f"{GOAL_NET_GEOM_GROUP}",
             },
         )
         ET.SubElement(
@@ -300,6 +306,7 @@ def build_goal_body_elements(
                 "size": f"0.005 {half_d} {half_h}",
                 "pos": f"{-half_w} {-half_d} {half_h}",
                 "rgba": "1 1 1 0.3",
+                "group": f"{GOAL_NET_GEOM_GROUP}",
             },
         )
         ET.SubElement(
@@ -310,6 +317,7 @@ def build_goal_body_elements(
                 "size": f"{half_w} {half_d} 0.005",
                 "pos": f"0 {-half_d} {goal_height}",
                 "rgba": "1 1 1 0.3",
+                "group": f"{GOAL_NET_GEOM_GROUP}",
             },
         )
         bodies.append(body)

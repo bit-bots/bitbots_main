@@ -56,6 +56,14 @@ Test the complete software stack in simulation
   The fake localization assumes the robot starts on its own half and orients the map frame accordingly.
   The same arguments can be passed to ``mujoco_simulation.launch.py``, where the ground truth is bridged into each robot's domain.
 
+- Start the simulation with *segmentation-rendered 2D vision* (runs MuJoCo's built-in segmentation renderer inside ``sim_interface`` to publish pixel-exact occluded 2D ball, robot, and field-line detections without RGB camera transfer or neural-network vision, while keeping IPM and particle-filter localization active):
+
+    .. code-block:: bash
+
+        ros2 launch bitbots_bringup mujoco_simulation.launch.py vision:=segmentation
+
+  Use ``segmentation_scale`` to trade off segmentation render resolution against speed; output bounding boxes and line masks are always scaled to match ``CameraInfo``.
+
 - Start simulator_teamplayer with *fake 3D perception* (skips camera rendering, ``bitbots_vision``, and ``bitbots_ipm`` and publishes 3D ball and robot detections directly from simulator ground truth):
 
     .. code-block:: bash
