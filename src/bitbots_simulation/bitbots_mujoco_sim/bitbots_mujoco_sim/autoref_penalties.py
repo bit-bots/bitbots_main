@@ -43,6 +43,24 @@ BALL_HOLDING_GOALKEEPER_LIMIT_S = 10.0
 BALL_HOLDING_COVERAGE_RATIO = 0.5
 BALL_STUCK_BETWEEN_LEGS_MARGIN_M = 0.05
 
+# Pushing (§ 12.5.10) rule limits and contact/kinematic thresholds.
+PUSH_SUSTAINED_LIMIT_S = 5.0
+PUSH_CONTACT_DEBOUNCE_S = 0.3
+PUSH_DESTABILIZE_FORCE_N = 25.0
+PUSH_DESTABILIZE_WATCH_S = 0.8
+PUSH_DESTABILIZE_MIN_TILT_RAD = 0.50
+PUSH_DESTABILIZE_TILT_DELTA_RAD = 0.25
+PUSH_STATIONARY_SPEED_MPS = 0.04
+PUSH_STATIONARY_YAW_RATE_RADPS = 0.15
+PUSH_KICK_BALL_RANGE_M = 0.40
+PUSH_KICK_LEG_SPEED_RADPS = 0.8
+PUSH_KICK_MAX_SPEED_MPS = 0.15
+PUSH_FRONT_COS_THRESHOLD = 0.5  # ~60 degrees half-angle cone
+PUSH_FRONT_SPEED_RATIO = 2.0
+PUSH_FRONT_SPEED_DIFF_MPS = 0.10
+PUSH_VICTIM_PROTECTION_S = 1.0
+PUSH_BALL_MOVED_RADIUS_FACTOR = 2.0
+
 
 class SimAutorefFeatures(IntFlag):
     """Toggleable simulator-side penalty detectors complementing game_controller.Features."""
@@ -248,6 +266,29 @@ class _FallEpisode:
     disturbed_during_attempt: bool = False
 
 
+@dataclass
+class _PushEpisode:
+    """Tracks a single opponent-pair contact episode for pushing detection (§ 12.5.10)."""
+
+    ball_pos_at_start: tuple[float, float, float]
+    offender: tuple[Side, int] | None = None
+    victim: tuple[Side, int] | None = None
+    victim_initial_tilt: float = 0.0
+    contact_time: float = 0.0
+    gap_time: float = 0.0
+    peak_force: float = 0.0
+    destabilize_watch_remaining: float = 0.0
+
+
+@dataclass(frozen=True)
+class _PushingOffense:
+    """Metadata for a detected pushing offense (location of the offending robot)."""
+
+    offender: tuple[Side, int]
+    x: float
+    y: float
+
+
 class PenaltyDetectorManager:
     """Coordinates toggleable simulator-side penalty detectors on each autoref tick."""
 
@@ -271,6 +312,9 @@ class PenaltyDetectorManager:
         self._goal_contact_gap: dict[tuple[Side, int], float] = {}
         # Ball Holding (§ 12.5.7) per-player leaky-bucket hold timer.
         self._ball_hold_time: dict[tuple[Side, int], float] = {}
+        # Pushing (§ 12.5.10) per-pair contact episodes and victim protection timers.
+        self._push_episodes: dict[tuple[tuple[Side, int], tuple[Side, int]], _PushEpisode] = {}
+        self._push_protected_remaining: dict[tuple[Side, int], float] = {}
 
     def _log_debug(self, message: str) -> None:
         if self._logger is not None:
@@ -306,6 +350,9 @@ class PenaltyDetectorManager:
             self._goal_contact_gap.clear()
         if disabled & SimAutorefFeatures.PENALIZE_BALL_HOLDING:
             self._ball_hold_time.clear()
+        if disabled & SimAutorefFeatures.PENALIZE_PUSHING:
+            self._push_episodes.clear()
+            self._push_protected_remaining.clear()
 
     def _clear_incapable_state(self, key: tuple[Side, int]) -> None:
         self._inactivity_time.pop(key, None)
@@ -680,6 +727,226 @@ class PenaltyDetectorManager:
                 else:
                     self._ball_hold_time[key] = remaining
 
+    def _is_push_exempt(
+        self,
+        key: tuple[Side, int],
+        state: RobotPhysicalState,
+        ball_pos: tuple[float, float, float],
+    ) -> bool:
+        """Return whether a robot is exempt from being called as the pushing offender (§ 12.5.10)."""
+        if self.is_fallen(key) or self._push_protected_remaining.get(key, 0.0) > 0.0:
+            return True
+        if state.horizontal_speed < PUSH_STATIONARY_SPEED_MPS and abs(state.yaw_rate) < PUSH_STATIONARY_YAW_RATE_RADPS:
+            return True
+        ball_dist = math.hypot(ball_pos[0] - state.x, ball_pos[1] - state.y)
+        return (
+            ball_dist <= PUSH_KICK_BALL_RANGE_M
+            and state.leg_joint_speed >= PUSH_KICK_LEG_SPEED_RADPS
+            and state.horizontal_speed < PUSH_KICK_MAX_SPEED_MPS
+        )
+
+    def _identify_push_offender(
+        self,
+        p1: tuple[Side, int],
+        s1: RobotPhysicalState,
+        p2: tuple[Side, int],
+        s2: RobotPhysicalState,
+        ball_pos: tuple[float, float, float],
+    ) -> tuple[tuple[Side, int] | None, tuple[Side, int] | None]:
+        """Classify (offender, victim) for an opponent contact pair under § 12.5.10."""
+        exempt1 = self._is_push_exempt(p1, s1, ball_pos)
+        exempt2 = self._is_push_exempt(p2, s2, ball_pos)
+        if exempt1 and exempt2:
+            return None, None
+
+        dx = s2.x - s1.x
+        dy = s2.y - s1.y
+        dist = math.hypot(dx, dy)
+        ux, uy = (dx / dist, dy / dist) if dist > 1e-6 else (1.0, 0.0)
+
+        fwd1_x, fwd1_y = math.cos(s1.yaw), math.sin(s1.yaw)
+        fwd2_x, fwd2_y = math.cos(s2.yaw), math.sin(s2.yaw)
+        facing1 = fwd1_x * ux + fwd1_y * uy
+        facing2 = -(fwd2_x * ux + fwd2_y * uy)
+        close1 = max(0.0, s1.vx * ux + s1.vy * uy)
+        close2 = max(0.0, -(s2.vx * ux + s2.vy * uy))
+
+        if facing1 >= PUSH_FRONT_COS_THRESHOLD and facing2 >= PUSH_FRONT_COS_THRESHOLD:
+            # Front-to-front contact only counts as pushing when one robot moves into a stationary
+            # opponent or closes significantly faster than the other.
+            if exempt1 and not exempt2 and close2 >= PUSH_STATIONARY_SPEED_MPS:
+                return p2, p1
+            if exempt2 and not exempt1 and close1 >= PUSH_STATIONARY_SPEED_MPS:
+                return p1, p2
+            if (
+                not exempt1
+                and close1 >= close2 * PUSH_FRONT_SPEED_RATIO
+                and close1 - close2 >= PUSH_FRONT_SPEED_DIFF_MPS
+            ):
+                return p1, p2
+            if (
+                not exempt2
+                and close2 >= close1 * PUSH_FRONT_SPEED_RATIO
+                and close2 - close1 >= PUSH_FRONT_SPEED_DIFF_MPS
+            ):
+                return p2, p1
+            return None, None
+
+        if exempt1:
+            return p2, p1
+        if exempt2:
+            return p1, p2
+        if close1 > close2 + 0.02:
+            return p1, p2
+        if close2 > close1 + 0.02:
+            return p2, p1
+        if facing1 > facing2 + 0.1:
+            return p1, p2
+        if facing2 > facing1 + 0.1:
+            return p2, p1
+        return None, None
+
+    def _is_victim_destabilized(self, episode: _PushEpisode, victim_state: RobotPhysicalState) -> bool:
+        victim = episode.victim
+        if victim is None:
+            return False
+        if self.is_fallen(victim) or victim_state.is_fallen:
+            return True
+        return (
+            victim_state.tilt_angle >= PUSH_DESTABILIZE_MIN_TILT_RAD
+            and victim_state.tilt_angle - episode.victim_initial_tilt >= PUSH_DESTABILIZE_TILT_DELTA_RAD
+        )
+
+    def _decay_push_protection(self, dt: float) -> None:
+        expired = []
+        for key, remaining in self._push_protected_remaining.items():
+            new_rem = remaining - dt
+            if new_rem <= 0.0:
+                expired.append(key)
+            else:
+                self._push_protected_remaining[key] = new_rem
+        for key in expired:
+            self._push_protected_remaining.pop(key, None)
+
+    def _check_pushing(
+        self,
+        dt: float,
+        autoref: Autoref,
+        snapshot: GameStateSnapshot,
+        ball_pos: tuple[float, float, float],
+        robot_states: dict[tuple[Side, int], RobotPhysicalState],
+        contacts: StepContacts,
+        commands: list[Command],
+    ) -> list[_PushingOffense]:
+        """Enforce § 12.5.10: forceful destabilizing contact or sustained opponent contact."""
+        if snapshot.stopped or snapshot.state not in ("READY", "PLAYING"):
+            if snapshot.state not in ("READY", "SET", "PLAYING"):
+                self._push_episodes.clear()
+                self._push_protected_remaining.clear()
+            return []
+
+        self._decay_push_protection(dt)
+        penalized = self._penalized_players(snapshot)
+        offenses: list[_PushingOffense] = []
+
+        # Create or update episodes for active opponent contact pairs.
+        for pair, force in contacts.opponent_contacts.items():
+            p1, p2 = pair
+            if p1 in penalized or p2 in penalized:
+                self._push_episodes.pop(pair, None)
+                continue
+            s1 = robot_states.get(p1)
+            s2 = robot_states.get(p2)
+            if s1 is None or s2 is None:
+                continue
+
+            episode = self._push_episodes.get(pair)
+            if episode is None:
+                episode = _PushEpisode(ball_pos_at_start=ball_pos)
+                self._push_episodes[pair] = episode
+
+            episode.gap_time = 0.0
+            episode.peak_force = max(episode.peak_force, force)
+
+            if episode.offender is None:
+                offender, victim = self._identify_push_offender(p1, s1, p2, s2, ball_pos)
+                if offender is not None and victim is not None:
+                    episode.offender = offender
+                    episode.victim = victim
+                    episode.victim_initial_tilt = robot_states[victim].tilt_angle
+                    self._log_debug(
+                        f"[Autoref] Observed pushing contact: {_player_label(offender)} -> "
+                        f"{_player_label(victim)} (force={force:.1f} N)"
+                    )
+
+            if episode.offender is not None:
+                episode.contact_time += dt
+                if episode.peak_force >= PUSH_DESTABILIZE_FORCE_N:
+                    episode.destabilize_watch_remaining = PUSH_DESTABILIZE_WATCH_S
+
+        # Update gap / destabilize watch timers and evaluate triggers across all active episodes.
+        completed_pairs: list[tuple[tuple[Side, int], tuple[Side, int]]] = []
+        for pair, episode in list(self._push_episodes.items()):
+            p1, p2 = pair
+            if p1 in penalized or p2 in penalized or p1 not in robot_states or p2 not in robot_states:
+                completed_pairs.append(pair)
+                continue
+
+            in_contact = pair in contacts.opponent_contacts
+            if not in_contact:
+                episode.gap_time += dt
+                if episode.destabilize_watch_remaining > 0.0:
+                    episode.destabilize_watch_remaining = max(0.0, episode.destabilize_watch_remaining - dt)
+                if episode.gap_time >= PUSH_CONTACT_DEBOUNCE_S:
+                    episode.contact_time = 0.0
+
+            offender = episode.offender
+            victim = episode.victim
+            trigger_reason: str | None = None
+            if offender is not None and victim is not None and self._push_protected_remaining.get(offender, 0.0) <= 0.0:
+                victim_state = robot_states[victim]
+                if episode.peak_force >= PUSH_DESTABILIZE_FORCE_N and self._is_victim_destabilized(
+                    episode, victim_state
+                ):
+                    trigger_reason = (
+                        f"destabilized {_player_label(victim)} (peak_force={episode.peak_force:.1f} N, "
+                        f"victim_tilt={victim_state.tilt_angle:.2f} rad)"
+                    )
+                elif episode.contact_time >= PUSH_SUSTAINED_LIMIT_S:
+                    trigger_reason = f"sustained contact with {_player_label(victim)} for {episode.contact_time:.1f}s"
+
+            if trigger_reason is not None and offender is not None and victim is not None:
+                if self._apply_penalty(autoref, offender, PenaltyCall.PUSHING, trigger_reason):
+                    offender_state = robot_states[offender]
+                    offenses.append(_PushingOffense(offender=offender, x=offender_state.x, y=offender_state.y))
+                    # Protect the victim from being simultaneously penalized for the same pushing incident.
+                    self._push_protected_remaining[victim] = PUSH_VICTIM_PROTECTION_S
+                    penalized.add(offender)
+                    ball_shift = math.hypot(
+                        ball_pos[0] - episode.ball_pos_at_start[0],
+                        ball_pos[1] - episode.ball_pos_at_start[1],
+                    )
+                    if ball_shift > PUSH_BALL_MOVED_RADIUS_FACTOR * self.field.ball_radius:
+                        commands.append(
+                            Command.PlaceBall(
+                                x=episode.ball_pos_at_start[0],
+                                y=episode.ball_pos_at_start[1],
+                                z=max(episode.ball_pos_at_start[2], self.field.ball_radius),
+                            )
+                        )
+                completed_pairs.append(pair)
+            elif (
+                not in_contact
+                and episode.gap_time >= PUSH_CONTACT_DEBOUNCE_S
+                and episode.destabilize_watch_remaining <= 0.0
+            ):
+                completed_pairs.append(pair)
+
+        for pair in completed_pairs:
+            self._push_episodes.pop(pair, None)
+
+        return offenses
+
     def _update_fall_tracking(self, dt: float, states: dict[tuple[Side, int], RobotPhysicalState]) -> None:
         """Track fallen state and post-fall get-up grace windows for every present robot."""
         for key, state in states.items():
@@ -759,4 +1026,6 @@ class PenaltyDetectorManager:
             self._check_playing_with_arms_hands(autoref, snapshot, robot_states, contacts, commands)
         if self._features & SimAutorefFeatures.PENALIZE_BALL_HOLDING:
             self._check_ball_holding(dt, autoref, snapshot, ball_pos, robot_states, contacts, commands)
+        if self._features & SimAutorefFeatures.PENALIZE_PUSHING:
+            self._check_pushing(dt, autoref, snapshot, ball_pos, robot_states, contacts, commands)
         return commands

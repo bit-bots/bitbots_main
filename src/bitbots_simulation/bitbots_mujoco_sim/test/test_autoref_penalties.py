@@ -9,6 +9,7 @@ from bitbots_mujoco_sim.autoref_penalties import (
     RobotPhysicalState,
     SimAutorefFeatures,
     StepContacts,
+    canonical_player_pair,
     circle_polygon_intersection_area,
     classify_body_part,
     convex_hull_2d,
@@ -544,3 +545,104 @@ def test_ball_holding_quick_release_hysteresis_and_exemptions():
     for _ in range(80):
         manager.update(0.1, autoref, autoref.snapshot(), (2.0, 0.0, 0.07), stuck_state, leg_contacts)
     assert not _has_penalty(autoref, Side.AWAY, 3, "BALL_HOLDING")
+
+
+def test_pushing_forceful_destabilization_and_ball_replacement():
+    dims = _kid_field()
+    autoref = Autoref(dims)
+    _enter_playing(autoref)
+    manager = PenaltyDetectorManager(dims, features=SimAutorefFeatures.PENALIZE_PUSHING)
+
+    home_p = (Side.HOME, 2)
+    away_p = (Side.AWAY, 2)
+    pair = canonical_player_pair(home_p, away_p)
+    ball_start = (0.0, 0.2, 0.07)
+
+    # HOME #2 runs into the back of stationary AWAY #2 with high force.
+    states_hit = {
+        home_p: _make_state(side=Side.HOME, player=2, x=-0.3, y=0.0, yaw=0.0, vx=0.25),
+        away_p: _make_state(side=Side.AWAY, player=2, x=0.0, y=0.0, yaw=0.0, vx=0.0, tilt_angle=0.05),
+    }
+    cmds = manager.update(
+        0.1, autoref, autoref.snapshot(), ball_start, states_hit, StepContacts(opponent_contacts={pair: 40.0})
+    )
+    assert cmds == []
+    assert not _has_penalty(autoref, Side.HOME, 2, "PUSHING")
+
+    # Even after contact separates, victim destabilizes 0.2s later and the ball was knocked away ->
+    # penalize HOME #2 (not AWAY #2) and replace ball to where it was at the infraction start.
+    states_fall = {
+        home_p: _make_state(side=Side.HOME, player=2, x=-0.25, y=0.0, yaw=0.0, vx=0.10),
+        away_p: _make_state(side=Side.AWAY, player=2, x=0.1, y=0.0, yaw=0.0, vx=0.15, tilt_angle=0.65),
+    }
+    ball_moved = (0.8, 0.5, 0.07)
+    cmds = manager.update(0.1, autoref, autoref.snapshot(), ball_moved, states_fall, StepContacts())
+    assert _has_penalty(autoref, Side.HOME, 2, "PUSHING")
+    assert not _has_penalty(autoref, Side.AWAY, 2, "PUSHING")
+    assert len(cmds) == 1
+    assert cmds[0].x == pytest.approx(0.0)
+    assert cmds[0].y == pytest.approx(0.2)
+
+
+def test_pushing_sustained_minimal_force_and_front_to_front_rules():
+    dims = _kid_field()
+    autoref = Autoref(dims)
+    _enter_playing(autoref)
+    manager = PenaltyDetectorManager(dims, features=SimAutorefFeatures.PENALIZE_PUSHING)
+
+    home_p = (Side.HOME, 2)
+    away_p = (Side.AWAY, 2)
+    pair = canonical_player_pair(home_p, away_p)
+    ball = (2.0, 2.0, 0.07)
+
+    # Balanced front-to-front contact between two equally moving robots is NOT pushing.
+    balanced_front = {
+        home_p: _make_state(side=Side.HOME, player=2, x=-0.15, y=0.0, yaw=0.0, vx=0.10),
+        away_p: _make_state(side=Side.AWAY, player=2, x=0.15, y=0.0, yaw=math.pi, vx=-0.10),
+    }
+    light_contact = StepContacts(opponent_contacts={pair: 5.0})
+    for _ in range(70):
+        manager.update(0.1, autoref, autoref.snapshot(), ball, balanced_front, light_contact)
+    assert not _has_penalty(autoref, Side.HOME, 2, "PUSHING")
+    assert not _has_penalty(autoref, Side.AWAY, 2, "PUSHING")
+
+    # Separate cleanly to end episode.
+    for _ in range(5):
+        manager.update(0.1, autoref, autoref.snapshot(), ball, balanced_front, StepContacts())
+
+    # Sustained minimal-force pushing by HOME #2 into stationary AWAY #2 for > 5s triggers PUSHING on HOME #2 only.
+    pushing_stationary = {
+        home_p: _make_state(side=Side.HOME, player=2, x=-0.15, y=0.0, yaw=0.0, vx=0.08),
+        away_p: _make_state(side=Side.AWAY, player=2, x=0.15, y=0.0, yaw=math.pi, vx=0.0),
+    }
+    for _ in range(45):
+        manager.update(0.1, autoref, autoref.snapshot(), ball, pushing_stationary, light_contact)
+    assert not _has_penalty(autoref, Side.HOME, 2, "PUSHING")
+    for _ in range(10):
+        manager.update(0.1, autoref, autoref.snapshot(), ball, pushing_stationary, light_contact)
+    assert _has_penalty(autoref, Side.HOME, 2, "PUSHING")
+    assert not _has_penalty(autoref, Side.AWAY, 2, "PUSHING")
+
+
+def test_pushing_kicking_robot_and_stationary_exemptions():
+    dims = _kid_field()
+    autoref = Autoref(dims)
+    _enter_playing(autoref)
+    manager = PenaltyDetectorManager(dims, features=SimAutorefFeatures.PENALIZE_PUSHING)
+
+    home_p = (Side.HOME, 3)
+    away_p = (Side.AWAY, 3)
+    pair = canonical_player_pair(home_p, away_p)
+    ball = (0.15, 0.0, 0.07)
+
+    # HOME #3 is kicking a nearby ball while stationary AWAY #3 stands beside it -> neither is penalized.
+    kicking_states = {
+        home_p: _make_state(side=Side.HOME, player=3, x=0.0, y=0.0, yaw=0.0, vx=0.05, leg_joint_speed=1.5),
+        away_p: _make_state(side=Side.AWAY, player=3, x=0.25, y=0.1, yaw=math.pi, vx=0.0, tilt_angle=0.05),
+    }
+    for _ in range(60):
+        manager.update(
+            0.1, autoref, autoref.snapshot(), ball, kicking_states, StepContacts(opponent_contacts={pair: 35.0})
+        )
+    assert not _has_penalty(autoref, Side.HOME, 3, "PUSHING")
+    assert not _has_penalty(autoref, Side.AWAY, 3, "PUSHING")
