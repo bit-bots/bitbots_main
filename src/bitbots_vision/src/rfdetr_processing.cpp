@@ -6,32 +6,112 @@
 
 namespace bitbots_vision::processing {
 
+namespace {
+
+/// Fixed point representation of the weights for the interpolation
+constexpr int kOne = 2048;
+
+/// Two neighboring source pixels, and the weight of the second one
+struct SourcePosition {
+  int first;
+  int second;
+  int weight;
+};
+
+std::vector<SourcePosition> source_positions(int source_size, int target_size) {
+  std::vector<SourcePosition> positions;
+  positions.reserve(static_cast<size_t>(target_size));
+  const int unit = 2 * target_size;  // Positions are multiples of 1 / unit pixels
+  for (int target = 0; target < target_size; ++target) {
+    const int position = (2 * target + 1) * source_size - target_size;
+    const int first = position / unit;
+    if (position < 0) {
+      positions.push_back({0, 0, 0});
+    } else if (first + 1 >= source_size) {
+      positions.push_back({source_size - 1, source_size - 1, 0});
+    } else {
+      positions.push_back({first, first + 1, (position % unit * kOne + target_size) / unit});
+    }
+  }
+  return positions;
+}
+
+}  // namespace
+
+void resize_bilinear(const ImageView& image, int size, cv::Mat& result) {
+  CV_Assert(image.valid() && size > 0);
+  const int channels = image.channels();
+  result.create(size, size, CV_8UC(channels));
+  const auto columns = source_positions(image.width, size);
+  const auto lines = source_positions(image.height, size);
+  for (int y = 0; y < size; ++y) {
+    const SourcePosition& line = lines[static_cast<size_t>(y)];
+    const uint8_t* line0 = image.data + static_cast<size_t>(line.first) * image.step;
+    const uint8_t* line1 = image.data + static_cast<size_t>(line.second) * image.step;
+    uint8_t* out = result.ptr<uint8_t>(y);
+    for (const SourcePosition& column : columns) {
+      const int x0 = column.first * channels;
+      const int x1 = column.second * channels;
+      for (int c = 0; c < channels; ++c) {
+        const int value0 = line0[x0 + c] * (kOne - column.weight) + line0[x1 + c] * column.weight;
+        const int value1 = line1[x0 + c] * (kOne - column.weight) + line1[x1 + c] * column.weight;
+        const int sum = (((kOne - line.weight) * (value0 >> 4)) >> 16) + ((line.weight * (value1 >> 4)) >> 16);
+        *out++ = static_cast<uint8_t>((sum + 2) >> 2);
+      }
+    }
+  }
+}
+
 // ---------------------------------------------------------------------------
-// preprocess_image_rfdetr
+// PatchPreprocessor
 // ---------------------------------------------------------------------------
 
-std::vector<float> preprocess_image_rfdetr(const cv::Mat& bgr, int net_h, int net_w) {
-  // ImageNet normalization constants, matching demo.py.
+PatchPreprocessor::PatchPreprocessor(int image_size, int patch_size, int windows)
+    : image_size_(image_size), patch_size_(patch_size), windows_(windows) {
+  // ImageNet normalization constants of the RGB channels
   static constexpr float kMean[3] = {0.485f, 0.456f, 0.406f};
   static constexpr float kStd[3] = {0.229f, 0.224f, 0.225f};
+  CV_Assert(patch_size > 0 && windows > 0 && image_size % (patch_size * windows) == 0);
 
-  cv::Mat resized;
-  cv::resize(bgr, resized, cv::Size(net_w, net_h));
-
-  cv::Mat rgb_float;
-  cv::cvtColor(resized, rgb_float, cv::COLOR_BGR2RGB);
-  rgb_float.convertTo(rgb_float, CV_32FC3, 1.0 / 255.0);
-
-  std::vector<cv::Mat> channels(3);
-  cv::split(rgb_float, channels);
-
-  std::vector<float> tensor(3 * net_h * net_w);
-  for (int c = 0; c < 3; ++c) {
-    channels[c] = (channels[c] - kMean[c]) / kStd[c];
-    std::memcpy(tensor.data() + c * net_h * net_w, channels[c].data,
-                static_cast<size_t>(net_h * net_w) * sizeof(float));
+  for (int channel = 0; channel < 3; ++channel) {
+    cv::Mat values(1, 256, CV_32FC1);
+    for (int i = 0; i < 256; ++i) {
+      values.at<float>(i) = (static_cast<float>(i) / 255.0f - kMean[channel]) / kStd[channel];
+    }
+    cv::Mat half;
+    values.convertTo(half, CV_16F);
+    std::memcpy(lookup_[channel].data(), half.data, sizeof(lookup_[channel]));
   }
-  return tensor;
+}
+
+void PatchPreprocessor::write_patches(const ImageView& image, uint16_t* rows) {
+  CV_Assert(image.valid());
+  const int channels = image.channels();
+  resize_bilinear(image, image_size_, resized_);
+  const int red = image.red_first() ? 0 : 2;
+  const int blue = 2 - red;
+
+  const int window_patches = image_size_ / patch_size_ / windows_;
+  const int line_values = patch_size_ * 3;
+  uint16_t* out = rows;
+  for (int window = 0; window < windows_ * windows_; ++window) {
+    out += patch_size_ * line_values;  // Class token
+    const int window_y = window / windows_ * window_patches;
+    const int window_x = window % windows_ * window_patches;
+    for (int patch = 0; patch < window_patches * window_patches; ++patch) {
+      const int y = (window_y + patch / window_patches) * patch_size_;
+      const int x = (window_x + patch % window_patches) * patch_size_;
+      for (int line = 0; line < patch_size_; ++line) {
+        const uint8_t* in = resized_.ptr<uint8_t>(y + line) + x * channels;
+        for (int i = 0; i < line_values; i += 3, in += channels) {
+          out[i] = lookup_[0][in[red]];
+          out[i + 1] = lookup_[1][in[1]];
+          out[i + 2] = lookup_[2][in[blue]];
+        }
+        out += line_values;
+      }
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -55,10 +135,8 @@ std::unordered_map<std::string, std::vector<Candidate>> postprocess_detections_r
     float sum_exp = 0.f;
     int best_class = 0;
     float best_exp = -1.f;
-    std::vector<float> exps(static_cast<size_t>(num_classes));
     for (int64_t c = 0; c < num_classes; ++c) {
       const float e = std::exp(logit_row[c] - max_logit);
-      exps[static_cast<size_t>(c)] = e;
       sum_exp += e;
       if (e > best_exp) {
         best_exp = e;
@@ -127,68 +205,6 @@ void suppress_candidates(cv::Mat& mask, const std::vector<Candidate>& candidates
       cv::rectangle(mask, box, cv::Scalar(0), cv::FILLED);
     }
   }
-}
-
-// ---------------------------------------------------------------------------
-// Model I/O shape contract
-// ---------------------------------------------------------------------------
-
-namespace {
-
-/// Marks an expected dimension that may take any positive value.
-constexpr int64_t kAnyDim = -1;
-
-std::string shape_to_string(const std::vector<int64_t>& shape) {
-  std::string out = "[";
-  for (size_t i = 0; i < shape.size(); ++i) {
-    out += (i > 0 ? ", " : "") + std::to_string(shape[i]);
-  }
-  return out + "]";
-}
-
-/// Whether `shape` has the rank of `expected` and agrees with it on every
-/// dimension that is fixed in both. Dynamic (negative) dimensions of `shape`
-/// match anything; zero-sized dimensions never match.
-bool shape_matches(const std::vector<int64_t>& shape, const std::vector<int64_t>& expected) {
-  if (shape.size() != expected.size()) {
-    return false;
-  }
-  for (size_t i = 0; i < shape.size(); ++i) {
-    if (shape[i] < 0) {
-      continue;
-    }
-    if (shape[i] == 0 || (expected[i] != kAnyDim && shape[i] != expected[i])) {
-      return false;
-    }
-  }
-  return true;
-}
-
-}  // namespace
-
-std::optional<std::string> check_input_shape(const std::vector<int64_t>& input) {
-  if (!shape_matches(input, {1, 3, kAnyDim, kAnyDim})) {
-    return "input must have shape [1, 3, H, W], got " + shape_to_string(input);
-  }
-  return std::nullopt;
-}
-
-std::optional<std::string> check_detection_output_shapes(const std::vector<int64_t>& dets,
-                                                         const std::vector<int64_t>& labels) {
-  const bool valid = shape_matches(dets, {1, kAnyDim, 4}) && shape_matches(labels, {1, kAnyDim, kAnyDim}) &&
-                     (dets[1] < 0 || labels[1] < 0 || dets[1] == labels[1]);
-  if (!valid) {
-    return "detection outputs must have shapes dets [1, N, 4] and labels [1, N, C], got dets " + shape_to_string(dets) +
-           " and labels " + shape_to_string(labels);
-  }
-  return std::nullopt;
-}
-
-std::optional<std::string> check_line_mask_output_shape(const std::vector<int64_t>& line_mask) {
-  if (!shape_matches(line_mask, {1, 1, kAnyDim, kAnyDim})) {
-    return "line_mask output must have shape [1, 1, H, W], got " + shape_to_string(line_mask);
-  }
-  return std::nullopt;
 }
 
 }  // namespace bitbots_vision::processing
