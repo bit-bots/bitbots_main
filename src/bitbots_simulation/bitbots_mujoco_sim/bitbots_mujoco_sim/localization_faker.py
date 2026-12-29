@@ -2,6 +2,7 @@ import numpy as np
 import rclpy
 import tf2_ros
 from bitbots_tf_buffer import Buffer
+from game_controller_hsl_interfaces.msg import GameState
 from geometry_msgs.msg import Pose, PoseStamped, PoseWithCovarianceStamped, TransformStamped
 from rclpy.duration import Duration
 from rclpy.executors import ExternalShutdownException
@@ -108,11 +109,23 @@ class LocalizationFaker(Node):
         self.base_frame = self.declare_parameter("base_frame", "base_link").value
 
         self.flip_side: bool | None = None
+        self._last_first_half: bool | None = None
 
         self.tf_buffer = Buffer(Duration(seconds=10.0), self)
         self.tf_broadcaster = tf2_ros.TransformBroadcaster(self)
         self.pose_publisher = self.create_publisher(PoseWithCovarianceStamped, "pose_with_covariance", 1)
         self.create_subscription(PoseStamped, "ground_truth/pose", self.ground_truth_callback, 1)
+        self.create_subscription(GameState, "gamestate", self.gamestate_callback, 1)
+
+    def gamestate_callback(self, msg: GameState) -> None:
+        first_half = bool(msg.first_half)
+        if self._last_first_half is not None and first_half != self._last_first_half:
+            if self.flip_side is not None:
+                self.flip_side = not self.flip_side
+                self.get_logger().info(
+                    f"Half changed (first_half={first_half}); flipped map side to flip_side={self.flip_side}"
+                )
+        self._last_first_half = first_half
 
     def ground_truth_callback(self, msg: PoseStamped) -> None:
         # Decide once on which half the robot started, so the map frame stays fixed afterwards
