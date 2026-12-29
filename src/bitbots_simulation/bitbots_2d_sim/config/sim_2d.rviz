@@ -41,6 +41,7 @@ Visualization Manager:
       Enabled: true
       Name: Simulation
       Namespaces:
+        autoref_hud: true
         ball: true
         ball_trail: true
         ball_velocity: true

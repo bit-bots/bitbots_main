@@ -124,6 +124,8 @@ class World2D:
         self.ball = Ball2D()
         self.step_count = 0
         self.time = 0.0
+        self._pending_kick_contacts: list[int] = []
+        self.last_step_ball_contacts: list[int] = []
 
     def set_robot_cmd_vel(self, robot_index: int, vx: float, vy: float, wz: float) -> None:
         robot = self.robots[robot_index]
@@ -145,7 +147,27 @@ class World2D:
         sin_y = math.sin(robot.yaw)
         self.ball.vx = cos_y * float(body_vx) - sin_y * float(body_vy)
         self.ball.vy = sin_y * float(body_vx) + cos_y * float(body_vy)
+        if robot_index not in self._pending_kick_contacts:
+            self._pending_kick_contacts.append(robot_index)
         return True
+
+    def place_robot(self, robot_index: int, x: float, y: float, yaw: float) -> None:
+        """Teleport a robot to an upright planar pose and zero its velocity commands."""
+        robot = self.robots[robot_index]
+        robot.x = float(x)
+        robot.y = float(y)
+        robot.yaw = _wrap_angle(float(yaw))
+        robot.cmd_vx = 0.0
+        robot.cmd_vy = 0.0
+        robot.cmd_wz = 0.0
+
+    def place_ball(self, x: float, y: float, z: float | None = None) -> None:
+        """Place the ball directly at (x, y[, z]) and zero its velocity (used by autoref)."""
+        self.ball.x = float(x)
+        self.ball.y = float(y)
+        self.ball.z = self.ball.radius if z is None else float(z)
+        self.ball.vx = 0.0
+        self.ball.vy = 0.0
 
     def reset_ball(self) -> None:
         self.ball.x = 0.0
@@ -242,13 +264,17 @@ class World2D:
         self.ball.x += 0.5 * (prev_vx + self.ball.vx) * dt
         self.ball.y += 0.5 * (prev_vy + self.ball.vy) * dt
 
-        # 5. Resolve robot-ball collisions (allows dribbling and bumping).
+        # 5. Resolve robot-ball collisions (allows dribbling and bumping) and track ball contacts.
+        step_contacts: list[int] = list(self._pending_kick_contacts)
+        self._pending_kick_contacts.clear()
         rb_min_dist = self.robot_radius + self.ball.radius
         for robot, (rvx, rvy) in zip(self.robots, robot_world_vels, strict=True):
             dx = self.ball.x - robot.x
             dy = self.ball.y - robot.y
             dist = math.hypot(dx, dy)
             if dist < rb_min_dist:
+                if robot.index not in step_contacts:
+                    step_contacts.append(robot.index)
                 nx, ny = (1.0, 0.0) if dist < 1e-6 else (dx / dist, dy / dist)
                 self.ball.x = robot.x + nx * rb_min_dist
                 self.ball.y = robot.y + ny * rb_min_dist
@@ -257,6 +283,7 @@ class World2D:
                     impulse = -(1.0 + DEFAULT_ROBOT_BALL_RESTITUTION) * rel_vn
                     self.ball.vx += impulse * nx
                     self.ball.vy += impulse * ny
+        self.last_step_ball_contacts = step_contacts
 
         # 6. Resolve ball-goalpost and ball-net collisions.
         self._resolve_ball_goal_and_bounds(prev_bx, prev_by)

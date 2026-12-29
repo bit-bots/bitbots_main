@@ -28,6 +28,10 @@
     <arg name="rviz" default="false" description="Launch RViz2 with the bitbots_2d_sim view when simulator:=2d"/>
     <arg name="record_sim" default="false" description="Record simulator:=2d markers and ground truth to an MCAP rosbag"/>
     <arg name="record_sim_output" default="" description="Optional output directory for record_sim MCAP bag"/>
+    <arg name="autoref" default="true" description="Run the automatic referee inside the simulation"/>
+    <arg name="autoref_auto_start" default="true" description="Automatically start kick-off after walk-in completes"/>
+    <arg name="autoref_auto_start_delay" default="0.0" description="Sim-time delay in seconds before auto-starting kick-off"/>
+    <arg name="autoref_wait_for_robots" default="true" description="Wait for all robots to respond to GameController packets before switching to Ready"/>
 
     <!-- load the selected simulator backend -->
     <group if="$(eval '\'$(var simulator)\'.strip().lower() == \'mujoco\'')">
@@ -37,6 +41,10 @@
             <arg name="segmentation_scale" value="$(var segmentation_scale)" />
             <arg name="kinematic_motion" value="$(eval '\'true\' if \'$(var motion)\'.strip().lower() == \'fake\' else \'false\'')" />
             <arg name="kinematic_robot_model" value="$(eval '\'piplus\' if (\'$(var kinematic_robot_model)\'.strip().lower() == \'piplus\' or (\'$(var kinematic_robot_model)\'.strip().lower() == \'auto\' and \'$(var vision)\'.strip().lower() in (\'real\', \'segmentation\'))) else \'capsule\'')" />
+            <arg name="autoref" value="$(var autoref)" />
+            <arg name="autoref_auto_start" value="$(var autoref_auto_start)" />
+            <arg name="autoref_auto_start_delay" value="$(var autoref_auto_start_delay)" />
+            <arg name="autoref_wait_for_robots" value="$(var autoref_wait_for_robots)" />
         </include>
     </group>
     <group if="$(eval '\'$(var simulator)\'.strip().lower() == \'2d\'')">
@@ -47,6 +55,10 @@
             <arg name="rviz" value="$(var rviz)" />
             <arg name="record_sim" value="$(var record_sim)" />
             <arg name="record_sim_output" value="$(var record_sim_output)" />
+            <arg name="autoref" value="$(var autoref)" />
+            <arg name="autoref_auto_start" value="$(var autoref_auto_start)" />
+            <arg name="autoref_auto_start_delay" value="$(var autoref_auto_start_delay)" />
+            <arg name="autoref_wait_for_robots" value="$(var autoref_wait_for_robots)" />
         </include>
     </group>
 

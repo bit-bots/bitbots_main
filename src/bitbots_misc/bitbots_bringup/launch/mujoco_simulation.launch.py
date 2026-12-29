@@ -315,6 +315,7 @@ def launch_setup(context):
                 name="sim_interface",
                 output="screen",
                 emulate_tty=True,
+                arguments=["--ros-args", "--log-level", f"sim_interface:={sim_log_level}"],
                 parameters=[
                     {
                         "num_robots": str(num_robots_spec),
@@ -322,6 +323,12 @@ def launch_setup(context):
                         "use_namespace": True,
                         "real_time_factor": real_time_factor,
                         "publish_markers": publish_markers,
+                        "autoref": use_autoref,
+                        "autoref_auto_start": autoref_auto_start,
+                        "autoref_auto_start_delay": autoref_auto_start_delay,
+                        "autoref_auto_switch_half": autoref_auto_switch_half,
+                        "autoref_wait_for_robots": autoref_wait_for_robots,
+                        "autoref_competition": autoref_competition,
                     }
                 ],
             ),

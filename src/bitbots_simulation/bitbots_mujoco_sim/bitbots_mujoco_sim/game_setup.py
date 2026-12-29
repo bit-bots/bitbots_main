@@ -141,12 +141,14 @@ def _extract_goal_height(model: mujoco.MjModel) -> float:
     return goal_height
 
 
-def load_field_dimensions(
+def build_field_dimensions(
     field_name: str,
-    model: mujoco.MjModel,
+    *,
+    ball_radius: float,
+    goal_height: float,
     blackboard_share: str | Path | None = None,
 ) -> FieldDimensions:
-    """Build GameController FieldDimensions from the field config and MuJoCo model geometry."""
+    """Build GameController FieldDimensions from the field config plus explicit ball radius and goal height."""
     share_dir = (
         Path(blackboard_share)
         if blackboard_share is not None
@@ -155,14 +157,11 @@ def load_field_dimensions(
     field_dir = share_dir / "config" / "fields" / field_name
     params = _find_map_generator_config(field_dir)
 
-    ball_radius = _extract_ball_radius(model)
-    goal_height = _extract_goal_height(model)
-
     dimensions = FieldDimensions(
         length=float(params["field_length"]) / 100.0,
         width=float(params["field_width"]) / 100.0,
         goal_width=float(params["goal_width"]) / 100.0,
-        goal_height=goal_height,
+        goal_height=float(goal_height),
         goal_area_length=float(params["goal_area_length"]) / 100.0,
         goal_area_width=float(params["goal_area_width"]) / 100.0,
         penalty_area_length=float(params["penalty_area_length"]) / 100.0,
@@ -172,7 +171,7 @@ def load_field_dimensions(
         border_strip_width=float(params["border_strip_width"]) / 100.0,
         mark_radius=float(params["field_feature_size"]) / 200.0,
         line_width=float(params["stroke_width"]) / 100.0,
-        ball_radius=ball_radius,
+        ball_radius=float(ball_radius),
     )
 
     for attr in ("length", "width", "goal_width", "goal_height", "center_circle_radius", "line_width", "ball_radius"):
@@ -180,3 +179,17 @@ def load_field_dimensions(
             raise ValueError(f"Field dimension '{attr}' must be positive, got {getattr(dimensions, attr)}")
 
     return dimensions
+
+
+def load_field_dimensions(
+    field_name: str,
+    model: mujoco.MjModel,
+    blackboard_share: str | Path | None = None,
+) -> FieldDimensions:
+    """Build GameController FieldDimensions from the field config and MuJoCo model geometry."""
+    return build_field_dimensions(
+        field_name,
+        ball_radius=_extract_ball_radius(model),
+        goal_height=_extract_goal_height(model),
+        blackboard_share=blackboard_share,
+    )

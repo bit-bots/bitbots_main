@@ -1,6 +1,13 @@
 <launch>
   <arg name="fieldname" default="hsl_kid" description="Field configuration to use for the 2D simulation"/>
   <arg name="real_time_factor" default="1.0" description="Target real-time factor (zero or negative runs uncapped)"/>
+  <arg name="autoref" default="true" description="Run the automatic referee inside the 2D simulation"/>
+  <arg name="autoref_auto_start" default="true" description="Automatically start kick-off after walk-in completes"/>
+  <arg name="autoref_auto_start_delay" default="0.0" description="Sim-time delay in seconds before auto-starting kick-off"/>
+  <arg name="autoref_auto_switch_half" default="false" description="Automatically switch to the second half when the first half finishes"/>
+  <arg name="autoref_wait_for_robots" default="true" description="Wait for all robots to respond to GameController packets before switching to Ready"/>
+  <arg name="autoref_competition" default="small_advanced" description="GameController competition parameter preset from game_controller_vendor"/>
+  <arg name="sim_log_level" default="info" description="ROS log level for the sim_interface node (e.g. debug, info, warn)"/>
   <arg name="publish_markers" default="false" description="Publish rich RViz2 MarkerArray visualization on /sim_2d/field_markers and /sim_2d/markers"/>
   <arg name="rviz" default="false" description="Launch RViz2 with the bitbots_2d_sim top-down view (auto-enables publish_markers)"/>
   <arg name="record_sim" default="false" description="Record /clock, /sim_2d/* markers, and /ground_truth/* to an MCAP rosbag (auto-enables publish_markers)"/>
@@ -11,11 +18,17 @@
   <arg name="fake_perception_max_range" default="0.0" description="Maximum range for fake 3D detections (zero disables the range limit)"/>
   <arg name="fake_perception_noise_stddev" default="0.0" description="Standard deviation of additive Gaussian XY noise on fake 3D detections"/>
 
-  <node pkg="bitbots_2d_sim" exec="sim_2d" name="sim_interface" output="screen">
+  <node pkg="bitbots_2d_sim" exec="sim_2d" name="sim_interface" output="screen" args="--ros-args --log-level sim_interface:=$(var sim_log_level)">
     <param name="num_robots" value="1" type="str"/>
     <param name="use_namespace" value="false" type="bool"/>
     <param name="fieldname" value="$(var fieldname)" type="str"/>
     <param name="real_time_factor" value="$(var real_time_factor)" type="float"/>
+    <param name="autoref" value="$(var autoref)" type="bool"/>
+    <param name="autoref_auto_start" value="$(var autoref_auto_start)" type="bool"/>
+    <param name="autoref_auto_start_delay" value="$(var autoref_auto_start_delay)" type="float"/>
+    <param name="autoref_auto_switch_half" value="$(var autoref_auto_switch_half)" type="bool"/>
+    <param name="autoref_wait_for_robots" value="$(var autoref_wait_for_robots)" type="bool"/>
+    <param name="autoref_competition" value="$(var autoref_competition)" type="str"/>
     <param name="publish_markers" value="$(eval '\'true\' if (\'$(var publish_markers)\'.strip().lower() in (\'true\', \'1\') or \'$(var rviz)\'.strip().lower() in (\'true\', \'1\') or \'$(var record_sim)\'.strip().lower() in (\'true\', \'1\')) else \'false\'')" type="bool"/>
   </node>
 

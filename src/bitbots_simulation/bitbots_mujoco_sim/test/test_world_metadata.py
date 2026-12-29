@@ -69,16 +69,17 @@ def test_load_field_dimensions_hsl_kid():
     assert dims.ball_radius == pytest.approx(0.07)
 
 
-def test_load_field_dimensions_rejects_missing_map_generator_config():
+def test_load_field_dimensions_rejects_missing_map_generator_config(tmp_path):
     sim_share = get_package_share_directory("bitbots_mujoco_sim")
-    world_file = generate_world_xml((1, 0), sim_share, "piplus", 9.0, 6.0)
+    world_file = generate_world_xml((1, 0), sim_share, "piplus", field_name="hsl_kid")
     model = mujoco.MjModel.from_xml_path(str(world_file))
 
+    (tmp_path / "config" / "fields" / "no_map_field").mkdir(parents=True)
     with pytest.raises(ValueError, match="map_generator_config"):
-        load_field_dimensions("webots", model)
+        load_field_dimensions("no_map_field", model, blackboard_share=tmp_path)
 
     with pytest.raises(ValueError, match="does not exist"):
-        load_field_dimensions("nonexistent_field", model)
+        load_field_dimensions("nonexistent_field", model, blackboard_share=tmp_path)
 
 
 def test_load_field_dimensions_rejects_missing_ball_or_goal():

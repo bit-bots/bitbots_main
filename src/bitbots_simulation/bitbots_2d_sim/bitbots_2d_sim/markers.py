@@ -5,6 +5,9 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 
+from bitbots_mujoco_sim.autoref import GameStateSnapshot
+from bitbots_mujoco_sim.autoref_gui import format_hud_text
+from bitbots_mujoco_sim.game_setup import team_index_to_side
 from bitbots_mujoco_sim.world import GOAL_POST_RADIUS, FieldConfig, get_robot_jersey_color
 from builtin_interfaces.msg import Time as TimeMsg
 from geometry_msgs.msg import Point, Pose, Vector3
@@ -205,6 +208,9 @@ def build_dynamic_markers(
     ball_trail: Sequence[tuple[float, float]],
     stamp: TimeMsg,
     frame_id: str = "world",
+    *,
+    autoref_snapshot: GameStateSnapshot | None = None,
+    hud_y: float = 4.1,
 ) -> MarkerArray:
     """Build per-frame dynamic markers for robots, headings, FOV wedges, labels, ball, and trail."""
     markers: list[Marker] = []
@@ -270,9 +276,11 @@ def build_dynamic_markers(
     markers.append(trail_m)
 
     # 4. Robots: body cylinder, heading arrow, camera FOV wedge, and floating ID label
+    penalized_keys = {(p.side, p.player) for p in autoref_snapshot.penalties} if autoref_snapshot is not None else set()
     for robot in robots:
         r_u8, g_u8, b_u8 = get_robot_jersey_color(robot.team_color, is_goalie=robot.is_goalie)
         r_f, g_f, b_f = r_u8 / 255.0, g_u8 / 255.0, b_u8 / 255.0
+        is_penalized = (team_index_to_side(robot.team_color), robot.bot_id) in penalized_keys
 
         # Body cylinder
         body = Marker()
@@ -284,7 +292,7 @@ def build_dynamic_markers(
         body.action = Marker.ADD
         body.pose = _yaw_pose(robot.x, robot.y, ROBOT_VISUAL_HEIGHT_M / 2.0, robot.yaw)
         body.scale = Vector3(x=2.0 * robot_radius, y=2.0 * robot_radius, z=ROBOT_VISUAL_HEIGHT_M)
-        body.color = ColorRGBA(r=r_f, g=g_f, b=b_f, a=1.0)
+        body.color = ColorRGBA(r=r_f, g=g_f, b=b_f, a=0.45 if is_penalized else 1.0)
         markers.append(body)
 
         # Heading arrow on top of robot
@@ -335,6 +343,7 @@ def build_dynamic_markers(
         # Floating team/ID/role label
         team_tag = "B" if robot.team_color == 0 else "R"
         role_suffix = " (G)" if robot.is_goalie else ""
+        pen_suffix = " [PEN]" if is_penalized else ""
         label = Marker()
         label.header.stamp = stamp
         label.header.frame_id = frame_id
@@ -348,7 +357,25 @@ def build_dynamic_markers(
         label.pose.orientation.w = 1.0
         label.scale = Vector3(x=0.0, y=0.0, z=0.22)
         label.color = LABEL_COLOR
-        label.text = f"{team_tag}{robot.bot_id}{role_suffix}"
+        label.text = f"{team_tag}{robot.bot_id}{role_suffix}{pen_suffix}"
         markers.append(label)
+
+    # 5. Optional floating autoref scoreboard & game-state HUD above the top sideline
+    if autoref_snapshot is not None:
+        hud = Marker()
+        hud.header.stamp = stamp
+        hud.header.frame_id = frame_id
+        hud.ns = "autoref_hud"
+        hud.id = 0
+        hud.type = Marker.TEXT_VIEW_FACING
+        hud.action = Marker.ADD
+        hud.pose.position.x = 0.0
+        hud.pose.position.y = float(hud_y)
+        hud.pose.position.z = 0.8
+        hud.pose.orientation.w = 1.0
+        hud.scale = Vector3(x=0.0, y=0.0, z=0.35)
+        hud.color = LABEL_COLOR
+        hud.text = format_hud_text(autoref_snapshot)
+        markers.append(hud)
 
     return MarkerArray(markers=markers)
