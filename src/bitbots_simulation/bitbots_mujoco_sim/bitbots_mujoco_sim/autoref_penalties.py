@@ -29,6 +29,10 @@ GETUP_ATTEMPT_JOINT_SPEED_RADPS = 0.5
 GETUP_CALM_JOINT_SPEED_RADPS = 0.15
 GETUP_ATTEMPT_PAUSE_S = 1.0
 
+# Goalpost / net contact (§ 12.5.8) thresholds.
+GOAL_CONTACT_LIMIT_S = 5.0
+GOAL_CONTACT_DEBOUNCE_S = 0.3
+
 
 class SimAutorefFeatures(IntFlag):
     """Toggleable simulator-side penalty detectors complementing game_controller.Features."""
@@ -153,6 +157,9 @@ class PenaltyDetectorManager:
         self._inactivity_time: dict[tuple[Side, int], float] = {}
         self._fall_episodes: dict[tuple[Side, int], _FallEpisode] = {}
         self._wide_stance_time: dict[tuple[Side, int], float] = {}
+        # Goalpost / net contact (§ 12.5.8) per-player state.
+        self._goal_contact_time: dict[tuple[Side, int], float] = {}
+        self._goal_contact_gap: dict[tuple[Side, int], float] = {}
 
     def _log_debug(self, message: str) -> None:
         if self._logger is not None:
@@ -183,6 +190,9 @@ class PenaltyDetectorManager:
             self._inactivity_time.clear()
             self._fall_episodes.clear()
             self._wide_stance_time.clear()
+        if disabled & SimAutorefFeatures.PENALIZE_GOAL_CONTACT:
+            self._goal_contact_time.clear()
+            self._goal_contact_gap.clear()
 
     def _clear_incapable_state(self, key: tuple[Side, int]) -> None:
         self._inactivity_time.pop(key, None)
@@ -338,6 +348,49 @@ class PenaltyDetectorManager:
             else:
                 self._wide_stance_time[key] = 0.0
 
+    def _check_goal_contact(
+        self,
+        dt: float,
+        autoref: Autoref,
+        snapshot: GameStateSnapshot,
+        robot_states: dict[tuple[Side, int], RobotPhysicalState],
+        contacts: StepContacts,
+    ) -> None:
+        """Enforce § 12.5.8: walking into or getting stuck on goalposts / net for more than 5 s."""
+        if snapshot.stopped or snapshot.state not in ("READY", "PLAYING"):
+            if snapshot.state not in ("READY", "SET", "PLAYING"):
+                self._goal_contact_time.clear()
+                self._goal_contact_gap.clear()
+            return
+
+        penalized = self._penalized_players(snapshot)
+        for key in robot_states:
+            if key in penalized:
+                self._goal_contact_time.pop(key, None)
+                self._goal_contact_gap.pop(key, None)
+                continue
+
+            if key in contacts.goal_contacts:
+                self._goal_contact_gap[key] = 0.0
+                contact_s = self._goal_contact_time.get(key, 0.0) + dt
+                self._goal_contact_time[key] = contact_s
+                if contact_s >= GOAL_CONTACT_LIMIT_S:
+                    if self._apply_penalty(
+                        autoref,
+                        key,
+                        PenaltyCall.LEAVING_THE_FIELD,
+                        f"in contact with goalpost/net for {contact_s:.1f}s",
+                    ):
+                        self._goal_contact_time.pop(key, None)
+                        self._goal_contact_gap.pop(key, None)
+            elif key in self._goal_contact_time:
+                gap_s = self._goal_contact_gap.get(key, 0.0) + dt
+                if gap_s >= GOAL_CONTACT_DEBOUNCE_S:
+                    self._goal_contact_time.pop(key, None)
+                    self._goal_contact_gap.pop(key, None)
+                else:
+                    self._goal_contact_gap[key] = gap_s
+
     def _update_fall_tracking(self, dt: float, states: dict[tuple[Side, int], RobotPhysicalState]) -> None:
         """Track fallen state and post-fall get-up grace windows for every present robot."""
         for key, state in states.items():
@@ -411,5 +464,7 @@ class PenaltyDetectorManager:
         commands: list[Command] = []
         if self._features & SimAutorefFeatures.PENALIZE_INCAPABLE_ROBOT:
             self._check_incapable_robot(dt, autoref, snapshot, robot_states, contacts)
+        if self._features & SimAutorefFeatures.PENALIZE_GOAL_CONTACT:
+            self._check_goal_contact(dt, autoref, snapshot, robot_states, contacts)
         _ = ball_pos
         return commands

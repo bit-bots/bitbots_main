@@ -294,3 +294,26 @@ def test_incapable_robot_wide_stance_ignores_forward_stride():
     for _ in range(105):
         manager.update(0.1, autoref, autoref.snapshot(), (0.0, 0.0, 0.07), wide, StepContacts())
     assert _has_penalty(autoref, Side.HOME, 1, "INCAPABLE_ROBOT")
+
+
+def test_goal_contact_penalizes_leaving_the_field_after_5s_with_debounce():
+    dims = _kid_field()
+    autoref = Autoref(dims)
+    _enter_playing(autoref)
+    manager = PenaltyDetectorManager(dims, features=SimAutorefFeatures.PENALIZE_GOAL_CONTACT)
+    key = (Side.HOME, 1)
+    states = {key: _make_state(x=-4.4, y=0.9)}
+    touching = StepContacts(goal_contacts=frozenset({key}))
+
+    # Brief contact (< 5s) followed by separation (> debounce) resets cleanly without penalty.
+    for _ in range(30):
+        manager.update(0.1, autoref, autoref.snapshot(), (0.0, 0.0, 0.07), states, touching)
+    for _ in range(5):
+        manager.update(0.1, autoref, autoref.snapshot(), (0.0, 0.0, 0.07), states, StepContacts())
+    assert not _has_penalty(autoref, Side.HOME, 1, "LEAVING_THE_FIELD")
+
+    # Sustained contact with brief single-tick chatter still reaches 5s and penalizes LEAVING_THE_FIELD.
+    for tick in range(55):
+        step_contacts = StepContacts() if tick == 20 else touching
+        manager.update(0.1, autoref, autoref.snapshot(), (0.0, 0.0, 0.07), states, step_contacts)
+    assert _has_penalty(autoref, Side.HOME, 1, "LEAVING_THE_FIELD")
