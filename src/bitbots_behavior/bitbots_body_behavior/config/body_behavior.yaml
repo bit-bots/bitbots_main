@@ -315,4 +315,4 @@ body_behavior:
       # How far in front of the ball the corridor extends
       kick_range: 3.0
       # Opponent set play: keep all robots outside this radius
-      opponent_set_play_clearance: 1.1
+      opponent_set_play_clearance: 1.6

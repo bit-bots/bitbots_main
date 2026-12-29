@@ -1,0 +1,101 @@
+name: Make Distribution
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  dist:
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - macos-latest
+          - ubuntu-22.04
+          - ubuntu-22.04-arm
+          - windows-latest
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - if: ${{ github.ref_type == 'tag' }}
+        shell: bash
+        run: dist/check-version "${GITHUB_REF_NAME}"
+      # The notices of the dependencies are generated with cargo-about (see about.toml). Compiling it
+      # takes a while, so the binary is cached.
+      - uses: actions/cache@v6
+        id: cargo-about
+        with:
+          path: ~/.cargo/bin/cargo-about*
+          key: cargo-about-0.9.3-${{ matrix.os }}
+      - if: ${{ steps.cargo-about.outputs.cache-hit != 'true' }}
+        run: cargo install --locked --version 0.9.3 cargo-about --features cli
+      - if: ${{ startsWith(matrix.os, 'macos') }}
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          # The app is signed with a self-signed certificate (see dist/macos/create-signing-certificate)
+          # so that its identity is the same for all releases.
+          if [ -n "${MACOS_CERTIFICATE}" ]; then
+            keychain="${RUNNER_TEMP}/signing.keychain-db"
+            security create-keychain -p ci "${keychain}"
+            security set-keychain-settings -lut 21600 "${keychain}"
+            security unlock-keychain -p ci "${keychain}"
+            base64 --decode <<<"${MACOS_CERTIFICATE}" >"${RUNNER_TEMP}/signing.p12"
+            security import "${RUNNER_TEMP}/signing.p12" -k "${keychain}" -P "${MACOS_CERTIFICATE_PASSWORD}" -T /usr/bin/codesign
+            security set-key-partition-list -S apple-tool:,apple: -s -k ci "${keychain}"
+            # Tools that look for identities only search the keychains in the search list.
+            security list-keychains -d user -s "${keychain}" $(security list-keychains -d user | tr -d '"')
+            security find-identity -p codesigning "${keychain}"
+            export CODESIGN_KEYCHAIN="${keychain}"
+            export CODESIGN_IDENTITY="$(security find-identity -p codesigning "${keychain}" | sed -n 's/^ *1) \([0-9A-F]*\) .*/\1/p')"
+            if [ -z "${CODESIGN_IDENTITY}" ]; then
+              echo "::error::No code signing identity found in the imported certificate"
+              exit 1
+            fi
+          fi
+          dist/mkdist
+      - if: ${{ startsWith(matrix.os, 'ubuntu') }}
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y libclang-dev
+          dist/mkdist
+      - if: ${{ startsWith(matrix.os, 'windows') }}
+        run: |
+          dist/mkdist.ps1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-${{ matrix.os }}
+          path: |
+            dist/*.dmg
+            dist/*.tar.bz2
+            dist/*.zip
+  release:
+    if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+    needs: [dist]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The release notes need the history and the previous tags.
+          fetch-depth: 0
+      - uses: actions/download-artifact@v7
+        with:
+          path: assets
+          merge-multiple: true
+      - name: Create a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          dist/release-notes "${GITHUB_REF_NAME}" >notes.md
+          gh release create "${GITHUB_REF_NAME}" assets/* --draft --verify-tag \
+            --title "${GITHUB_REF_NAME}" --notes-file notes.md \
+            $([[ "${GITHUB_REF_NAME}" == *-* ]] && echo --prerelease)

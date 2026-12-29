@@ -1,5 +1,7 @@
 import math
+import queue
 import re
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -7,6 +9,8 @@ from pathlib import Path
 import mujoco
 import numpy as np
 from ament_index_python.packages import get_package_share_directory
+from builtin_interfaces.msg import Time as TimeMsg
+from game_controller import Command, PlayerPose, Side
 from geometry_msgs.msg import Pose, PoseArray, PoseStamped, Twist, Vector3
 from mujoco import viewer
 from rclpy.node import Node
@@ -14,21 +18,48 @@ from rclpy.time import Time
 from rosgraph_msgs.msg import Clock
 from sensor_msgs.msg import CameraInfo, Image, Imu, JointState
 from std_msgs.msg import Float32
-from std_srvs.srv import Empty
+from std_srvs.srv import Empty, Trigger
 from transforms3d.euler import euler2quat, quat2euler
 from transforms3d.quaternions import qmult
 
 from bitbots_msgs.msg import JointCommand
 from bitbots_msgs.srv import MoveBall, SimulatorPush
+from bitbots_mujoco_sim.autoref import Autoref, AutorefConfig, GameStateSnapshot, PlayerPenaltyStatus
+from bitbots_mujoco_sim.autoref_broadcaster import (
+    DEFAULT_BROADCAST_HOST,
+    DEFAULT_BROADCAST_PORT,
+    DEFAULT_RETURN_PORT,
+    GameControllerBroadcaster,
+    GameControllerReturnReceiver,
+)
+from bitbots_mujoco_sim.autoref_gui import AutorefGui, format_hud_text
+from bitbots_mujoco_sim.autoref_penalties import (
+    BodyPart,
+    PenaltyDetectorManager,
+    RobotPhysicalState,
+    SimAutorefFeatures,
+    StepContacts,
+    canonical_player_pair,
+    classify_body_part,
+)
 from bitbots_mujoco_sim.camera import CAMERA_HEIGHT, CAMERA_WIDTH
+from bitbots_mujoco_sim.game_setup import (
+    GOAL_FRAME_PREFIX,
+    RobotMetadata,
+    compute_robot_metadata,
+    load_field_dimensions,
+)
 from bitbots_mujoco_sim.motion_faker import DEFAULT_BASE_HEIGHT, HEAD_PITCH_LIMITS, HEAD_YAW_LIMITS
 from bitbots_mujoco_sim.robot import Robot
 from bitbots_mujoco_sim.segmentation_vision import SegmentationVision
-from bitbots_mujoco_sim.world import KINEMATIC_CAPSULE_MODEL, generate_world_xml
+from bitbots_mujoco_sim.world import KINEMATIC_CAPSULE_MODEL, generate_world_xml, parse_num_robots
 
 BALL_BODY_NAME = "ball"
 BALL_JOINT_NAME = "ball-root"
 BALL_GEOM_NAME = "ball"
+
+# Run autoref every N physics steps (10 steps at 0.002 s = 50 Hz).
+AUTOREF_STEP_FREQUENCY = 10
 
 # Kinematic simulation defaults (50 Hz physics step aligned with 16.67 Hz camera / ground truth).
 KINEMATIC_TIMESTEP = 0.02
@@ -45,11 +76,22 @@ class Simulation(Node):
     """Manages the MuJoCo simulation state and its components."""
 
     def __init__(self):
-        super().__init__("sim_interface")
+        super().__init__("sim_interface", enable_logger_service=True)
         self.declare_parameter("world_file", "")
         self.declare_parameter("use_namespace", True)
         self.declare_parameter("web", False)
         self.declare_parameter("fieldname", "hsl_kid")
+        self.declare_parameter("num_robots", "1")
+        self.declare_parameter("autoref", True)
+        self.declare_parameter("autoref_competition", "small_advanced")
+        self.declare_parameter("autoref_auto_start", True)
+        self.declare_parameter("autoref_auto_start_delay", 0.0)
+        self.declare_parameter("autoref_auto_switch_half", False)
+        self.declare_parameter("autoref_wait_for_robots", True)
+        self.declare_parameter("autoref_broadcast_host", DEFAULT_BROADCAST_HOST)
+        self.declare_parameter("autoref_broadcast_port", DEFAULT_BROADCAST_PORT)
+        self.declare_parameter("autoref_return_port", DEFAULT_RETURN_PORT)
+        self.declare_parameter("robot_radius", 0.2)
 
         # These default value are oriented on some real world data in standstill.
         # They are a bit worse than what was observed there.
@@ -76,6 +118,10 @@ class Simulation(Node):
         self.package_path = get_package_share_directory("bitbots_mujoco_sim")
         self.kinematic_motion: bool = self.get_parameter("kinematic_motion").get_parameter_value().bool_value
         self.kinematic_robot_model: str = self.get_parameter("kinematic_robot_model").get_parameter_value().string_value
+        self.field_name: str = self.get_parameter("fieldname").get_parameter_value().string_value
+        self.teams: tuple[int, int] = parse_num_robots(
+            self.get_parameter("num_robots").get_parameter_value().string_value
+        )
         world_file = self.get_parameter("world_file").get_parameter_value().string_value
         if not world_file:
             world_file = self._generate_default_world()
@@ -112,7 +158,18 @@ class Simulation(Node):
                 self.model.geom_solref[ball_geom_id] = KINEMATIC_BALL_SOLREF
         self._apply_jersey_overrides()
         self.data: mujoco.MjData = mujoco.MjData(self.model)
+        self.field_dimensions = load_field_dimensions(self.field_name, self.model)
         robot_indices = self._find_robot_indices()
+        robot_metadata = compute_robot_metadata(
+            self.teams,
+            self.field_dimensions.length,
+            self.field_dimensions.width,
+        )
+        if len(robot_indices) != len(robot_metadata):
+            raise ValueError(
+                f"World XML contains {len(robot_indices)} robot(s), "
+                f"but num_robots={self.teams} expects {len(robot_metadata)}"
+            )
         # Share a single EGL/OpenGL renderer across all robots to avoid context switching and duplicate VRAM.
         # Skip instantiating the renderer altogether when offscreen camera rendering is disabled.
         self.camera_renderer: mujoco.Renderer | None = (
@@ -136,12 +193,13 @@ class Simulation(Node):
                         "orientation_bias_stddev": self.orientation_bias_stddev,
                     },
                     rng=self._rng,
+                    metadata=meta,
                     camera_renderer=self.camera_renderer,
                     create_camera_renderer=self.camera_active,
                     kinematic=self.kinematic_motion,
                 ),
             )
-            for idx in robot_indices
+            for idx, meta in zip(robot_indices, robot_metadata, strict=True)
         ]
 
         if self.kinematic_motion:
@@ -185,6 +243,7 @@ class Simulation(Node):
         self.clock_publisher = self.create_publisher(Clock, "clock", 1)
         self.ground_truth_ball_publisher = self.create_publisher(PoseStamped, "ground_truth/ball", 1)
         self.ground_truth_robots_publisher = self.create_publisher(PoseArray, "ground_truth/robots", 1)
+        self.whistle_publisher = self.create_publisher(TimeMsg, "whistle_detected", 1)
         self.create_subscription(Float32, "real_time_factor", self.real_time_factor_callback, 1)
 
         # The ball is a free-floating body shared by all robots, so its reset lives on the
@@ -192,11 +251,71 @@ class Simulation(Node):
         # script reaches it regardless of any node namespace.
         self.ball_body_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, BALL_BODY_NAME)
         self.ball_joint_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT, BALL_JOINT_NAME)
+        self._ball_qpos_adr = int(self.model.jnt_qposadr[self.ball_joint_id]) if self.ball_joint_id >= 0 else -1
+        self._ball_qvel_adr = int(self.model.jnt_dofadr[self.ball_joint_id]) if self.ball_joint_id >= 0 else -1
         self.create_service(Empty, "/reset_ball", self.reset_ball_callback)
         self.create_service(MoveBall, "/move_ball", self.move_ball_callback)
 
+        self.robot_radius: float = self.get_parameter("robot_radius").get_parameter_value().double_value
+        self._autoref_auto_start: bool = self.get_parameter("autoref_auto_start").get_parameter_value().bool_value
+        self._autoref_auto_start_delay: float = (
+            self.get_parameter("autoref_auto_start_delay").get_parameter_value().double_value
+        )
+        if self._autoref_auto_start_delay < 0.0:
+            raise ValueError(f"autoref_auto_start_delay must be non-negative, got {self._autoref_auto_start_delay}")
+        self._autoref_auto_switch_half: bool = (
+            self.get_parameter("autoref_auto_switch_half").get_parameter_value().bool_value
+        )
+        self._autoref_wait_for_robots: bool = (
+            self.get_parameter("autoref_wait_for_robots").get_parameter_value().bool_value
+        )
+        self._pending_auto_kickoff_at: float | None = None
+        self._robots_by_player: dict[tuple[Side, int], RobotSimulation] = {
+            (robot_sim.metadata.side, robot_sim.metadata.bot_id): robot_sim
+            for robot_sim in self.robots
+            if robot_sim.metadata is not None
+        }
+        self._present_players: set[tuple[Side, int]] = set(self._robots_by_player.keys())
+        self._responded_players: set[tuple[Side, int]] = set()
+        self._ball_geom_ids: frozenset[int] = self._build_ball_geom_ids()
+        self._goal_geom_ids: frozenset[int] = self._build_goal_geom_ids()
+        self._geom_to_player: dict[int, tuple[Side, int]] = self._build_geom_to_player_map()
+        self._geom_to_body_part: dict[int, BodyPart] = self._build_geom_to_body_part_map()
+        self._pending_ball_contacts: list[tuple[Side, int]] = []
+        self._pending_ball_arm_contacts: dict[tuple[Side, int], tuple[float, float, float]] = {}
+        self._pending_ball_leg_contacts: set[tuple[Side, int]] = set()
+        self._pending_goal_contacts: set[tuple[Side, int]] = set()
+        self._pending_opponent_contacts: dict[tuple[tuple[Side, int], tuple[Side, int]], float] = {}
+        self._contact_force_buf = np.zeros(6, dtype=float)
+        self.autoref: Autoref | None = None
+        self.penalty_detectors: PenaltyDetectorManager | None = None
+        self.autoref_broadcaster: GameControllerBroadcaster | None = None
+        self.autoref_return_receiver: GameControllerReturnReceiver | None = None
+        self._autoref_action_queue: queue.Queue[Callable[[Autoref], None]] = queue.Queue()
+        self._last_autoref_packet: bytes | None = None
+        self._last_autoref_snapshot: GameStateSnapshot | None = None
+        if self.get_parameter("autoref").get_parameter_value().bool_value:
+            if self.ball_joint_id < 0 or not self._ball_geom_ids:
+                raise ValueError(f"Autoref requires a '{BALL_JOINT_NAME}' joint with collision geoms in the world")
+            competition = self.get_parameter("autoref_competition").get_parameter_value().string_value
+            self.autoref = Autoref(
+                self.field_dimensions,
+                robot_metadata=robot_metadata,
+                config=AutorefConfig(competition=competition),
+            )
+            self.penalty_detectors = PenaltyDetectorManager(self.field_dimensions, logger=self.get_logger())
+            broadcast_host = self.get_parameter("autoref_broadcast_host").get_parameter_value().string_value
+            broadcast_port = self.get_parameter("autoref_broadcast_port").get_parameter_value().integer_value
+            self.autoref_broadcaster = GameControllerBroadcaster(host=broadcast_host, port=broadcast_port)
+            if self._autoref_wait_for_robots:
+                return_port = self.get_parameter("autoref_return_port").get_parameter_value().integer_value
+                self.autoref_return_receiver = GameControllerReturnReceiver(port=return_port)
+            self._register_autoref_services()
+            self._update_autoref_snapshot()
         self.early_events = []
+        self._autoref_step_frequency = 1 if self.kinematic_motion else AUTOREF_STEP_FREQUENCY
         if self.kinematic_motion:
+            self.penalty_detectors = None
             self.early_events.append({"frequency": 1, "handler": self._step_kinematic_motion})
             self.events = [
                 # At 50 Hz kinematic timestep: /clock at 50 Hz, cameras & ground truth at 16.67 Hz.
@@ -214,6 +333,10 @@ class Simulation(Node):
                 {"frequency": 30, "handler": self._publish_cameras},
                 {"frequency": 30, "handler": self._publish_ground_truth},
             ]
+        if self.autoref is not None:
+            self.early_events.append({"frequency": 1, "handler": self._drain_autoref_actions})
+            self.events.append({"frequency": 1, "handler": self._collect_step_contacts})
+            self.events.append({"frequency": self._autoref_step_frequency, "handler": self.step_autoref_event})
 
     def _apply_jersey_overrides(self) -> None:
         """Replace default robot materials with dynamically generated jersey overrides if present."""
@@ -268,11 +391,10 @@ class Simulation(Node):
         mujoco.mj_forward(self.model, self.data)
 
     def _generate_default_world(self) -> str:
-        field_name = self.get_parameter("fieldname").get_parameter_value().string_value
         robot_type = (
             KINEMATIC_CAPSULE_MODEL if (self.kinematic_motion and self.kinematic_robot_model == "capsule") else "piplus"
         )
-        return str(generate_world_xml((1, 0), self.package_path, robot_type, field_name=field_name))
+        return str(generate_world_xml(self.teams, self.package_path, robot_type, field_name=self.field_name))
 
     def _init_kinematic_poses(self) -> None:
         """Initialize kinematic pose tracking from each robot's spawned MuJoCo freejoint pose."""
@@ -380,6 +502,8 @@ class Simulation(Node):
                     self.data.qvel[ball_dof_adr] = kvx
                     self.data.qvel[ball_dof_adr + 1] = kvy
                     self.data.qvel[ball_dof_adr + 2] = pending_kick[2]
+                    if robot_sim.metadata is not None:
+                        self._pending_ball_contacts.append((robot_sim.metadata.side, robot_sim.metadata.bot_id))
 
     def _repin_kinematic_robots(self) -> None:
         """Re-pin kinematic robot poses after mj_step so ball contacts never tip robots over."""
@@ -422,7 +546,17 @@ class Simulation(Node):
                     start_time = time.perf_counter()
                     self.step()
                     if self.step_number % 16 == 0:  # approx 30 fps
-                        view.set_texts((None, mujoco.mjtGridPos.mjGRID_TOPLEFT, f"RTF: {self.measured_rtf:.2f}x", ""))
+                        texts = [(None, mujoco.mjtGridPos.mjGRID_TOPLEFT, f"RTF: {self.measured_rtf:.2f}x", "")]
+                        if self._last_autoref_snapshot is not None:
+                            texts.append(
+                                (
+                                    None,
+                                    mujoco.mjtGridPos.mjGRID_TOPRIGHT,
+                                    format_hud_text(self._last_autoref_snapshot),
+                                    "",
+                                )
+                            )
+                        view.set_texts(texts)
                     view.sync(state_only=True)
                     stop_time = time.perf_counter()
                     elapsed = stop_time - start_time
@@ -451,6 +585,8 @@ class Simulation(Node):
         # instead of racing with mj_step (mirrors the reset/move_ball early events).
         self.early_events.append({"frequency": 1, "handler": self._apply_drag_targets})
 
+        autoref_gui: AutorefGui | None = None
+
         def render(scene) -> None:
             # Skip viser scene graph updates while no browser client is connected.
             if not scene.server.get_clients():
@@ -459,6 +595,8 @@ class Simulation(Node):
             scene.update_from_mjdata(self.data)
             # Then keep our textured ball overlays in sync with the simulated balls.
             self._update_ball_overlays(scene)
+            if autoref_gui is not None:
+                autoref_gui.update(self._last_autoref_snapshot)
 
         viewer = Viewer(
             self.model,
@@ -470,6 +608,27 @@ class Simulation(Node):
         self._add_field_textures(viewer.scene.server)
         self._add_ball_textures(viewer.scene.server)
         self._add_body_drag(viewer.scene)
+        if self.autoref is not None:
+            sim_features = self.penalty_detectors.features if self.penalty_detectors is not None else None
+
+            def _toggle_sim_feature(flag: SimAutorefFeatures, enabled: bool) -> None:
+                def _apply(_autoref: Autoref) -> None:
+                    if self.penalty_detectors is None:
+                        return
+                    current = self.penalty_detectors.features
+                    self.penalty_detectors.features = (current | flag) if enabled else (current & ~flag)
+
+                self.enqueue_autoref_action(_apply)
+
+            autoref_gui = AutorefGui(
+                viewer.scene.server.gui,
+                initial_features=self.autoref.features,
+                enqueue_action=self.enqueue_autoref_action,
+                initial_snapshot=self._last_autoref_snapshot,
+                present_players=self._present_players,
+                initial_sim_features=sim_features,
+                on_sim_feature_toggle=_toggle_sim_feature if sim_features is not None else None,
+            )
         viewer.run()
 
     def _add_field_textures(self, server) -> None:
@@ -834,15 +993,6 @@ class Simulation(Node):
         self._clock_msg.clock = self.time_message
         self.clock_publisher.publish(self._clock_msg)
 
-    def destroy_node(self) -> bool:
-        if self.camera_renderer is not None:
-            self.camera_renderer.close()
-            self.camera_renderer = None
-        if self.segmentation_vision is not None:
-            self.segmentation_vision.close()
-            self.segmentation_vision = None
-        return super().destroy_node()
-
     def _publish_robot_states(self) -> None:
         for robot in self.robots:
             robot.publish_ros_joint_states_event()
@@ -886,6 +1036,456 @@ class Simulation(Node):
                 self.segmentation_vision.publish_for_robot(
                     robot.robot.index, robot.robot.camera.name, self.time_message
                 )
+
+    def _build_ball_geom_ids(self) -> frozenset[int]:
+        """Collect all collision geom IDs attached to the ball body."""
+        if self.ball_joint_id < 0:
+            return frozenset()
+        ball_body_id = int(self.model.jnt_bodyid[self.ball_joint_id])
+        geom_start = int(self.model.body_geomadr[ball_body_id])
+        geom_count = int(self.model.body_geomnum[ball_body_id])
+        return frozenset(
+            geom_id
+            for geom_id in range(geom_start, geom_start + geom_count)
+            if self.model.geom_contype[geom_id] != 0 or self.model.geom_conaffinity[geom_id] != 0
+        )
+
+    def _build_geom_to_player_map(self) -> dict[int, tuple[Side, int]]:
+        """Map every robot collision geom ID to its owning (Side, player_number)."""
+        base_body_to_player = {robot_sim.robot.base_body_id: key for key, robot_sim in self._robots_by_player.items()}
+        geom_to_player: dict[int, tuple[Side, int]] = {}
+        for geom_id in range(self.model.ngeom):
+            if self.model.geom_contype[geom_id] == 0 and self.model.geom_conaffinity[geom_id] == 0:
+                continue
+            body_id = int(self.model.geom_bodyid[geom_id])
+            while body_id > 0:
+                player = base_body_to_player.get(body_id)
+                if player is not None:
+                    geom_to_player[geom_id] = player
+                    break
+                body_id = int(self.model.body_parentid[body_id])
+        return geom_to_player
+
+    def _build_goal_geom_ids(self) -> frozenset[int]:
+        """Collect all collision geom IDs attached to goal_frame* bodies."""
+        geom_ids: list[int] = []
+        for body_id in range(self.model.nbody):
+            if not (self.model.body(body_id).name or "").startswith(GOAL_FRAME_PREFIX):
+                continue
+            geom_start = int(self.model.body_geomadr[body_id])
+            geom_count = int(self.model.body_geomnum[body_id])
+            for geom_id in range(geom_start, geom_start + geom_count):
+                if self.model.geom_contype[geom_id] != 0 or self.model.geom_conaffinity[geom_id] != 0:
+                    geom_ids.append(geom_id)
+        return frozenset(geom_ids)
+
+    def _build_geom_to_body_part_map(self) -> dict[int, BodyPart]:
+        """Classify each mapped robot collision geom into arm/hand, leg/foot, or torso/head."""
+        result: dict[int, BodyPart] = {}
+        for geom_id in self._geom_to_player:
+            body_name = self.model.body(int(self.model.geom_bodyid[geom_id])).name or ""
+            result[geom_id] = classify_body_part(body_name)
+        return result
+
+    def _collect_step_contacts(self) -> None:
+        """Accumulate ball-robot, robot-goal, and opponent robot-robot contacts from MuJoCo."""
+        ball_geoms = self._ball_geom_ids
+        goal_geoms = self._goal_geom_ids
+        geom_to_player = self._geom_to_player
+        geom_to_part = self._geom_to_body_part
+        step_ball_contacts: set[tuple[Side, int]] = set()
+        ball_pos: tuple[float, float, float] | None = None
+
+        for i in range(self.data.ncon):
+            contact = self.data.contact[i]
+            g1 = int(contact.geom1)
+            g2 = int(contact.geom2)
+            p1 = geom_to_player.get(g1)
+            p2 = geom_to_player.get(g2)
+
+            if g1 in ball_geoms and p2 is not None:
+                step_ball_contacts.add(p2)
+                part = geom_to_part[g2]
+                if part == BodyPart.ARM_HAND:
+                    if ball_pos is None:
+                        ball_pos = self._get_ball_position()
+                    self._pending_ball_arm_contacts.setdefault(p2, ball_pos)
+                elif part == BodyPart.LEG_FOOT:
+                    self._pending_ball_leg_contacts.add(p2)
+            elif g2 in ball_geoms and p1 is not None:
+                step_ball_contacts.add(p1)
+                part = geom_to_part[g1]
+                if part == BodyPart.ARM_HAND:
+                    if ball_pos is None:
+                        ball_pos = self._get_ball_position()
+                    self._pending_ball_arm_contacts.setdefault(p1, ball_pos)
+                elif part == BodyPart.LEG_FOOT:
+                    self._pending_ball_leg_contacts.add(p1)
+            elif g1 in goal_geoms and p2 is not None:
+                self._pending_goal_contacts.add(p2)
+            elif g2 in goal_geoms and p1 is not None:
+                self._pending_goal_contacts.add(p1)
+            elif p1 is not None and p2 is not None and p1[0] != p2[0]:
+                mujoco.mj_contactForce(self.model, self.data, i, self._contact_force_buf)
+                force_mag = float(np.linalg.norm(self._contact_force_buf[:3]))
+                pair = canonical_player_pair(p1, p2)
+                if force_mag > self._pending_opponent_contacts.get(pair, -1.0):
+                    self._pending_opponent_contacts[pair] = force_mag
+
+        for player in sorted(step_ball_contacts, key=lambda p: (0 if p[0] == Side.HOME else 1, p[1])):
+            if not self._pending_ball_contacts or self._pending_ball_contacts[-1] != player:
+                self._pending_ball_contacts.append(player)
+
+    def _consume_step_contacts(self) -> tuple[tuple[tuple[Side, int], ...], StepContacts]:
+        ball_contacts = tuple(self._pending_ball_contacts)
+        step_contacts = StepContacts(
+            ball_arm_contacts=dict(self._pending_ball_arm_contacts),
+            ball_leg_contacts=frozenset(self._pending_ball_leg_contacts),
+            goal_contacts=frozenset(self._pending_goal_contacts),
+            opponent_contacts=dict(self._pending_opponent_contacts),
+        )
+        self._pending_ball_contacts.clear()
+        self._pending_ball_arm_contacts.clear()
+        self._pending_ball_leg_contacts.clear()
+        self._pending_goal_contacts.clear()
+        self._pending_opponent_contacts.clear()
+        return ball_contacts, step_contacts
+
+    def _get_robot_physical_states(self) -> dict[tuple[Side, int], RobotPhysicalState]:
+        states: dict[tuple[Side, int], RobotPhysicalState] = {}
+        for (side, bot_id), robot_sim in self._robots_by_player.items():
+            states[(side, bot_id)] = robot_sim.robot.get_physical_state(side, bot_id)
+        return states
+
+    def _get_ball_position(self) -> tuple[float, float, float]:
+        pos = self.data.qpos[self._ball_qpos_adr : self._ball_qpos_adr + 3]
+        return float(pos[0]), float(pos[1]), float(pos[2])
+
+    def _get_player_poses(self) -> dict[tuple[Side, int], PlayerPose]:
+        poses: dict[tuple[Side, int], PlayerPose] = {}
+        for robot_sim in self.robots:
+            meta = robot_sim.metadata
+            if meta is None:
+                continue
+            x, y, yaw = robot_sim.robot.get_pose_2d()
+            poses[(meta.side, meta.bot_id)] = PlayerPose(x, y, yaw, self.robot_radius)
+        return poses
+
+    def _place_ball(self, x: float, y: float, z: float) -> None:
+        """Move the ball free joint to (x, y, z) and zero its velocity."""
+        self.data.qpos[self._ball_qpos_adr : self._ball_qpos_adr + 3] = (x, y, z)
+        self.data.qvel[self._ball_qvel_adr : self._ball_qvel_adr + 6] = 0.0
+        mujoco.mj_forward(self.model, self.data)
+
+    def _place_player(self, side: Side, player: int, x: float, y: float, theta: float) -> None:
+        robot_sim = self._robots_by_player.get((side, player))
+        if robot_sim is None:
+            self.get_logger().warn(f"[Autoref] Cannot place absent player {side} #{player}")
+            return
+        robot_sim.robot.place_upright(x, y, theta)
+        if self.kinematic_motion:
+            robot_sim.kin_x = x
+            robot_sim.kin_y = y
+            robot_sim.kin_yaw = theta
+
+    def _place_player_for_walk_in(self, side: Side, player: int) -> None:
+        robot_sim = self._robots_by_player.get((side, player))
+        if robot_sim is None or robot_sim.metadata is None:
+            self.get_logger().warn(f"[Autoref] Cannot place absent player {side} #{player} for walk-in")
+            return
+        x, y, yaw = robot_sim.metadata.walk_in_pose
+        # Walk-in poses are generated for the first half (HOME defending -x). Mirror across
+        # the field origin whenever sides have been swapped so HOME defends +x ("left" goal).
+        if self.autoref is not None and self.autoref.snapshot(true_data=True).home_defends_left_goal:
+            x = -x
+            y = -y
+            yaw = math.atan2(math.sin(yaw + math.pi), math.cos(yaw + math.pi))
+        robot_sim.robot.place_upright(x, y, yaw)
+        if self.kinematic_motion:
+            robot_sim.kin_x = x
+            robot_sim.kin_y = y
+            robot_sim.kin_yaw = yaw
+        side_name = str(side).removeprefix("Side.")
+        self.get_logger().info(f"[Autoref] PlaceForWalkIn {side_name} #{player} -> ({x:.2f}, {y:.2f}, {yaw:.2f})")
+
+    def _execute_autoref_commands(self, commands: list[Command]) -> None:
+        for command in commands:
+            if isinstance(command, Command.PlaceBall):
+                self._place_ball(command.x, command.y, command.z)
+                self.get_logger().info(f"[Autoref] PlaceBall ({command.x:.2f}, {command.y:.2f}, {command.z:.2f})")
+            elif isinstance(command, Command.PlacePlayer):
+                self._place_player(command.side, command.player, command.x, command.y, command.theta)
+                side_name = str(command.side).removeprefix("Side.")
+                self.get_logger().info(
+                    f"[Autoref] PlacePlayer {side_name} #{command.player} -> "
+                    f"({command.x:.2f}, {command.y:.2f}, {command.theta:.2f})"
+                )
+            elif isinstance(command, Command.PlaceForWalkIn):
+                self._place_player_for_walk_in(command.side, command.player)
+            elif isinstance(command, Command.WalkInComplete):
+                if self._autoref_auto_start and self.autoref is not None:
+                    self._pending_auto_kickoff_at = self.time + self._autoref_auto_start_delay
+                    if self._autoref_auto_start_delay > 0.0:
+                        self.get_logger().info(
+                            f"[Autoref] Walk-in complete; scheduling kick-off in {self._autoref_auto_start_delay:.1f}s"
+                        )
+            elif isinstance(command, Command.Whistle):
+                self.whistle_publisher.publish(self.time_message)
+                self.get_logger().info("[Autoref] Whistle!")
+            else:
+                self.get_logger().warn(f"[Autoref] Unhandled command: {command!r}")
+
+    @staticmethod
+    def _state_log_key(snap: GameStateSnapshot) -> tuple:
+        return (
+            snap.phase,
+            snap.state,
+            snap.set_play,
+            snap.stopped,
+            snap.first_half,
+            snap.home_score,
+            snap.away_score,
+            snap.kicking_side,
+        )
+
+    def _present_penalties(self, snap: GameStateSnapshot) -> dict[tuple[Side, int], PlayerPenaltyStatus]:
+        return {(p.side, p.player): p for p in snap.penalties if (p.side, p.player) in self._present_players}
+
+    def _log_penalty_changes(self, prev: GameStateSnapshot | None, snap: GameStateSnapshot) -> bool:
+        """Log penalty and unpenalty transitions for present players; return True if any changed."""
+        prev_penalties = self._present_penalties(prev) if prev is not None else {}
+        curr_penalties = self._present_penalties(snap)
+        changed = False
+        for key, status in curr_penalties.items():
+            old = prev_penalties.get(key)
+            if old is None or old.penalty != status.penalty:
+                side_name = str(status.side).removeprefix("Side.")
+                self.get_logger().info(
+                    f"[Autoref] Penalized {side_name} #{status.player}: "
+                    f"{status.penalty} ({status.secs_till_unpenalized}s)"
+                )
+                changed = True
+        for key, old in prev_penalties.items():
+            if key not in curr_penalties:
+                side_name = str(old.side).removeprefix("Side.")
+                self.get_logger().info(f"[Autoref] Unpenalized {side_name} #{old.player} (was {old.penalty})")
+                changed = True
+        return changed
+
+    def _update_autoref_snapshot(self) -> bool:
+        """Refresh the cached snapshot and log transitions; return True if key state or penalties changed."""
+        if self.autoref is None:
+            return False
+        raw_packet = self.autoref.control_message(packet_number=0, true_data=True)
+        if raw_packet == self._last_autoref_packet:
+            return False
+        self._last_autoref_packet = raw_packet
+        snap = self.autoref.snapshot(true_data=True)
+        prev = self._last_autoref_snapshot
+        self._last_autoref_snapshot = snap
+        state_changed = prev is None or self._state_log_key(snap) != self._state_log_key(prev)
+        if state_changed:
+            half = "1st half" if snap.first_half else "2nd half"
+            kicking = f" ({str(snap.kicking_side).removeprefix('Side.')})" if snap.kicking_side is not None else ""
+            stopped = " | STOPPED" if snap.stopped else ""
+            mins, secs = divmod(abs(snap.secs_remaining), 60)
+            sign = "-" if snap.secs_remaining < 0 else ""
+            self.get_logger().info(
+                f"[Autoref] {half} | {snap.phase} | {snap.state} | {snap.set_play}{kicking}{stopped} "
+                f"| Score {snap.home_score}:{snap.away_score} | {sign}{mins:02d}:{secs:02d}"
+            )
+        penalties_changed = self._log_penalty_changes(prev, snap)
+        return state_changed or penalties_changed
+
+    def _broadcast_autoref_state(self, *, force: bool = False) -> None:
+        if self.autoref is None or self.autoref_broadcaster is None:
+            return
+        stopped = self._last_autoref_snapshot.stopped if self._last_autoref_snapshot is not None else False
+        try:
+            sent = self.autoref_broadcaster.maybe_send(self.time, self.autoref, stopped=stopped, force=force)
+            if sent:
+                self.get_logger().debug(
+                    f"[Autoref] Broadcast GameController packet to "
+                    f"{self.autoref_broadcaster.host}:{self.autoref_broadcaster.port} (stopped={stopped}, force={force})"
+                )
+        except OSError as exc:
+            self.get_logger().warn(
+                f"Failed to broadcast GameController packet to "
+                f"{self.autoref_broadcaster.host}:{self.autoref_broadcaster.port}: {exc}",
+                throttle_duration_sec=5.0,
+            )
+
+    def _register_autoref_services(self) -> None:
+        """Expose ROS Trigger services for controlling the automatic referee."""
+        service_actions: list[tuple[str, Callable[[Autoref], bool]]] = [
+            ("/autoref/start_kickoff", lambda autoref: autoref.start_kick_off()),
+            ("/autoref/wait_for_set", lambda autoref: autoref.wait_for_set_play()),
+            ("/autoref/start_playing", lambda autoref: autoref.free_set_play()),
+            ("/autoref/stop_play", lambda autoref: autoref.stop_play()),
+            ("/autoref/resume_play", lambda autoref: autoref.resume_play()),
+            ("/autoref/switch_half", lambda autoref: autoref.switch_half()),
+        ]
+        for service_name, action_fn in service_actions:
+            self.create_service(
+                Trigger,
+                service_name,
+                lambda _req, resp, _name=service_name, _fn=action_fn: self._call_autoref_service(_name, _fn, resp),
+            )
+
+    def _call_autoref_service(
+        self,
+        service_name: str,
+        action_fn: Callable[[Autoref], bool],
+        response: Trigger.Response | None = None,
+        timeout: float = 1.0,
+    ) -> Trigger.Response:
+        """Execute an autoref action on the simulation thread and report whether it was legal."""
+        resp = response if response is not None else Trigger.Response()
+        if self.autoref is None:
+            resp.success = False
+            resp.message = "Autoref is disabled"
+            return resp
+
+        done = threading.Event()
+        result: list[bool] = []
+
+        def _run(autoref: Autoref) -> None:
+            result.append(action_fn(autoref))
+            done.set()
+
+        self.enqueue_autoref_action(_run)
+        if not done.wait(timeout=timeout):
+            resp.success = False
+            resp.message = f"Timed out waiting for simulation step to apply {service_name} (is simulation paused?)"
+            return resp
+
+        applied = result[0]
+        resp.success = applied
+        resp.message = f"Applied {service_name}" if applied else f"Action {service_name} is not legal in current state"
+        if applied:
+            self.get_logger().info(f"[Autoref] Service {service_name} applied")
+        else:
+            self.get_logger().debug(f"[Autoref] Service {service_name} rejected (not legal in current state)")
+        return resp
+
+    def _poll_robot_responses(self) -> None:
+        """Record any present robots that have replied to GameController packets."""
+        if self.autoref is None or self.autoref_return_receiver is None:
+            return
+        team_to_side = {
+            self.autoref.config.home_team_number: Side.HOME,
+            self.autoref.config.away_team_number: Side.AWAY,
+        }
+        for team_number, player_number in self.autoref_return_receiver.poll():
+            side = team_to_side.get(team_number)
+            if side is None:
+                self.get_logger().debug(
+                    f"[Autoref] Ignored return packet from unknown team #{team_number} player #{player_number}"
+                )
+                continue
+            key = (side, player_number)
+            side_name = str(side).removeprefix("Side.")
+            if key in self._present_players and key not in self._responded_players:
+                self._responded_players.add(key)
+                self.get_logger().info(
+                    f"[Autoref] Robot {side_name} #{player_number} responded to GameController "
+                    f"({len(self._responded_players)}/{len(self._present_players)})"
+                )
+            else:
+                self.get_logger().debug(f"[Autoref] Observed return packet from {side_name} #{player_number}")
+
+    def _all_robots_responded(self) -> bool:
+        return not self._autoref_wait_for_robots or self._present_players.issubset(self._responded_players)
+
+    def _handle_autoref_lifecycle(self) -> None:
+        """Apply host-driven match lifecycle transitions (auto kick-off and auto halftime switch)."""
+        if self.autoref is None:
+            return
+        if self._pending_auto_kickoff_at is not None and self.time + 1e-9 >= self._pending_auto_kickoff_at:
+            if not self._all_robots_responded():
+                missing = sorted(
+                    self._present_players - self._responded_players,
+                    key=lambda p: (0 if p[0] == Side.HOME else 1, p[1]),
+                )
+                missing_str = ", ".join(f"{str(side).removeprefix('Side.')} #{num}" for side, num in missing)
+                self.get_logger().info(
+                    f"[Autoref] Waiting for robots to respond to GameController "
+                    f"({len(self._responded_players)}/{len(self._present_players)}; waiting for: {missing_str})",
+                    throttle_duration_sec=5.0,
+                )
+            else:
+                self._pending_auto_kickoff_at = None
+                if self.autoref.start_kick_off():
+                    self.get_logger().info("[Autoref] Started scheduled kick-off")
+        if self._autoref_auto_switch_half:
+            snap = self._last_autoref_snapshot
+            if snap is not None and snap.first_half and snap.state == "FINISHED" and self.autoref.switch_half():
+                self.get_logger().info("[Autoref] First half finished; automatically switched to second half")
+
+    def enqueue_autoref_action(self, action: Callable[[Autoref], None]) -> None:
+        """Schedule a callback to run on the simulation thread that owns the GameController."""
+        self._autoref_action_queue.put(action)
+
+    def _drain_autoref_actions(self) -> None:
+        if self.autoref is None:
+            return
+        ran_any = False
+        while True:
+            try:
+                action = self._autoref_action_queue.get_nowait()
+            except queue.Empty:
+                break
+            action(self.autoref)
+            ran_any = True
+        if ran_any:
+            state_changed = self._update_autoref_snapshot()
+            self._broadcast_autoref_state(force=state_changed)
+
+    def step_autoref_event(self) -> None:
+        if self.autoref is None:
+            return
+        self._poll_robot_responses()
+        ball_contacts, step_contacts = self._consume_step_contacts()
+        if ball_contacts:
+            contact_labels = ", ".join(f"{str(side).removeprefix('Side.')} #{num}" for side, num in ball_contacts)
+            self.get_logger().debug(f"[Autoref] Observed ball contact(s): {contact_labels}")
+        dt = self._autoref_step_frequency * self.timestep
+        ball_pos = self._get_ball_position()
+        commands = self.autoref.step(
+            dt,
+            ball_pos,
+            self._get_player_poses(),
+            ball_contacts=ball_contacts,
+        )
+        self._execute_autoref_commands(commands)
+        state_changed = self._update_autoref_snapshot()
+        if self.penalty_detectors is not None and self._last_autoref_snapshot is not None:
+            penalty_commands = self.penalty_detectors.update(
+                dt,
+                self.autoref,
+                self._last_autoref_snapshot,
+                ball_pos,
+                self._get_robot_physical_states(),
+                step_contacts,
+            )
+            self._execute_autoref_commands(penalty_commands)
+            state_changed |= self._update_autoref_snapshot()
+        self._handle_autoref_lifecycle()
+        state_changed |= self._update_autoref_snapshot()
+        self._broadcast_autoref_state(force=state_changed)
+
+    def destroy_node(self) -> bool:
+        if self.camera_renderer is not None:
+            self.camera_renderer.close()
+            self.camera_renderer = None
+        if self.segmentation_vision is not None:
+            self.segmentation_vision.close()
+            self.segmentation_vision = None
+        if self.autoref_broadcaster is not None:
+            self.autoref_broadcaster.close()
+        if self.autoref_return_receiver is not None:
+            self.autoref_return_receiver.close()
+        return super().destroy_node()
 
     def publish(self, executor: Callable[["RobotSimulation"], None]) -> None:
         for robot in self.robots:
@@ -980,6 +1580,10 @@ class RobotSimulation:
     @property
     def namespace(self) -> str:
         return self.robot.namespace
+
+    @property
+    def metadata(self) -> RobotMetadata | None:
+        return self.robot.metadata
 
     def _kinematic_cmd_vel_callback(self, msg: Twist) -> None:
         self.kin_cmd_vel = (float(msg.linear.x), float(msg.linear.y), float(msg.angular.z))

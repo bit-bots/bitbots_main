@@ -1,0 +1,13 @@
+; DO NOT EDIT (unless you know what you are doing)
+;
+; This subdirectory is a git "subrepo", and this file is maintained by the
+; git-include command (compatible with git-subrepo).
+; See https://github.com/flova/git-include
+;
+[subrepo]
+	remote = https://github.com/RoboCup-HumanoidSoccerLeague/GameController
+	branch = master
+	commit = b2955dd83dda9bb610b4ef9f9eb6228e11e1f95d
+	parent = 46062cc44001acc0b5fd0fd3567e18565835890b
+	method = merge
+	cmdver = git-include/0.1.5
