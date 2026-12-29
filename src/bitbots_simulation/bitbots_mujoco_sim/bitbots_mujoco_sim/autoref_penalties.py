@@ -33,6 +33,9 @@ GETUP_ATTEMPT_PAUSE_S = 1.0
 GOAL_CONTACT_LIMIT_S = 5.0
 GOAL_CONTACT_DEBOUNCE_S = 0.3
 
+# Playing with Arms / Hands (§ 12.5.9) threshold.
+ARM_HANDBALL_MIN_SPEED_RADPS = 0.2
+
 
 class SimAutorefFeatures(IntFlag):
     """Toggleable simulator-side penalty detectors complementing game_controller.Features."""
@@ -128,6 +131,11 @@ def _player_label(player_key: tuple[Side, int]) -> str:
     return f"{str(side).removeprefix('Side.')} #{player}"
 
 
+def _side_to_sign(side: Side, home_defends_left_goal: bool) -> float:
+    """Factor transforming global x to team x (own goal at -x, opponent goal at +x)."""
+    return -1.0 if (side == Side.HOME) == home_defends_left_goal else 1.0
+
+
 @dataclass
 class _FallEpisode:
     """Tracks get-up attempts and idle time during a single fall (§ 12.5.5)."""
@@ -202,6 +210,34 @@ class PenaltyDetectorManager:
     @staticmethod
     def _penalized_players(snapshot: GameStateSnapshot) -> set[tuple[Side, int]]:
         return {(p.side, p.player) for p in snapshot.penalties}
+
+    @staticmethod
+    def _is_goalkeeper(snapshot: GameStateSnapshot, key: tuple[Side, int]) -> bool:
+        side, player = key
+        return (snapshot.home_goalkeeper if side == Side.HOME else snapshot.away_goalkeeper) == player
+
+    def _point_in_own_penalty_area(
+        self,
+        side: Side,
+        home_defends_left_goal: bool,
+        x: float,
+        y: float,
+    ) -> bool:
+        team_x = _side_to_sign(side, home_defends_left_goal) * x
+        half_len = self.field.length * 0.5
+        return (
+            -half_len <= team_x <= -half_len + self.field.penalty_area_length
+            and abs(y) <= self.field.penalty_area_width * 0.5
+        )
+
+    def _has_foot_in_own_penalty_area(
+        self,
+        state: RobotPhysicalState,
+        home_defends_left_goal: bool,
+    ) -> bool:
+        return self._point_in_own_penalty_area(
+            state.side, home_defends_left_goal, state.l_foot_xy[0], state.l_foot_xy[1]
+        ) or self._point_in_own_penalty_area(state.side, home_defends_left_goal, state.r_foot_xy[0], state.r_foot_xy[1])
 
     def _apply_penalty(
         self,
@@ -391,6 +427,57 @@ class PenaltyDetectorManager:
                 else:
                     self._goal_contact_gap[key] = gap_s
 
+    def _check_playing_with_arms_hands(
+        self,
+        autoref: Autoref,
+        snapshot: GameStateSnapshot,
+        robot_states: dict[tuple[Side, int], RobotPhysicalState],
+        contacts: StepContacts,
+        commands: list[Command],
+    ) -> None:
+        """Enforce § 12.5.9: moving arms/hands to touch the ball (with goalie and fall/get-up exemptions)."""
+        if snapshot.stopped or snapshot.state != "PLAYING" or not contacts.ball_arm_contacts:
+            return
+
+        penalized = self._penalized_players(snapshot)
+        for key, contact_ball_pos in contacts.ball_arm_contacts.items():
+            if key in penalized:
+                continue
+            state = robot_states.get(key)
+            if state is None:
+                continue
+            if self.is_fallen_or_getting_up(key):
+                self._log_debug(f"[Autoref] Ignored arm-ball contact for {_player_label(key)} (fallen/getting up)")
+                continue
+            if self._is_goalkeeper(snapshot, key) and (
+                self._has_foot_in_own_penalty_area(state, snapshot.home_defends_left_goal)
+                or self._point_in_own_penalty_area(state.side, snapshot.home_defends_left_goal, state.x, state.y)
+            ):
+                self._log_debug(
+                    f"[Autoref] Ignored arm-ball contact for goalkeeper {_player_label(key)} inside own penalty area"
+                )
+                continue
+            if state.arm_joint_speed < ARM_HANDBALL_MIN_SPEED_RADPS:
+                self._log_debug(
+                    f"[Autoref] Ignored passive arm-ball contact for {_player_label(key)} "
+                    f"(arm_speed={state.arm_joint_speed:.2f} rad/s)"
+                )
+                continue
+
+            if self._apply_penalty(
+                autoref,
+                key,
+                PenaltyCall.PLAYING_WITH_ARMS_HANDS,
+                f"moved arm/hand into ball (arm_speed={state.arm_joint_speed:.2f} rad/s)",
+            ):
+                commands.append(
+                    Command.PlaceBall(
+                        x=contact_ball_pos[0],
+                        y=contact_ball_pos[1],
+                        z=max(contact_ball_pos[2], self.field.ball_radius),
+                    )
+                )
+
     def _update_fall_tracking(self, dt: float, states: dict[tuple[Side, int], RobotPhysicalState]) -> None:
         """Track fallen state and post-fall get-up grace windows for every present robot."""
         for key, state in states.items():
@@ -466,5 +553,7 @@ class PenaltyDetectorManager:
             self._check_incapable_robot(dt, autoref, snapshot, robot_states, contacts)
         if self._features & SimAutorefFeatures.PENALIZE_GOAL_CONTACT:
             self._check_goal_contact(dt, autoref, snapshot, robot_states, contacts)
+        if self._features & SimAutorefFeatures.PENALIZE_PLAYING_WITH_ARMS_HANDS:
+            self._check_playing_with_arms_hands(autoref, snapshot, robot_states, contacts, commands)
         _ = ball_pos
         return commands

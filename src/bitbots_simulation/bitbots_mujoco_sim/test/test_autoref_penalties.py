@@ -317,3 +317,103 @@ def test_goal_contact_penalizes_leaving_the_field_after_5s_with_debounce():
         step_contacts = StepContacts() if tick == 20 else touching
         manager.update(0.1, autoref, autoref.snapshot(), (0.0, 0.0, 0.07), states, step_contacts)
     assert _has_penalty(autoref, Side.HOME, 1, "LEAVING_THE_FIELD")
+
+
+def test_arms_hands_penalizes_active_field_player_and_replaces_ball():
+    dims = _kid_field()
+    autoref = Autoref(dims)
+    _enter_playing(autoref)
+    manager = PenaltyDetectorManager(dims, features=SimAutorefFeatures.PENALIZE_PLAYING_WITH_ARMS_HANDS)
+    key = (Side.HOME, 1)
+
+    # Passive (non-moving) arm touch is ignored.
+    passive = {key: _make_state(arm_joint_speed=0.05)}
+    cmds = manager.update(
+        0.02,
+        autoref,
+        autoref.snapshot(),
+        (1.0, 0.5, 0.07),
+        passive,
+        StepContacts(ball_arm_contacts={key: (0.8, 0.4, 0.07)}),
+    )
+    assert cmds == []
+    assert not _has_penalty(autoref, Side.HOME, 1, "PLAYING_WITH_ARMS_HANDS")
+
+    # Active arm swing into ball penalizes and emits PlaceBall at the contact location.
+    active = {key: _make_state(arm_joint_speed=1.2)}
+    cmds = manager.update(
+        0.02,
+        autoref,
+        autoref.snapshot(),
+        (1.5, 0.5, 0.07),
+        active,
+        StepContacts(ball_arm_contacts={key: (0.8, 0.4, 0.07)}),
+    )
+    assert _has_penalty(autoref, Side.HOME, 1, "PLAYING_WITH_ARMS_HANDS")
+    assert len(cmds) == 1
+    assert cmds[0].x == pytest.approx(0.8)
+    assert cmds[0].y == pytest.approx(0.4)
+
+
+def test_arms_hands_exempts_goalkeeper_in_own_penalty_area_and_fallen_players():
+    dims = _kid_field()
+    autoref = Autoref(dims)
+    _enter_playing(autoref)
+    manager = PenaltyDetectorManager(dims, features=SimAutorefFeatures.PENALIZE_PLAYING_WITH_ARMS_HANDS)
+
+    # Default goalkeeper is player #1. Inside HOME's own penalty area (x in [-4.5, -2.5], |y| <= 2.0): exempt.
+    gk_key = (Side.HOME, 1)
+    gk_in_box = {
+        gk_key: _make_state(
+            x=-3.5,
+            y=0.0,
+            l_foot_xy=(-3.5, 0.08),
+            r_foot_xy=(-3.5, -0.08),
+            arm_joint_speed=2.0,
+        )
+    }
+    cmds = manager.update(
+        0.02,
+        autoref,
+        autoref.snapshot(),
+        (-3.2, 0.0, 0.07),
+        gk_in_box,
+        StepContacts(ball_arm_contacts={gk_key: (-3.2, 0.0, 0.07)}),
+    )
+    assert cmds == []
+    assert not _has_penalty(autoref, Side.HOME, 1, "PLAYING_WITH_ARMS_HANDS")
+
+    # Goalkeeper outside its own penalty area IS penalized for moving arms into the ball.
+    gk_outside = {
+        gk_key: _make_state(
+            x=-1.0,
+            y=0.0,
+            l_foot_xy=(-1.0, 0.08),
+            r_foot_xy=(-1.0, -0.08),
+            arm_joint_speed=2.0,
+        )
+    }
+    cmds = manager.update(
+        0.02,
+        autoref,
+        autoref.snapshot(),
+        (-0.8, 0.0, 0.07),
+        gk_outside,
+        StepContacts(ball_arm_contacts={gk_key: (-0.8, 0.0, 0.07)}),
+    )
+    assert _has_penalty(autoref, Side.HOME, 1, "PLAYING_WITH_ARMS_HANDS")
+    assert len(cmds) == 1
+
+    # Fallen field player (AWAY #2) touching the ball with moving arms during fall/get-up is exempt.
+    away_key = (Side.AWAY, 2)
+    fallen_away = {away_key: _make_state(side=Side.AWAY, player=2, x=1.0, tilt_angle=1.2, z=0.15, arm_joint_speed=2.5)}
+    cmds = manager.update(
+        0.02,
+        autoref,
+        autoref.snapshot(),
+        (1.0, 0.1, 0.07),
+        fallen_away,
+        StepContacts(ball_arm_contacts={away_key: (1.0, 0.1, 0.07)}),
+    )
+    assert cmds == []
+    assert not _has_penalty(autoref, Side.AWAY, 2, "PLAYING_WITH_ARMS_HANDS")
