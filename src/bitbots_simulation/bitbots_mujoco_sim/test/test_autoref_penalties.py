@@ -1,7 +1,7 @@
 import math
 
 import pytest
-from bitbots_mujoco_sim.autoref import Autoref
+from bitbots_mujoco_sim.autoref import Autoref, AutorefConfig
 from bitbots_mujoco_sim.autoref_penalties import (
     GETUP_GRACE_DURATION_S,
     BodyPart,
@@ -14,7 +14,7 @@ from bitbots_mujoco_sim.autoref_penalties import (
     classify_body_part,
     convex_hull_2d,
 )
-from game_controller import FieldDimensions, Side
+from game_controller import FieldDimensions, FinishSetPlay, PlayerPose, SetPlay, Side, StartSetPlay
 
 
 def _kid_field() -> FieldDimensions:
@@ -646,3 +646,99 @@ def test_pushing_kicking_robot_and_stationary_exemptions():
         )
     assert not _has_penalty(autoref, Side.HOME, 3, "PUSHING")
     assert not _has_penalty(autoref, Side.AWAY, 3, "PUSHING")
+
+
+def _trigger_forceful_push(
+    manager: PenaltyDetectorManager,
+    autoref: Autoref,
+    *,
+    offender_x: float,
+    offender_y: float,
+    ball: tuple[float, float, float] = (0.0, 0.0, 0.07),
+) -> None:
+    home_p = (Side.HOME, 2)
+    away_p = (Side.AWAY, 2)
+    pair = canonical_player_pair(home_p, away_p)
+    hit = {
+        home_p: _make_state(side=Side.HOME, player=2, x=offender_x, y=offender_y, yaw=0.0, vx=0.25),
+        away_p: _make_state(side=Side.AWAY, player=2, x=offender_x + 0.25, y=offender_y, yaw=0.0, vx=0.0),
+    }
+    fall = {
+        home_p: _make_state(side=Side.HOME, player=2, x=offender_x + 0.05, y=offender_y, yaw=0.0, vx=0.10),
+        away_p: _make_state(
+            side=Side.AWAY, player=2, x=offender_x + 0.35, y=offender_y, yaw=0.0, vx=0.15, tilt_angle=0.70
+        ),
+    }
+    manager.update(0.1, autoref, autoref.snapshot(), ball, hit, StepContacts(opponent_contacts={pair: 45.0}))
+    manager.update(0.1, autoref, autoref.snapshot(), ball, fall, StepContacts())
+
+
+def test_pushing_open_field_awards_direct_free_kick_and_resumes_play():
+    dims = _kid_field()
+    autoref = Autoref(dims, config=AutorefConfig(time_until_resume=0.5))
+    _enter_playing(autoref)
+    manager = PenaltyDetectorManager(dims, features=SimAutorefFeatures.PENALIZE_PUSHING)
+
+    _trigger_forceful_push(manager, autoref, offender_x=0.0, offender_y=0.0)
+    snap = autoref.snapshot()
+    assert _has_penalty(autoref, Side.HOME, 2, "PUSHING")
+    assert snap.state == "PLAYING"
+    assert snap.set_play == "DIRECT_FREE_KICK"
+    assert snap.kicking_side == Side.AWAY
+    assert snap.stopped
+
+    # Advance both Autoref and PenaltyDetectorManager past time_until_resume -> play resumes cleanly.
+    poses = {(Side.AWAY, 2): PlayerPose(x=0.5, y=0.0, theta=math.pi, radius=0.15)}
+    states = {(Side.AWAY, 2): _make_state(side=Side.AWAY, player=2, x=0.5, y=0.0, yaw=math.pi)}
+    for _ in range(6):
+        autoref.step(0.1, (0.0, 0.0, 0.07), poses)
+        manager.update(0.1, autoref, autoref.snapshot(), (0.0, 0.0, 0.07), states, StepContacts())
+
+    snap_after = autoref.snapshot()
+    assert snap_after.state == "PLAYING"
+    assert snap_after.set_play == "DIRECT_FREE_KICK"
+    assert snap_after.kicking_side == Side.AWAY
+    assert not snap_after.stopped
+
+
+def test_pushing_in_own_penalty_area_awards_penalty_kick():
+    dims = _kid_field()
+    autoref = Autoref(dims)
+    _enter_playing(autoref)
+    manager = PenaltyDetectorManager(dims, features=SimAutorefFeatures.PENALIZE_PUSHING)
+
+    # HOME defends -x; HOME's penalty area is x in [-4.5, -2.5], |y| <= 2.0.
+    _trigger_forceful_push(manager, autoref, offender_x=-3.5, offender_y=0.5)
+    snap = autoref.snapshot()
+    assert _has_penalty(autoref, Side.HOME, 2, "PUSHING")
+    assert snap.state == "READY"
+    assert snap.set_play == "PENALTY_KICK"
+    assert snap.kicking_side == Side.AWAY
+    assert not snap.stopped
+
+
+def test_pushing_during_active_free_kick_or_ready_does_not_award_new_restart():
+    dims = _kid_field()
+    # Case 1: Pushing during an existing THROW_IN (§ 13.3.2) -> removal penalty only, no new free kick.
+    autoref = Autoref(dims)
+    _enter_playing(autoref)
+    assert autoref.apply(FinishSetPlay())
+    assert autoref.apply(StartSetPlay(SetPlay.THROW_IN, side=Side.HOME))
+    assert autoref.resume_play()
+    manager = PenaltyDetectorManager(dims, features=SimAutorefFeatures.PENALIZE_PUSHING)
+
+    _trigger_forceful_push(manager, autoref, offender_x=0.0, offender_y=0.0)
+    snap = autoref.snapshot()
+    assert _has_penalty(autoref, Side.HOME, 2, "PUSHING")
+    assert snap.set_play == "THROW_IN"
+    assert snap.kicking_side == Side.HOME
+
+    # Case 2: Pushing during READY -> removal penalty only, stays in READY without starting a Penalty Kick.
+    autoref_ready = Autoref(dims)
+    assert autoref_ready.start_kick_off()
+    manager_ready = PenaltyDetectorManager(dims, features=SimAutorefFeatures.PENALIZE_PUSHING)
+    _trigger_forceful_push(manager_ready, autoref_ready, offender_x=-3.5, offender_y=0.0)
+    snap_ready = autoref_ready.snapshot()
+    assert _has_penalty(autoref_ready, Side.HOME, 2, "PUSHING")
+    assert snap_ready.state == "READY"
+    assert snap_ready.set_play == "NONE"

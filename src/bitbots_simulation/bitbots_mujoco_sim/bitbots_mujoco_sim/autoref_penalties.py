@@ -6,7 +6,18 @@ from dataclasses import dataclass, field
 from enum import Enum, IntFlag
 from typing import Any
 
-from game_controller import ActionSource, Command, FieldDimensions, Penalize, PenaltyCall, Side
+from game_controller import (
+    ActionSource,
+    Command,
+    FieldDimensions,
+    FinishSetPlay,
+    Penalize,
+    PenaltyCall,
+    SetPlay,
+    Side,
+    StartSetPlay,
+    StopPlay,
+)
 
 from bitbots_mujoco_sim.autoref import Autoref, GameStateSnapshot
 
@@ -151,9 +162,17 @@ def canonical_player_pair(p1: tuple[Side, int], p2: tuple[Side, int]) -> tuple[t
     return (p1, p2) if k1 <= k2 else (p2, p1)
 
 
+def _side_label(side: Side) -> str:
+    return str(side).removeprefix("Side.")
+
+
+def _opponent_side(side: Side) -> Side:
+    return Side.AWAY if side == Side.HOME else Side.HOME
+
+
 def _player_label(player_key: tuple[Side, int]) -> str:
     side, player = player_key
-    return f"{str(side).removeprefix('Side.')} #{player}"
+    return f"{_side_label(side)} #{player}"
 
 
 def _side_to_sign(side: Side, home_defends_left_goal: bool) -> float:
@@ -312,9 +331,10 @@ class PenaltyDetectorManager:
         self._goal_contact_gap: dict[tuple[Side, int], float] = {}
         # Ball Holding (§ 12.5.7) per-player leaky-bucket hold timer.
         self._ball_hold_time: dict[tuple[Side, int], float] = {}
-        # Pushing (§ 12.5.10) per-pair contact episodes and victim protection timers.
+        # Pushing (§ 12.5.10) per-pair contact episodes, victim protection, and free-kick auto-resume timer.
         self._push_episodes: dict[tuple[tuple[Side, int], tuple[Side, int]], _PushEpisode] = {}
         self._push_protected_remaining: dict[tuple[Side, int], float] = {}
+        self._pending_resume_remaining: float | None = None
 
     def _log_debug(self, message: str) -> None:
         if self._logger is not None:
@@ -947,6 +967,60 @@ class PenaltyDetectorManager:
 
         return offenses
 
+    def _update_pending_resume(self, dt: float, autoref: Autoref, snapshot: GameStateSnapshot) -> None:
+        """Resume play after time_until_resume for simulator-initiated Direct Free Kicks."""
+        if self._pending_resume_remaining is None:
+            return
+        if not snapshot.stopped or snapshot.state != "PLAYING" or snapshot.set_play != "DIRECT_FREE_KICK":
+            self._pending_resume_remaining = None
+            return
+        self._pending_resume_remaining -= dt
+        if self._pending_resume_remaining <= 0.0:
+            self._pending_resume_remaining = None
+            if autoref.apply(StopPlay(resume=True), source=ActionSource.AUTOREFEREE):
+                self._log_info("[Autoref] Resumed play for Pushing Free Kick")
+
+    def _award_pushing_restart(
+        self,
+        autoref: Autoref,
+        snapshot: GameStateSnapshot,
+        offenses: list[_PushingOffense],
+    ) -> None:
+        """Award a Pushing Free Kick (§ 13.1) or Penalty Kick (§ 14.1) on live-play pushing fouls."""
+        if not offenses or snapshot.stopped or snapshot.state != "PLAYING" or snapshot.set_play != "NONE":
+            return
+
+        offense = offenses[0]
+        offender_side = offense.offender[0]
+        opponent_side = _opponent_side(offender_side)
+        in_own_penalty_area = self._point_in_own_penalty_area(
+            offender_side, snapshot.home_defends_left_goal, offense.x, offense.y
+        )
+
+        set_play = SetPlay.PENALTY_KICK if in_own_penalty_area else SetPlay.DIRECT_FREE_KICK
+        action = StartSetPlay(set_play, side=opponent_side)
+        # During the opening kick-off window (encoded as SET_PLAY_NONE on the wire), GameController
+        # rejects starting a new set play for the same kicking side until FinishSetPlay is applied.
+        if not autoref.is_legal(action) and autoref.is_legal(FinishSetPlay()):
+            autoref.apply(FinishSetPlay(), source=ActionSource.AUTOREFEREE)
+
+        if not autoref.apply(action, source=ActionSource.AUTOREFEREE):
+            return
+
+        if in_own_penalty_area:
+            self._log_info(
+                f"[Autoref] Awarded Penalty Kick to {_side_label(opponent_side)} "
+                f"(pushing by {_player_label(offense.offender)} inside own penalty area)"
+            )
+        else:
+            # Upstream Autoreferee only schedules auto-resume for set plays it starts itself;
+            # schedule the matching time_until_resume countdown here so play does not stay stopped.
+            self._pending_resume_remaining = max(0.0, autoref.config.time_until_resume)
+            self._log_info(
+                f"[Autoref] Awarded Pushing Free Kick to {_side_label(opponent_side)} "
+                f"(pushing by {_player_label(offense.offender)})"
+            )
+
     def _update_fall_tracking(self, dt: float, states: dict[tuple[Side, int], RobotPhysicalState]) -> None:
         """Track fallen state and post-fall get-up grace windows for every present robot."""
         for key, state in states.items():
@@ -1017,6 +1091,7 @@ class PenaltyDetectorManager:
         """Run all enabled simulator-side penalty detectors for one autoref tick."""
         self._update_fall_tracking(dt, robot_states)
         self._log_contact_observations(contacts)
+        self._update_pending_resume(dt, autoref, snapshot)
         commands: list[Command] = []
         if self._features & SimAutorefFeatures.PENALIZE_INCAPABLE_ROBOT:
             self._check_incapable_robot(dt, autoref, snapshot, robot_states, contacts)
@@ -1027,5 +1102,6 @@ class PenaltyDetectorManager:
         if self._features & SimAutorefFeatures.PENALIZE_BALL_HOLDING:
             self._check_ball_holding(dt, autoref, snapshot, ball_pos, robot_states, contacts, commands)
         if self._features & SimAutorefFeatures.PENALIZE_PUSHING:
-            self._check_pushing(dt, autoref, snapshot, ball_pos, robot_states, contacts, commands)
+            pushing_offenses = self._check_pushing(dt, autoref, snapshot, ball_pos, robot_states, contacts, commands)
+            self._award_pushing_restart(autoref, snapshot, pushing_offenses)
         return commands
