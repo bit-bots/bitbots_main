@@ -5,6 +5,11 @@ ball, and robot model attachment. ``generate_world_xml`` populates the pitch pla
 visual-only field-line mesh (generated via ``soccer_field_map_generator`` from the
 field's ``map_generator.yaml`` when present), sized goal frames, and per-robot
 ``<frame>`` placements from the field configuration in ``bitbots_parameter_blackboard``.
+
+Note: This module is imported directly by ``mujoco_simulation.launch.py``. Keep
+its imports lightweight to avoid slowing down launch startup; put helpers that
+need heavier dependencies (such as ``mujoco`` or ``game_controller``) in
+``game_setup.py`` instead.
 """
 
 import hashlib

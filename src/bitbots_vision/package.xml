@@ -7,8 +7,8 @@
   <description>
     RF-DETR-based vision for the Hamburg Bit-Bots.
     Detects balls, goal posts, obstacles, and robots and segments field lines
-    using a single ONNX model with separate detection and segmentation heads.
-    Runs inference via ONNX Runtime with TensorRT, CUDA, WebGPU, or CPU execution providers.
+    using a single model with separate detection and segmentation heads.
+    Runs inference on Vulkan devices with kernels that are optimized for this model, based on ggml.
   </description>
 
   <maintainer email="7vahl@informatik.uni-hamburg.de">Florian Vahl</maintainer>

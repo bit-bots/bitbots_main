@@ -29,8 +29,7 @@ bitbots_vision:
     path:
       type: string
       description: >
-        Path to the RF-DETR model directory.
-        Must contain 'onnx/rfdetr.onnx' and 'model_config.yaml'.
+        Path to the RF-DETR model, which is either a GGUF file or a directory that contains 'gguf/rfdetr.gguf'.
         If the path does not exist, we try to resolve it as
         '$CONDA_PREFIX/share/bitbots_model_<value>', resolving it as a conda package name instead.
 

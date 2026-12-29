@@ -17,6 +17,7 @@
   <buildtool_depend>ament_cmake</buildtool_depend>
 
   <depend>rclpy</depend>
+  <depend>builtin_interfaces</depend>
   <depend>sensor_msgs</depend>
   <depend>std_msgs</depend>
   <depend>std_srvs</depend>
@@ -32,6 +33,8 @@
   <depend>ament_index_python</depend>
   <depend>python3-numpy</depend>
   <depend>python3-mujoco</depend>
+  <depend>game_controller_vendor</depend>
+  <depend>game_controller_hsl</depend>
   <depend>python3-opencv</depend>
   <depend>python3-pil</depend>
   <depend>python3-transforms3d</depend>
