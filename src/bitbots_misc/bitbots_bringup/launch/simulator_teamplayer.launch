@@ -5,7 +5,10 @@
     <arg name="behavior_dsd_file" default="main.dsd" description="The behavior dsd file that should be used" />
     <arg name="game_controller" default="true" description="Whether the Gamecontroller module should be started" />
     <arg name="localization" default="particle" description="Select particle-filter localization (particle), simulator-ground-truth localization (fake), or a static map frame (static)" />
-    <arg name="motion" default="true" description="Whether the motion control system should be started" />
+    <arg name="motion" default="real" description="Select full motion stack (real), lightweight kinematic motion_faker with folded-in head control (fake), or disable motion (none)" />
+    <arg name="fake_motion_odom_drift" default="0.0" description="Random-walk odometry drift standard deviation when motion:=fake" />
+    <arg name="fake_motion_kick_speed_noise" default="0.0" description="Gaussian kick speed noise standard deviation when motion:=fake" />
+    <arg name="fake_motion_kick_angle_noise" default="0.0" description="Gaussian kick heading noise standard deviation when motion:=fake" />
     <arg name="path_planning" default="true" description="Whether the path planning should be started"/>
     <arg name="teamcom" default="false" description="Whether the team communication system should be started" />
     <arg name="vision" default="real" description="Select camera-based vision (real), in-process MuJoCo segmentation 2D vision (segmentation), fake 3D perception from simulator ground truth (fake_3d), or disable vision (none)" />
@@ -18,13 +21,24 @@
     <arg name="world_model" default="true" description="Whether the world model should be started"/>
     <arg name="rl_motion" default="true" description="Whether to use the RL motion system instead of the regular one" />
     <arg name="web" default="true" description="Use web-based mjviser viewer instead of the native MuJoCo viewer"/>
+    <arg name="simulator" default="mujoco" description="Select simulator backend: mujoco (3D MuJoCo physics/kinematics) or 2d (pure-Python 2D kinematic simulator)"/>
+    <arg name="kinematic_robot_model" default="auto" description="Robot model for MuJoCo kinematic mode: auto (capsule for fake_3d/none, piplus for real/segmentation), capsule, or piplus"/>
+    <arg name="real_time_factor" default="1.0" description="Target real-time factor for the 2D simulator (zero or negative runs uncapped)"/>
 
-    <!-- load the general simulator -->
-    <group>
+    <!-- load the selected simulator backend -->
+    <group if="$(eval '\'$(var simulator)\'.strip().lower() == \'mujoco\'')">
         <include file="$(find-pkg-share bitbots_mujoco_sim)/launch/simulator.launch" >
             <arg name="web" value="$(var web)" />
             <arg name="vision" value="$(eval '\'$(var vision)\'.strip().lower() if \'$(var vision)\'.strip().lower() in (\'real\', \'segmentation\') else \'none\'')" />
             <arg name="segmentation_scale" value="$(var segmentation_scale)" />
+            <arg name="kinematic_motion" value="$(eval '\'true\' if \'$(var motion)\'.strip().lower() == \'fake\' else \'false\'')" />
+            <arg name="kinematic_robot_model" value="$(eval '\'piplus\' if (\'$(var kinematic_robot_model)\'.strip().lower() == \'piplus\' or (\'$(var kinematic_robot_model)\'.strip().lower() == \'auto\' and \'$(var vision)\'.strip().lower() in (\'real\', \'segmentation\'))) else \'capsule\'')" />
+        </include>
+    </group>
+    <group if="$(eval '\'$(var simulator)\'.strip().lower() == \'2d\'')">
+        <include file="$(find-pkg-share bitbots_2d_sim)/launch/sim_2d.launch">
+            <arg name="vision" value="none" />
+            <arg name="real_time_factor" value="$(var real_time_factor)" />
         </include>
     </group>
 
@@ -37,6 +51,9 @@
         <arg name="ipm" value="$(var ipm)" />
         <arg name="localization" value="$(var localization)" />
         <arg name="motion" value="$(var motion)" />
+        <arg name="fake_motion_odom_drift" value="$(var fake_motion_odom_drift)" />
+        <arg name="fake_motion_kick_speed_noise" value="$(var fake_motion_kick_speed_noise)" />
+        <arg name="fake_motion_kick_angle_noise" value="$(var fake_motion_kick_angle_noise)" />
         <arg name="sim" value="true" />
         <arg name="path_planning" value="$(var path_planning)" />
         <arg name="teamcom" value="$(var teamcom)" />

@@ -3,7 +3,7 @@
     <!-- arguments -->
     <arg name="behavior" default="true" description="if the behavior should be started" />
     <arg name="ipm" default="false" description="if the soccer ipm should be used" />
-    <arg name="motion" default="true" description="if the motion should be started" />
+    <arg name="motion" default="real" description="Select full motion stack (real) or disable motion (none)" />
     <arg name="game_controller" default="false" description="if the game controller node should be started" />
     <arg name="fieldname" default="small_division_2026" description="Loads field settings" />
 
@@ -14,7 +14,7 @@
     <node name="dummy_imu" pkg="bitbots_utils" exec="dummy_imu.py" />
 
     <!-- launch motion nodes -->
-    <include if="$(var motion)" file="$(find-pkg-share bitbots_bringup)/launch/motion.launch">
+    <include if="$(eval '\'$(var motion)\'.strip().lower() == \'real\'')" file="$(find-pkg-share bitbots_bringup)/launch/motion.launch">
         <arg name="viz" value="true" />
     </include>
 

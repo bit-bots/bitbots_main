@@ -11,7 +11,7 @@
         <arg name="game_controller" value="false" />
         <arg name="ipm" value="true" />
         <arg name="localization" value="static" />
-        <arg name="motion" value="true" />
+        <arg name="motion" value="real" />
         <arg name="monitoring" value="$(var monitoring)" />
         <arg name="path_planning" value="false" />
         <arg name="record" value="$(var record)" />

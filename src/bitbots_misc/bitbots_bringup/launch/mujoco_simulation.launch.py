@@ -3,7 +3,12 @@ from pathlib import Path
 
 import yaml
 from ament_index_python.packages import get_package_share_directory
-from bitbots_mujoco_sim.world import compute_game_settings, generate_world_xml, parse_num_robots
+from bitbots_mujoco_sim.world import (
+    KINEMATIC_CAPSULE_MODEL,
+    compute_game_settings,
+    generate_world_xml,
+    parse_num_robots,
+)
 from launch import LaunchDescription
 from launch.actions import (
     DeclareLaunchArgument,
@@ -31,7 +36,15 @@ TEAMPLAYER_ARGS = [
         "or a static map frame (static)",
         "",
     ),
-    ("motion", "Whether the motion control system should be started", ""),
+    (
+        "motion",
+        "Select full motion stack (real), lightweight kinematic motion_faker with folded-in head control (fake), "
+        "or disable motion (none)",
+        "",
+    ),
+    ("fake_motion_odom_drift", "Random-walk odometry drift standard deviation when motion:=fake", ""),
+    ("fake_motion_kick_speed_noise", "Gaussian kick speed noise standard deviation when motion:=fake", ""),
+    ("fake_motion_kick_angle_noise", "Gaussian kick heading noise standard deviation when motion:=fake", ""),
     ("path_planning", "Whether the path planning should be started", ""),
     ("teamcom", "Whether the team communication system should be started", ""),
     (
@@ -64,6 +77,9 @@ TEAMPLAYER_ARGS = [
 
 
 VALID_VISION_MODES = ("real", "fake_3d", "segmentation", "none")
+VALID_MOTION_MODES = ("real", "fake", "none")
+VALID_SIMULATORS = ("mujoco", "2d")
+VALID_KINEMATIC_MODELS = ("auto", "capsule", "piplus")
 
 
 def generate_domain_bridge_config(
@@ -73,6 +89,8 @@ def generate_domain_bridge_config(
     camera_active: bool = True,
     bridge_ground_truth: bool = False,
     bridge_segmentation_vision: bool = False,
+    kinematic_motion: bool = False,
+    bridge_head_angles: bool = False,
 ) -> Path:
     """Generate domain bridge config file for a single robot.
 
@@ -106,11 +124,16 @@ def generate_domain_bridge_config(
 
     # Sensor topics: main → robot domain (with remap to remove namespace)
     sensor_topics = [
-        ("joint_states", "sensor_msgs/msg/JointState"),
-        ("imu/data", "sensor_msgs/msg/Imu"),
         ("zed/zed_node/rgb/camera_info", "sensor_msgs/msg/CameraInfo"),
         ("ground_truth/pose", "geometry_msgs/msg/PoseStamped"),
     ]
+    if not kinematic_motion:
+        sensor_topics.extend(
+            [
+                ("joint_states", "sensor_msgs/msg/JointState"),
+                ("imu/data", "sensor_msgs/msg/Imu"),
+            ]
+        )
     if camera_active:
         sensor_topics.append(("zed/zed_node/rgb/image_rect_color", "sensor_msgs/msg/Image"))
     if bridge_segmentation_vision:
@@ -129,14 +152,28 @@ def generate_domain_bridge_config(
             "remap": topic_suffix,
         }
 
-    # Command topic: robot domain → main (reversed direction)
-    # Key is source topic in from_domain, remap is destination in to_domain
-    config["topics"]["joint_command"] = {
-        "type": "bitbots_msgs/msg/JointCommand",
-        "from_domain": robot_domain,
-        "to_domain": main_domain,
-        "remap": f"{namespace}/joint_command",
-    }
+    # Command topics: robot domain → main (reversed direction)
+    if kinematic_motion:
+        command_topics = [
+            ("fake_motion/cmd_vel", "geometry_msgs/msg/Twist"),
+            ("fake_motion/kick_impulse", "geometry_msgs/msg/Vector3"),
+        ]
+        if bridge_head_angles:
+            command_topics.append(("fake_motion/head_angles", "geometry_msgs/msg/Vector3"))
+        for topic_suffix, msg_type in command_topics:
+            config["topics"][topic_suffix] = {
+                "type": msg_type,
+                "from_domain": robot_domain,
+                "to_domain": main_domain,
+                "remap": f"{namespace}/{topic_suffix}",
+            }
+    else:
+        config["topics"]["joint_command"] = {
+            "type": "bitbots_msgs/msg/JointCommand",
+            "from_domain": robot_domain,
+            "to_domain": main_domain,
+            "remap": f"{namespace}/joint_command",
+        }
 
     config_path = output_dir / f"robot{robot_domain}_bridge.yaml"
     with open(config_path, "w") as f:
@@ -166,31 +203,66 @@ def launch_setup(context):
     use_web = bool(get_flag(context, "web"))
     start_teamplayer = bool(get_flag(context, "teamplayer"))
     segmentation_scale = float(LaunchConfiguration("segmentation_scale").perform(context))
+    simulator_backend = LaunchConfiguration("simulator").perform(context).strip().lower()
+    if simulator_backend not in VALID_SIMULATORS:
+        raise ValueError(
+            f"Invalid simulator backend '{simulator_backend}'. Expected one of: {', '.join(VALID_SIMULATORS)}"
+        )
+
+    kinematic_model = LaunchConfiguration("kinematic_robot_model").perform(context).strip().lower()
+    if kinematic_model not in VALID_KINEMATIC_MODELS:
+        raise ValueError(
+            f"Invalid kinematic_robot_model '{kinematic_model}'. Expected one of: {', '.join(VALID_KINEMATIC_MODELS)}"
+        )
+
+    real_time_factor = float(LaunchConfiguration("real_time_factor").perform(context))
+    publish_markers = bool(get_flag(context, "publish_markers"))
+
     package_share = get_package_share_directory("bitbots_mujoco_sim")
     bridge_config_dir = Path(package_share) / "config" / "domain_bridges"
 
-    # An unset vision argument falls back to the teamplayer default ("real")
-    vision_mode = (LaunchConfiguration("vision").perform(context) or "real").strip().lower()
+    raw_vision = LaunchConfiguration("vision").perform(context).strip().lower()
+    raw_motion = LaunchConfiguration("motion").perform(context).strip().lower()
+    raw_localization = LaunchConfiguration("localization").perform(context).strip().lower()
+
+    if simulator_backend == "2d":
+        # Pure-Python 2D backend has no camera renderer or articulated physics.
+        vision_mode = raw_vision or "fake_3d"
+        motion_mode = raw_motion or "fake"
+        localization_mode = raw_localization or "fake"
+        if vision_mode not in ("fake_3d", "none"):
+            raise ValueError(
+                f"simulator:=2d does not support vision:={vision_mode}; use vision:=fake_3d or vision:=none."
+            )
+        if motion_mode not in ("fake", "none"):
+            raise ValueError(f"simulator:=2d does not support motion:={motion_mode}; use motion:=fake or motion:=none.")
+    else:
+        vision_mode = raw_vision or "real"
+        motion_mode = raw_motion or "real"
+        localization_mode = raw_localization
+
     if vision_mode not in VALID_VISION_MODES:
         raise ValueError(f"Invalid vision mode '{vision_mode}'. Expected one of: {', '.join(VALID_VISION_MODES)}")
+    if motion_mode not in VALID_MOTION_MODES:
+        raise ValueError(f"Invalid motion mode '{motion_mode}'. Expected one of: {', '.join(VALID_MOTION_MODES)}")
 
     camera_active = vision_mode == "real"
     segmentation_vision = vision_mode == "segmentation"
     bridge_ground_truth = vision_mode == "fake_3d"
+    kinematic_motion = motion_mode == "fake" or simulator_backend == "2d"
+    bridge_head_angles = kinematic_motion and (camera_active or segmentation_vision)
 
-    # Get teamplayer argument values - only pass if explicitly set (not empty)
-    teamplayer_args = ["sim:=true", f"fieldname:={field_name}"]  # sim is always true for mujoco simulation
+    # Get teamplayer argument values - only pass if explicitly set (not empty) or defaulted for 2D sim
+    teamplayer_overrides = {
+        "vision": vision_mode if (raw_vision or simulator_backend == "2d") else "",
+        "motion": motion_mode if (raw_motion or simulator_backend == "2d") else "",
+        "localization": localization_mode if (raw_localization or simulator_backend == "2d") else "",
+    }
+    teamplayer_args = ["sim:=true", f"fieldname:={field_name}"]  # sim is always true for simulation
     for arg_name, _, _ in TEAMPLAYER_ARGS:
-        value = LaunchConfiguration(arg_name).perform(context)
+        value = teamplayer_overrides.get(arg_name, LaunchConfiguration(arg_name).perform(context))
         if value:  # Only pass if not empty string
             teamplayer_args.append(f"{arg_name}:={value}")
-
-    world_file = generate_world_xml(
-        teams,
-        package_share,
-        robot_type,
-        field_name=field_name,
-    )
 
     # Compute individual game settings for every robot so that each robot gets its
     # own team affiliation, bot id and role instead of relying on hand-written
@@ -199,7 +271,6 @@ def launch_setup(context):
 
     actions = []
 
-    localization_mode = LaunchConfiguration("localization").perform(context).strip().lower()
     if vision_mode == "fake_3d" and localization_mode in ("", "particle"):
         actions.append(
             LogInfo(
@@ -210,39 +281,82 @@ def launch_setup(context):
             )
         )
 
-    sim_env = {}
-    if use_web and (camera_active or segmentation_vision) and "MUJOCO_GL" not in os.environ:
-        # The web viewer runs headless, so MuJoCo needs EGL instead of GLFW for camera/segmentation rendering
-        sim_env["MUJOCO_GL"] = "egl"
+    if simulator_backend == "2d":
+        actions.append(
+            LogInfo(
+                msg=(
+                    f"Starting pure-Python 2D simulation with {num_robots} robot(s) "
+                    f"(vision={vision_mode}, motion={motion_mode}, rtf={real_time_factor})"
+                )
+            ),
+        )
+        actions.append(
+            Node(
+                package="bitbots_2d_sim",
+                executable="sim_2d",
+                name="sim_interface",
+                output="screen",
+                emulate_tty=True,
+                parameters=[
+                    {
+                        "num_robots": str(num_robots_spec),
+                        "fieldname": field_name,
+                        "use_namespace": True,
+                        "real_time_factor": real_time_factor,
+                        "publish_markers": publish_markers,
+                    }
+                ],
+            ),
+        )
+    else:
+        use_capsule = kinematic_motion and (
+            kinematic_model == "capsule" or (kinematic_model == "auto" and not (camera_active or segmentation_vision))
+        )
+        resolved_robot_type = KINEMATIC_CAPSULE_MODEL if use_capsule else robot_type
+        resolved_kin_model = "capsule" if use_capsule else "piplus"
 
-    actions.append(
-        LogInfo(
-            msg=(
-                f"Starting MuJoCo simulation with {num_robots} robot(s) "
-                f"(vision={vision_mode}, camera_active={camera_active}, "
-                f"segmentation_vision={segmentation_vision})"
-            )
-        ),
-    )
-    actions.append(
-        Node(
-            package="bitbots_mujoco_sim",
-            executable="sim",
-            name="sim_interface",
-            output="screen",
-            emulate_tty=True,
-            additional_env=sim_env,
-            parameters=[
-                {
-                    "world_file": str(world_file),
-                    "web": use_web,
-                    "camera_active": camera_active,
-                    "segmentation_vision": segmentation_vision,
-                    "segmentation_scale": segmentation_scale,
-                }
-            ],
-        ),
-    )
+        world_file = generate_world_xml(
+            teams,
+            package_share,
+            resolved_robot_type,
+            field_name=field_name,
+        )
+
+        sim_env = {}
+        if use_web and (camera_active or segmentation_vision) and "MUJOCO_GL" not in os.environ:
+            # The web viewer runs headless, so MuJoCo needs EGL instead of GLFW for camera/segmentation rendering
+            sim_env["MUJOCO_GL"] = "egl"
+
+        actions.append(
+            LogInfo(
+                msg=(
+                    f"Starting MuJoCo simulation with {num_robots} robot(s) "
+                    f"(vision={vision_mode}, motion={motion_mode}, model={resolved_robot_type}, "
+                    f"camera_active={camera_active}, segmentation_vision={segmentation_vision})"
+                )
+            ),
+        )
+        actions.append(
+            Node(
+                package="bitbots_mujoco_sim",
+                executable="sim",
+                name="sim_interface",
+                output="screen",
+                emulate_tty=True,
+                additional_env=sim_env,
+                parameters=[
+                    {
+                        "world_file": str(world_file),
+                        "web": use_web,
+                        "camera_active": camera_active,
+                        "segmentation_vision": segmentation_vision,
+                        "segmentation_scale": segmentation_scale,
+                        "kinematic_motion": kinematic_motion,
+                        "kinematic_robot_model": resolved_kin_model,
+                    }
+                ],
+            ),
+        )
 
     # 11 is the standard starting id for our robots
     for robot_index, robot_domain in enumerate(range(11, num_robots + 11)):
@@ -252,6 +366,8 @@ def launch_setup(context):
             camera_active=camera_active,
             bridge_ground_truth=bridge_ground_truth,
             bridge_segmentation_vision=segmentation_vision,
+            kinematic_motion=kinematic_motion,
+            bridge_head_angles=bridge_head_angles,
         )
         actions.append(
             LogInfo(msg=f"Starting domain bridge for robot{robot_domain} (domain {robot_domain})"),
@@ -341,6 +457,26 @@ def generate_launch_description():
             "segmentation_scale",
             default_value="0.5",
             description="Resolution scale factor in (0, 1] for MuJoCo segmentation rendering when vision:=segmentation",
+        ),
+        DeclareLaunchArgument(
+            "simulator",
+            default_value="mujoco",
+            description="Select simulator backend: mujoco (3D MuJoCo) or 2d (pure-Python 2D kinematic simulator)",
+        ),
+        DeclareLaunchArgument(
+            "kinematic_robot_model",
+            default_value="auto",
+            description="Robot model in MuJoCo kinematic mode: auto (capsule for fake_3d/none, piplus for real/segmentation), capsule, or piplus",
+        ),
+        DeclareLaunchArgument(
+            "real_time_factor",
+            default_value="1.0",
+            description="Target real-time factor for simulator:=2d (zero or negative runs uncapped)",
+        ),
+        DeclareLaunchArgument(
+            "publish_markers",
+            default_value="false",
+            description="Publish lightweight RViz MarkerArray visualization on /sim_2d/markers when simulator:=2d",
         ),
     ]
 

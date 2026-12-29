@@ -72,3 +72,16 @@ Test the complete software stack in simulation
 
   Because ``vision:=fake_3d`` does not publish field line detections, combine it with ``localization:=fake`` unless testing without line-based localization.
   Pass ``vision:=none`` to disable camera rendering and vision completely.
+
+- Start the simulation with *fake kinematic motion* (replaces the full motion stack, URDF TF publishers, and high-rate articulated physics with ``motion_faker`` and a kinematic simulator backend):
+
+    .. code-block:: bash
+
+        # MuJoCo kinematic mode (keeps MuJoCo ball/goal physics and mjviser; auto-picks capsule or visual piplus)
+        ros2 launch bitbots_bringup mujoco_simulation.launch.py num_robots:=2:2 motion:=fake vision:=fake_3d localization:=fake
+
+        # Kinematic 3D perception & localization regression (visual piplus without RL motion instability)
+        ros2 launch bitbots_bringup mujoco_simulation.launch.py num_robots:=1:1 motion:=fake vision:=real localization:=particle
+
+        # Pure-Python 2D kinematic simulator (no MuJoCo or GPU required; supports uncapped real_time_factor:=0)
+        ros2 launch bitbots_bringup mujoco_simulation.launch.py simulator:=2d num_robots:=4:4

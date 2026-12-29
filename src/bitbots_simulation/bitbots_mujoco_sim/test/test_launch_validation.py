@@ -125,7 +125,7 @@ def test_simulator_teamplayer_launch_vision_modes_start_no_duplicate_fakers(
         pkg_bringup / "launch" / "simulator_teamplayer.launch",
         {
             "vision": vision_mode,
-            "motion": "false",
+            "motion": "none",
             "behavior": "false",
             "path_planning": "false",
             "game_controller": "false",
@@ -149,7 +149,7 @@ def test_simulator_teamplayer_launch_disables_ipm_by_default_without_2d_vision(v
         pkg_bringup / "launch" / "simulator_teamplayer.launch",
         {
             "vision": vision_mode,
-            "motion": "false",
+            "motion": "none",
             "behavior": "false",
             "path_planning": "false",
             "game_controller": "false",
@@ -160,3 +160,78 @@ def test_simulator_teamplayer_launch_disables_ipm_by_default_without_2d_vision(v
     execs = [exec_name for exec_name, _ in nodes]
     assert "soccer_ipm" not in execs
     assert "ipm_image_node" not in execs
+
+
+def test_fake_motion_launch_forces_parameter_types():
+    pkg_sim = Path(get_package_share_directory("bitbots_mujoco_sim"))
+    nodes, _ = _evaluate_launch(
+        pkg_sim / "launch" / "fake_motion.launch",
+        {"sim": "1", "odom_drift_stddev": "0", "kick_speed_noise_stddev": "1", "kick_angle_noise_stddev": "0"},
+    )
+    assert len(nodes) == 1
+    exec_name, params = nodes[0]
+    assert exec_name == "motion_faker"
+    assert params["use_sim_time"] is True
+    assert isinstance(params["odom_drift_stddev"], float) and params["odom_drift_stddev"] == 0.0
+    assert isinstance(params["kick_speed_noise_stddev"], float) and params["kick_speed_noise_stddev"] == 1.0
+
+
+@pytest.mark.parametrize(
+    "vision_mode,kin_model_arg,expected_model",
+    [
+        ("fake_3d", "auto", "capsule"),
+        ("none", "auto", "capsule"),
+        ("real", "auto", "piplus"),
+        ("segmentation", "auto", "piplus"),
+        ("fake_3d", "piplus", "piplus"),
+        ("real", "capsule", "capsule"),
+    ],
+)
+def test_simulator_teamplayer_launch_kinematic_motion_and_model_selection(vision_mode, kin_model_arg, expected_model):
+    pkg_bringup = Path(get_package_share_directory("bitbots_bringup"))
+    nodes, _ = _evaluate_launch(
+        pkg_bringup / "launch" / "simulator_teamplayer.launch",
+        {
+            "vision": vision_mode,
+            "motion": "fake",
+            "kinematic_robot_model": kin_model_arg,
+            "behavior": "false",
+            "path_planning": "false",
+            "game_controller": "false",
+            "world_model": "false",
+            "localization": "static",
+            "ipm": "false",
+        },
+    )
+    execs = [exec_name for exec_name, _ in nodes]
+    assert "motion_faker" in execs
+    assert "robot_state_publisher" not in execs
+    assert "walk_node" not in execs
+    sim_params = next(params for exec_name, params in nodes if exec_name == "sim")
+    assert sim_params["kinematic_motion"] is True
+    assert sim_params["kinematic_robot_model"] == expected_model
+
+
+def test_simulator_teamplayer_launch_2d_backend():
+    pkg_bringup = Path(get_package_share_directory("bitbots_bringup"))
+    nodes, _ = _evaluate_launch(
+        pkg_bringup / "launch" / "simulator_teamplayer.launch",
+        {
+            "simulator": "2d",
+            "vision": "fake_3d",
+            "motion": "fake",
+            "real_time_factor": "2",
+            "behavior": "false",
+            "path_planning": "false",
+            "game_controller": "false",
+            "world_model": "false",
+            "localization": "static",
+        },
+    )
+    execs = [exec_name for exec_name, _ in nodes]
+    assert execs.count("sim_2d") == 1
+    assert execs.count("motion_faker") == 1
+    assert execs.count("perception_faker") == 1
+    assert "sim" not in execs
+    sim2d_params = next(params for exec_name, params in nodes if exec_name == "sim_2d")
+    assert isinstance(sim2d_params["real_time_factor"], float) and sim2d_params["real_time_factor"] == 2.0

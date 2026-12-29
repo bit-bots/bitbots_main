@@ -5,7 +5,10 @@
     <arg name="behavior_dsd_file" default="main.dsd" description="The behavior dsd file that should be used" />
     <arg name="game_controller" default="true" description="Whether the Gamecontroller module should be started" />
     <arg name="localization" default="particle" description="Select particle-filter localization (particle), simulator-ground-truth localization (fake), or a static map frame (static)" />
-    <arg name="motion" default="true" description="Whether the motion control system should be started" />
+    <arg name="motion" default="real" description="Select full motion stack (real), lightweight kinematic motion_faker with folded-in head control (fake), or disable motion (none)" />
+    <arg name="fake_motion_odom_drift" default="0.0" description="Random-walk odometry drift standard deviation when motion:=fake" />
+    <arg name="fake_motion_kick_speed_noise" default="0.0" description="Gaussian kick speed noise standard deviation when motion:=fake" />
+    <arg name="fake_motion_kick_angle_noise" default="0.0" description="Gaussian kick heading noise standard deviation when motion:=fake" />
     <arg name="path_planning" default="true" description="Whether the path planning should be started"/>
     <arg name="sim" default="false" description="Whether the robot is running in simulation or on real hardware" />
     <arg name="teamcom" default="true" description="Whether the team communication system should be started" />
@@ -53,15 +56,25 @@
         <arg name="sim" value="$(var sim)" />
     </include>
 
-    <!-- load the robot description -->
-    <include file="$(find-pkg-share bitbots_robot_description)/launch/load_robot_description.launch">
-        <arg name="sim" value="$(var sim)"/>
-    </include>
+    <!-- load the robot description (motion_faker publishes the minimal TF tree directly when motion:=fake) -->
+    <group if="$(eval '\'$(var motion)\'.strip().lower() != \'fake\'')">
+        <include file="$(find-pkg-share bitbots_robot_description)/launch/load_robot_description.launch">
+            <arg name="sim" value="$(var sim)"/>
+        </include>
+    </group>
 
-    <!-- load the motion -->
-    <group if="$(var motion)">
+    <!-- load the motion or fake kinematic motion -->
+    <group if="$(eval '\'$(var motion)\'.strip().lower() == \'real\'')">
         <include file="$(find-pkg-share bitbots_bringup)/launch/motion.launch">
             <arg name="sim" value="$(var sim)" />
+        </include>
+    </group>
+    <group if="$(eval '\'$(var motion)\'.strip().lower() == \'fake\'')">
+        <include file="$(find-pkg-share bitbots_mujoco_sim)/launch/fake_motion.launch">
+            <arg name="sim" value="$(var sim)" />
+            <arg name="odom_drift_stddev" value="$(var fake_motion_odom_drift)" />
+            <arg name="kick_speed_noise_stddev" value="$(var fake_motion_kick_speed_noise)" />
+            <arg name="kick_angle_noise_stddev" value="$(var fake_motion_kick_angle_noise)" />
         </include>
     </group>
 

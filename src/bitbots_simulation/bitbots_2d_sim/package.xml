@@ -1,0 +1,34 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>bitbots_2d_sim</name>
+  <version>1.0.0</version>
+  <description>Lightweight pure-Python 2D kinematic soccer simulator for fast multi-robot testing.</description>
+
+  <maintainer email="info@bit-bots.de">Hamburg Bit-Bots</maintainer>
+  <license>MIT</license>
+
+  <depend>rclpy</depend>
+  <depend>rcl_interfaces</depend>
+  <depend>rosgraph_msgs</depend>
+  <depend>geometry_msgs</depend>
+  <depend>sensor_msgs</depend>
+  <depend>std_msgs</depend>
+  <depend>std_srvs</depend>
+  <depend>visualization_msgs</depend>
+  <depend>bitbots_msgs</depend>
+  <depend>bitbots_mujoco_sim</depend>
+  <depend>bitbots_parameter_blackboard</depend>
+  <depend>python3-numpy</depend>
+  <depend>python3-transforms3d</depend>
+
+  <test_depend>python3-pytest</test_depend>
+
+  <export>
+    <bitbots_documentation>
+      <status>unknown</status>
+      <language>python</language>
+    </bitbots_documentation>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

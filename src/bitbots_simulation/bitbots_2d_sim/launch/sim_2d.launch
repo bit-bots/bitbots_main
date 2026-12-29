@@ -1,0 +1,30 @@
+<launch>
+  <arg name="fieldname" default="hsl_kid" description="Field configuration to use for the 2D simulation"/>
+  <arg name="real_time_factor" default="1.0" description="Target real-time factor (zero or negative runs uncapped)"/>
+  <arg name="publish_markers" default="false" description="Publish lightweight RViz MarkerArray visualization on /sim_2d/markers"/>
+  <arg name="fake_localization" default="false" description="Publish the map frame from ground truth"/>
+  <arg name="vision" default="fake_3d" description="Select fake 3D perception (fake_3d) or disable vision (none)"/>
+  <arg name="fake_perception_fov_gated" default="true" description="Gate fake 3D detections by the robot camera frustum"/>
+  <arg name="fake_perception_max_range" default="0.0" description="Maximum range for fake 3D detections (zero disables the range limit)"/>
+  <arg name="fake_perception_noise_stddev" default="0.0" description="Standard deviation of additive Gaussian XY noise on fake 3D detections"/>
+
+  <node pkg="bitbots_2d_sim" exec="sim_2d" name="sim_interface" output="screen">
+    <param name="num_robots" value="1" type="str"/>
+    <param name="use_namespace" value="false" type="bool"/>
+    <param name="fieldname" value="$(var fieldname)" type="str"/>
+    <param name="real_time_factor" value="$(var real_time_factor)" type="float"/>
+    <param name="publish_markers" value="$(var publish_markers)" type="bool"/>
+  </node>
+
+  <group if="$(var fake_localization)">
+    <include file="$(find-pkg-share bitbots_mujoco_sim)/launch/fake_localization.launch"/>
+  </group>
+
+  <group if="$(eval '\'$(var vision)\'.strip().lower() == \'fake_3d\'')">
+    <include file="$(find-pkg-share bitbots_mujoco_sim)/launch/fake_perception.launch">
+      <arg name="fov_gated" value="$(var fake_perception_fov_gated)"/>
+      <arg name="max_range" value="$(var fake_perception_max_range)"/>
+      <arg name="noise_stddev" value="$(var fake_perception_noise_stddev)"/>
+    </include>
+  </group>
+</launch>

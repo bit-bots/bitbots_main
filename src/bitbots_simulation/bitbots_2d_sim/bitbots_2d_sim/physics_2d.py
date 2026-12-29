@@ -1,0 +1,298 @@
+import math
+from dataclasses import dataclass
+
+import numpy as np
+from bitbots_mujoco_sim.world import (
+    GOAL_POST_RADIUS,
+    FieldConfig,
+    compute_game_settings,
+    compute_robot_poses,
+    parse_num_robots,
+)
+
+# Default physical parameters matching the MuJoCo kinematic simulator.
+DEFAULT_TIMESTEP = 0.02
+DEFAULT_ROBOT_RADIUS = 0.18
+DEFAULT_ROBOT_BASE_HEIGHT = 0.385
+DEFAULT_BALL_RADIUS = 0.07
+DEFAULT_BALL_FRICTION_DECEL = 1.35
+DEFAULT_KICK_REACH = 0.55
+DEFAULT_WALL_RESTITUTION = 0.35
+DEFAULT_NET_RESTITUTION = 0.2
+DEFAULT_POST_RESTITUTION = 0.6
+DEFAULT_ROBOT_BALL_RESTITUTION = 0.45
+
+
+def _wrap_angle(angle: float) -> float:
+    return math.atan2(math.sin(angle), math.cos(angle))
+
+
+@dataclass
+class Robot2D:
+    """Planar kinematic state for one robot in the 2D soccer world."""
+
+    index: int
+    x: float
+    y: float
+    yaw: float
+    z: float = DEFAULT_ROBOT_BASE_HEIGHT
+    cmd_vx: float = 0.0
+    cmd_vy: float = 0.0
+    cmd_wz: float = 0.0
+    head_yaw: float = 0.0
+    head_pitch: float = 0.25
+    team_color: int = 0
+    bot_id: int = 1
+    is_goalie: bool = False
+
+    @property
+    def domain(self) -> int:
+        return 11 + self.index
+
+    @property
+    def namespace(self) -> str:
+        return f"robot{self.domain}"
+
+
+@dataclass
+class Ball2D:
+    """Planar state of the soccer ball."""
+
+    x: float = 0.0
+    y: float = 0.0
+    z: float = DEFAULT_BALL_RADIUS
+    vx: float = 0.0
+    vy: float = 0.0
+    radius: float = DEFAULT_BALL_RADIUS
+
+
+class World2D:
+    """Pure-Python 2D planar soccer physics engine (no MuJoCo or OpenGL required)."""
+
+    def __init__(
+        self,
+        field_config: FieldConfig,
+        num_robots: tuple[int, int] | str | int,
+        *,
+        timestep: float = DEFAULT_TIMESTEP,
+        robot_radius: float = DEFAULT_ROBOT_RADIUS,
+        ball_friction_decel: float = DEFAULT_BALL_FRICTION_DECEL,
+        kick_reach: float = DEFAULT_KICK_REACH,
+    ) -> None:
+        if timestep <= 0.0:
+            raise ValueError(f"timestep must be strictly positive, got {timestep}")
+        self.field_config = field_config
+        self.teams = parse_num_robots(num_robots)
+        self.timestep = float(timestep)
+        self.robot_radius = float(robot_radius)
+        self.ball_friction_decel = float(ball_friction_decel)
+        self.kick_reach = float(kick_reach)
+
+        self.outer_half_x = field_config.length / 2.0 + field_config.padding
+        self.outer_half_y = field_config.width / 2.0 + field_config.padding
+        self.goal_half_w = field_config.goal_width / 2.0
+        self.goal_depth = field_config.goal_depth
+        self.field_half_x = field_config.length / 2.0
+
+        # Four front goal post centers (x, y) for elastic post collisions.
+        self._goal_posts: tuple[tuple[float, float], ...] = (
+            (self.field_half_x, -self.goal_half_w),
+            (self.field_half_x, self.goal_half_w),
+            (-self.field_half_x, -self.goal_half_w),
+            (-self.field_half_x, self.goal_half_w),
+        )
+
+        poses = compute_robot_poses(self.teams, field_config.length, field_config.width)
+        settings = compute_game_settings(self.teams)
+        self.robots: list[Robot2D] = [
+            Robot2D(
+                index=idx,
+                x=float(x),
+                y=float(y),
+                yaw=float(yaw),
+                team_color=int(setting["team_color"]),
+                bot_id=int(setting["bot_id"]),
+                is_goalie=(setting["role"] == "goalie"),
+            )
+            for idx, ((x, y, yaw), setting) in enumerate(zip(poses, settings, strict=True))
+        ]
+        self.ball = Ball2D()
+        self.step_count = 0
+        self.time = 0.0
+
+    def set_robot_cmd_vel(self, robot_index: int, vx: float, vy: float, wz: float) -> None:
+        robot = self.robots[robot_index]
+        robot.cmd_vx = float(vx)
+        robot.cmd_vy = float(vy)
+        robot.cmd_wz = float(wz)
+
+    def set_robot_head(self, robot_index: int, yaw: float, pitch: float) -> None:
+        robot = self.robots[robot_index]
+        robot.head_yaw = float(yaw)
+        robot.head_pitch = float(pitch)
+
+    def apply_kick(self, robot_index: int, body_vx: float, body_vy: float) -> bool:
+        """Apply a robot body-frame kick impulse to the ball if it is within kick reach."""
+        robot = self.robots[robot_index]
+        if math.hypot(self.ball.x - robot.x, self.ball.y - robot.y) > self.kick_reach:
+            return False
+        cos_y = math.cos(robot.yaw)
+        sin_y = math.sin(robot.yaw)
+        self.ball.vx = cos_y * float(body_vx) - sin_y * float(body_vy)
+        self.ball.vy = sin_y * float(body_vx) + cos_y * float(body_vy)
+        return True
+
+    def reset_ball(self) -> None:
+        self.ball.x = 0.0
+        self.ball.y = 0.0
+        self.ball.vx = 0.0
+        self.ball.vy = 0.0
+
+    def move_ball(self, dx: float, dy: float) -> None:
+        self.ball.x += float(dx)
+        self.ball.y += float(dy)
+        self.ball.vx = 0.0
+        self.ball.vy = 0.0
+
+    def step(self) -> None:
+        """Advance robot kinematics, collisions, and 2D ball dynamics by one timestep."""
+        dt = self.timestep
+        self.step_count += 1
+        self.time = self.step_count * dt
+
+        # 1. Integrate robot planar poses and clamp to outer pitch bounds.
+        max_rx = self.outer_half_x - self.robot_radius
+        max_ry = self.outer_half_y - self.robot_radius
+        robot_world_vels: list[tuple[float, float]] = []
+        for robot in self.robots:
+            cos_y = math.cos(robot.yaw)
+            sin_y = math.sin(robot.yaw)
+            vx_w = cos_y * robot.cmd_vx - sin_y * robot.cmd_vy
+            vy_w = sin_y * robot.cmd_vx + cos_y * robot.cmd_vy
+            robot.x = float(np.clip(robot.x + vx_w * dt, -max_rx, max_rx))
+            robot.y = float(np.clip(robot.y + vy_w * dt, -max_ry, max_ry))
+            robot.yaw = _wrap_angle(robot.yaw + robot.cmd_wz * dt)
+            robot_world_vels.append((vx_w, vy_w))
+
+        # 2. Resolve robot-goalpost collisions.
+        post_min_dist = self.robot_radius + GOAL_POST_RADIUS
+        for robot in self.robots:
+            for px, py in self._goal_posts:
+                dx = robot.x - px
+                dy = robot.y - py
+                dist = math.hypot(dx, dy)
+                if dist < post_min_dist:
+                    nx, ny = (1.0, 0.0) if dist < 1e-6 else (dx / dist, dy / dist)
+                    robot.x = px + nx * post_min_dist
+                    robot.y = py + ny * post_min_dist
+
+        # 3. Separate overlapping robots.
+        min_robot_dist = 2.0 * self.robot_radius
+        n_robots = len(self.robots)
+        for i in range(n_robots):
+            for j in range(i + 1, n_robots):
+                ri, rj = self.robots[i], self.robots[j]
+                dx = rj.x - ri.x
+                dy = rj.y - ri.y
+                dist = math.hypot(dx, dy)
+                if dist < min_robot_dist:
+                    nx, ny = (1.0, 0.0) if dist < 1e-6 else (dx / dist, dy / dist)
+                    push = 0.5 * (min_robot_dist - dist)
+                    ri.x -= nx * push
+                    ri.y -= ny * push
+                    rj.x += nx * push
+                    rj.y += ny * push
+
+        # 4. Integrate ball with rolling friction deceleration.
+        speed = math.hypot(self.ball.vx, self.ball.vy)
+        if speed > 1e-6:
+            new_speed = max(0.0, speed - self.ball_friction_decel * dt)
+            scale = new_speed / speed
+            self.ball.vx *= scale
+            self.ball.vy *= scale
+        else:
+            self.ball.vx = 0.0
+            self.ball.vy = 0.0
+
+        prev_bx = self.ball.x
+        prev_by = self.ball.y
+        self.ball.x += self.ball.vx * dt
+        self.ball.y += self.ball.vy * dt
+
+        # 5. Resolve robot-ball collisions (allows dribbling and bumping).
+        rb_min_dist = self.robot_radius + self.ball.radius
+        for robot, (rvx, rvy) in zip(self.robots, robot_world_vels, strict=True):
+            dx = self.ball.x - robot.x
+            dy = self.ball.y - robot.y
+            dist = math.hypot(dx, dy)
+            if dist < rb_min_dist:
+                nx, ny = (1.0, 0.0) if dist < 1e-6 else (dx / dist, dy / dist)
+                self.ball.x = robot.x + nx * rb_min_dist
+                self.ball.y = robot.y + ny * rb_min_dist
+                rel_vn = (self.ball.vx - rvx) * nx + (self.ball.vy - rvy) * ny
+                if rel_vn < 0.0:
+                    impulse = -(1.0 + DEFAULT_ROBOT_BALL_RESTITUTION) * rel_vn
+                    self.ball.vx += impulse * nx
+                    self.ball.vy += impulse * ny
+
+        # 6. Resolve ball-goalpost and ball-net collisions.
+        self._resolve_ball_goal_and_bounds(prev_bx, prev_by)
+
+    def _resolve_ball_goal_and_bounds(self, prev_bx: float, prev_by: float) -> None:
+        r = self.ball.radius
+
+        # Front goal posts (circles)
+        post_dist = r + GOAL_POST_RADIUS
+        for px, py in self._goal_posts:
+            dx = self.ball.x - px
+            dy = self.ball.y - py
+            dist = math.hypot(dx, dy)
+            if dist < post_dist:
+                nx, ny = (1.0, 0.0) if dist < 1e-6 else (dx / dist, dy / dist)
+                self.ball.x = px + nx * post_dist
+                self.ball.y = py + ny * post_dist
+                vn = self.ball.vx * nx + self.ball.vy * ny
+                if vn < 0.0:
+                    self.ball.vx -= (1.0 + DEFAULT_POST_RESTITUTION) * vn * nx
+                    self.ball.vy -= (1.0 + DEFAULT_POST_RESTITUTION) * vn * ny
+
+        # Goal net interiors (back net and side nets catch goals cleanly)
+        for sign in (1.0, -1.0):
+            x_front = sign * self.field_half_x
+            x_back = sign * (self.field_half_x + self.goal_depth)
+            in_goal_x = (min(x_front, x_back) <= self.ball.x <= max(x_front, x_back)) or (
+                min(x_front, x_back) <= prev_bx <= max(x_front, x_back)
+            )
+            if not in_goal_x:
+                continue
+            in_goal_mouth = abs(prev_by) <= self.goal_half_w - r
+            if in_goal_mouth:
+                # Inside goal: bounce off back net and inner side nets
+                if sign > 0.0 and self.ball.x > x_back - r:
+                    self.ball.x = x_back - r
+                    self.ball.vx = -abs(self.ball.vx) * DEFAULT_NET_RESTITUTION
+                elif sign < 0.0 and self.ball.x < x_back + r:
+                    self.ball.x = x_back + r
+                    self.ball.vx = abs(self.ball.vx) * DEFAULT_NET_RESTITUTION
+                if self.ball.y > self.goal_half_w - r:
+                    self.ball.y = self.goal_half_w - r
+                    self.ball.vy = -abs(self.ball.vy) * DEFAULT_NET_RESTITUTION
+                elif self.ball.y < -self.goal_half_w + r:
+                    self.ball.y = -self.goal_half_w + r
+                    self.ball.vy = abs(self.ball.vy) * DEFAULT_NET_RESTITUTION
+
+        # Outer pitch boundaries
+        max_bx = self.outer_half_x - r
+        max_by = self.outer_half_y - r
+        if self.ball.x > max_bx:
+            self.ball.x = max_bx
+            self.ball.vx = -abs(self.ball.vx) * DEFAULT_WALL_RESTITUTION
+        elif self.ball.x < -max_bx:
+            self.ball.x = -max_bx
+            self.ball.vx = abs(self.ball.vx) * DEFAULT_WALL_RESTITUTION
+        if self.ball.y > max_by:
+            self.ball.y = max_by
+            self.ball.vy = -abs(self.ball.vy) * DEFAULT_WALL_RESTITUTION
+        elif self.ball.y < -max_by:
+            self.ball.y = -max_by
+            self.ball.vy = abs(self.ball.vy) * DEFAULT_WALL_RESTITUTION
