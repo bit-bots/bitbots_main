@@ -174,3 +174,123 @@ def test_observation_debug_logging_and_decision_info_logging():
 
     manager.features &= ~SimAutorefFeatures.PENALIZE_PUSHING
     assert any("Updated sim penalty features" in m for m in info_msgs)
+
+
+def _enter_playing(autoref: Autoref) -> None:
+    assert autoref.start_kick_off()
+    assert autoref.wait_for_set_play()
+    assert autoref.free_set_play()
+
+
+def _has_penalty(autoref: Autoref, side: Side, player: int, penalty: str) -> bool:
+    return any(p.side == side and p.player == player and p.penalty == penalty for p in autoref.snapshot().penalties)
+
+
+def test_incapable_robot_inactivity_and_head_scan_exemption():
+    dims = _kid_field()
+    autoref = Autoref(dims)
+    _enter_playing(autoref)
+    manager = PenaltyDetectorManager(dims, features=SimAutorefFeatures.PENALIZE_INCAPABLE_ROBOT)
+    key = (Side.HOME, 1)
+
+    # Head scanning keeps the robot active indefinitely.
+    scanning = {key: _make_state(head_joint_speed=0.2)}
+    for _ in range(150):
+        manager.update(0.1, autoref, autoref.snapshot(), (0.0, 0.0, 0.07), scanning, StepContacts())
+    assert not _has_penalty(autoref, Side.HOME, 1, "INCAPABLE_ROBOT")
+
+    # Completely motionless while stopped does not accumulate inactivity.
+    assert autoref.stop_play()
+    idle = {key: _make_state()}
+    for _ in range(150):
+        manager.update(0.1, autoref, autoref.snapshot(), (0.0, 0.0, 0.07), idle, StepContacts())
+    assert not _has_penalty(autoref, Side.HOME, 1, "INCAPABLE_ROBOT")
+    assert autoref.resume_play()
+
+    # Motionless for 10s in live PLAYING triggers INCAPABLE_ROBOT.
+    for _ in range(95):
+        manager.update(0.1, autoref, autoref.snapshot(), (0.0, 0.0, 0.07), idle, StepContacts())
+    assert not _has_penalty(autoref, Side.HOME, 1, "INCAPABLE_ROBOT")
+    for _ in range(10):
+        manager.update(0.1, autoref, autoref.snapshot(), (0.0, 0.0, 0.07), idle, StepContacts())
+    assert _has_penalty(autoref, Side.HOME, 1, "INCAPABLE_ROBOT")
+
+
+def test_incapable_robot_fallen_no_attempt_20s():
+    dims = _kid_field()
+    autoref = Autoref(dims)
+    _enter_playing(autoref)
+    manager = PenaltyDetectorManager(dims, features=SimAutorefFeatures.PENALIZE_INCAPABLE_ROBOT)
+    key = (Side.HOME, 1)
+
+    fallen = {key: _make_state(tilt_angle=1.3, z=0.12)}
+    for _ in range(195):
+        manager.update(0.1, autoref, autoref.snapshot(), (0.0, 0.0, 0.07), fallen, StepContacts())
+    assert not _has_penalty(autoref, Side.HOME, 1, "INCAPABLE_ROBOT")
+
+    for _ in range(10):
+        manager.update(0.1, autoref, autoref.snapshot(), (0.0, 0.0, 0.07), fallen, StepContacts())
+    assert _has_penalty(autoref, Side.HOME, 1, "INCAPABLE_ROBOT")
+
+
+def test_incapable_robot_failed_getup_attempts_and_disturbance_allowance():
+    dims = _kid_field()
+    autoref = Autoref(dims)
+    _enter_playing(autoref)
+    manager = PenaltyDetectorManager(dims, features=SimAutorefFeatures.PENALIZE_INCAPABLE_ROBOT)
+    key = (Side.HOME, 1)
+    trying = {key: _make_state(tilt_angle=1.2, z=0.15, leg_joint_speed=1.0)}
+    calm = {key: _make_state(tilt_angle=1.2, z=0.15, leg_joint_speed=0.0)}
+
+    def _run_failed_attempt(*, disturbed: bool = False) -> None:
+        contacts = StepContacts(opponent_contacts={(key, (Side.AWAY, 1)): 20.0}) if disturbed else StepContacts()
+        for _ in range(5):
+            manager.update(0.1, autoref, autoref.snapshot(), (0.0, 0.0, 0.07), trying, contacts)
+        for _ in range(12):
+            manager.update(0.1, autoref, autoref.snapshot(), (0.0, 0.0, 0.07), calm, StepContacts())
+
+    # Attempt 1 is disturbed by an opponent -> limit increases from 3 to 4 attempts.
+    _run_failed_attempt(disturbed=True)
+    _run_failed_attempt()
+    _run_failed_attempt()
+    assert not _has_penalty(autoref, Side.HOME, 1, "INCAPABLE_ROBOT")
+
+    # 4th failed attempt triggers the penalty.
+    _run_failed_attempt()
+    assert _has_penalty(autoref, Side.HOME, 1, "INCAPABLE_ROBOT")
+
+
+def test_incapable_robot_wide_stance_ignores_forward_stride():
+    dims = _kid_field()
+    autoref = Autoref(dims)
+    _enter_playing(autoref)
+    manager = PenaltyDetectorManager(dims, features=SimAutorefFeatures.PENALIZE_INCAPABLE_ROBOT)
+    key = (Side.HOME, 1)
+
+    # Robot facing +x (yaw=0): large longitudinal stride along x (0.5m) with narrow lateral width (0.16m) is legal.
+    stride = {
+        key: _make_state(
+            yaw=0.0,
+            head_joint_speed=0.2,
+            l_foot_xy=(-0.75, 0.08),
+            r_foot_xy=(-1.25, -0.08),
+            shoulder_width=0.22,
+        )
+    }
+    for _ in range(120):
+        manager.update(0.1, autoref, autoref.snapshot(), (0.0, 0.0, 0.07), stride, StepContacts())
+    assert not _has_penalty(autoref, Side.HOME, 1, "INCAPABLE_ROBOT")
+
+    # Lateral foot separation of 0.40m > 1.5 * 0.22m = 0.33m for 10s triggers INCAPABLE_ROBOT.
+    wide = {
+        key: _make_state(
+            yaw=0.0,
+            head_joint_speed=0.2,
+            l_foot_xy=(-1.0, 0.20),
+            r_foot_xy=(-1.0, -0.20),
+            shoulder_width=0.22,
+        )
+    }
+    for _ in range(105):
+        manager.update(0.1, autoref, autoref.snapshot(), (0.0, 0.0, 0.07), wide, StepContacts())
+    assert _has_penalty(autoref, Side.HOME, 1, "INCAPABLE_ROBOT")

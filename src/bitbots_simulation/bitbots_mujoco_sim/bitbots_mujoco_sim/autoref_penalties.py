@@ -1,10 +1,11 @@
 """Simulator-side automatic referee penalty detectors using rich MuJoCo physics state."""
 
+import math
 from dataclasses import dataclass, field
 from enum import Enum, IntFlag
 from typing import Any
 
-from game_controller import Command, FieldDimensions, Side
+from game_controller import ActionSource, Command, FieldDimensions, Penalize, PenaltyCall, Side
 
 from bitbots_mujoco_sim.autoref import Autoref, GameStateSnapshot
 
@@ -12,6 +13,21 @@ from bitbots_mujoco_sim.autoref import Autoref, GameStateSnapshot
 FALLEN_TILT_RAD = 0.85  # ~49 degrees from vertical
 UPRIGHT_TILT_RAD = 0.45  # ~26 degrees from vertical (hysteresis for recovery)
 GETUP_GRACE_DURATION_S = 1.5  # grace window after standing up to cover get-up arm motion
+
+# Incapable Robot (§ 12.5.5) rule limits and motion thresholds.
+INCAPABLE_INACTIVITY_LIMIT_S = 10.0
+FALLEN_NO_ATTEMPT_LIMIT_S = 20.0
+FALLEN_MAX_FAILED_ATTEMPTS = 3
+FALLEN_MAX_FAILED_ATTEMPTS_DISTURBED = 4
+WIDE_STANCE_LIMIT_S = 10.0
+WIDE_STANCE_SHOULDER_RATIO = 1.5
+ACTIVE_LINEAR_SPEED_MPS = 0.02
+ACTIVE_YAW_RATE_RADPS = 0.05
+ACTIVE_HEAD_SPEED_RADPS = 0.05
+ACTIVE_LEG_SPEED_RADPS = 0.15
+GETUP_ATTEMPT_JOINT_SPEED_RADPS = 0.5
+GETUP_CALM_JOINT_SPEED_RADPS = 0.15
+GETUP_ATTEMPT_PAUSE_S = 1.0
 
 
 class SimAutorefFeatures(IntFlag):
@@ -108,6 +124,17 @@ def _player_label(player_key: tuple[Side, int]) -> str:
     return f"{str(side).removeprefix('Side.')} #{player}"
 
 
+@dataclass
+class _FallEpisode:
+    """Tracks get-up attempts and idle time during a single fall (§ 12.5.5)."""
+
+    no_attempt_time: float = 0.0
+    in_attempt: bool = False
+    calm_time_in_attempt: float = 0.0
+    failed_attempts: int = 0
+    disturbed_during_attempt: bool = False
+
+
 class PenaltyDetectorManager:
     """Coordinates toggleable simulator-side penalty detectors on each autoref tick."""
 
@@ -122,6 +149,10 @@ class PenaltyDetectorManager:
         self._logger = logger
         self._was_fallen: dict[tuple[Side, int], bool] = {}
         self._getup_grace_remaining: dict[tuple[Side, int], float] = {}
+        # Incapable Robot (§ 12.5.5) per-player state.
+        self._inactivity_time: dict[tuple[Side, int], float] = {}
+        self._fall_episodes: dict[tuple[Side, int], _FallEpisode] = {}
+        self._wide_stance_time: dict[tuple[Side, int], float] = {}
 
     def _log_debug(self, message: str) -> None:
         if self._logger is not None:
@@ -148,8 +179,164 @@ class PenaltyDetectorManager:
 
     def _reset_disabled_detectors(self, disabled: SimAutorefFeatures) -> None:
         """Clear per-detector timers whenever a feature flag is turned off."""
-        # Individual detector state resets will be hooked here as detectors are added.
-        _ = disabled
+        if disabled & SimAutorefFeatures.PENALIZE_INCAPABLE_ROBOT:
+            self._inactivity_time.clear()
+            self._fall_episodes.clear()
+            self._wide_stance_time.clear()
+
+    def _clear_incapable_state(self, key: tuple[Side, int]) -> None:
+        self._inactivity_time.pop(key, None)
+        self._fall_episodes.pop(key, None)
+        self._wide_stance_time.pop(key, None)
+
+    @staticmethod
+    def _penalized_players(snapshot: GameStateSnapshot) -> set[tuple[Side, int]]:
+        return {(p.side, p.player) for p in snapshot.penalties}
+
+    def _apply_penalty(
+        self,
+        autoref: Autoref,
+        key: tuple[Side, int],
+        call: PenaltyCall,
+        reason: str,
+    ) -> bool:
+        side, player = key
+        applied = autoref.apply(Penalize(side, player, call), source=ActionSource.AUTOREFEREE)
+        if applied:
+            self._log_info(
+                f"[Autoref] Calling {str(call).removeprefix('PenaltyCall.')} on {_player_label(key)}: {reason}"
+            )
+        return applied
+
+    @staticmethod
+    def _is_robot_active(state: RobotPhysicalState) -> bool:
+        return (
+            state.horizontal_speed >= ACTIVE_LINEAR_SPEED_MPS
+            or abs(state.yaw_rate) >= ACTIVE_YAW_RATE_RADPS
+            or state.head_joint_speed >= ACTIVE_HEAD_SPEED_RADPS
+            or state.leg_joint_speed >= ACTIVE_LEG_SPEED_RADPS
+        )
+
+    @staticmethod
+    def _lateral_stance_width(state: RobotPhysicalState) -> float:
+        """Project foot-to-foot vector onto the robot's lateral axis so stride length is ignored."""
+        dx = state.l_foot_xy[0] - state.r_foot_xy[0]
+        dy = state.l_foot_xy[1] - state.r_foot_xy[1]
+        lat_x = -math.sin(state.yaw)
+        lat_y = math.cos(state.yaw)
+        return abs(dx * lat_x + dy * lat_y)
+
+    def _check_incapable_robot(
+        self,
+        dt: float,
+        autoref: Autoref,
+        snapshot: GameStateSnapshot,
+        robot_states: dict[tuple[Side, int], RobotPhysicalState],
+        contacts: StepContacts,
+    ) -> None:
+        """Enforce § 12.5.5: inactivity, fallen without/failed get-up, and excessively wide stance."""
+        if snapshot.stopped or snapshot.state not in ("READY", "PLAYING"):
+            if snapshot.state not in ("READY", "SET", "PLAYING"):
+                self._inactivity_time.clear()
+                self._fall_episodes.clear()
+                self._wide_stance_time.clear()
+            return
+
+        penalized = self._penalized_players(snapshot)
+        contacted_players = {p for pair in contacts.opponent_contacts for p in pair}
+
+        for key, state in robot_states.items():
+            if key in penalized:
+                self._clear_incapable_state(key)
+                continue
+
+            if self.is_fallen(key):
+                self._inactivity_time[key] = 0.0
+                self._wide_stance_time[key] = 0.0
+                episode = self._fall_episodes.setdefault(key, _FallEpisode())
+                effort_speed = max(state.leg_joint_speed, state.arm_joint_speed)
+
+                if episode.in_attempt:
+                    if key in contacted_players:
+                        episode.disturbed_during_attempt = True
+                    if effort_speed < GETUP_CALM_JOINT_SPEED_RADPS:
+                        episode.calm_time_in_attempt += dt
+                        if episode.calm_time_in_attempt >= GETUP_ATTEMPT_PAUSE_S:
+                            episode.in_attempt = False
+                            episode.calm_time_in_attempt = 0.0
+                            episode.failed_attempts += 1
+                            self._log_debug(
+                                f"[Autoref] Observed failed get-up attempt #{episode.failed_attempts} "
+                                f"for {_player_label(key)} (disturbed={episode.disturbed_during_attempt})"
+                            )
+                    else:
+                        episode.calm_time_in_attempt = 0.0
+                elif effort_speed >= GETUP_ATTEMPT_JOINT_SPEED_RADPS:
+                    episode.in_attempt = True
+                    episode.calm_time_in_attempt = 0.0
+                    episode.no_attempt_time = 0.0
+                    if key in contacted_players:
+                        episode.disturbed_during_attempt = True
+                    self._log_debug(f"[Autoref] Observed get-up attempt started: {_player_label(key)}")
+                else:
+                    episode.no_attempt_time += dt
+
+                max_attempts = (
+                    FALLEN_MAX_FAILED_ATTEMPTS_DISTURBED
+                    if episode.disturbed_during_attempt
+                    else FALLEN_MAX_FAILED_ATTEMPTS
+                )
+                if episode.no_attempt_time >= FALLEN_NO_ATTEMPT_LIMIT_S:
+                    if self._apply_penalty(
+                        autoref,
+                        key,
+                        PenaltyCall.INCAPABLE_ROBOT,
+                        f"fallen without get-up attempt for {episode.no_attempt_time:.1f}s",
+                    ):
+                        self._clear_incapable_state(key)
+                elif episode.failed_attempts >= max_attempts:
+                    if self._apply_penalty(
+                        autoref,
+                        key,
+                        PenaltyCall.INCAPABLE_ROBOT,
+                        f"failed to get up after {episode.failed_attempts} attempts",
+                    ):
+                        self._clear_incapable_state(key)
+                continue
+
+            # Robot is upright: clear any fall episode and check inactivity & wide stance.
+            self._fall_episodes.pop(key, None)
+
+            if self._is_robot_active(state):
+                self._inactivity_time[key] = 0.0
+            else:
+                inactive_s = self._inactivity_time.get(key, 0.0) + dt
+                self._inactivity_time[key] = inactive_s
+                if inactive_s >= INCAPABLE_INACTIVITY_LIMIT_S:
+                    if self._apply_penalty(
+                        autoref,
+                        key,
+                        PenaltyCall.INCAPABLE_ROBOT,
+                        f"inactive for {inactive_s:.1f}s",
+                    ):
+                        self._clear_incapable_state(key)
+                    continue
+
+            stance_width = self._lateral_stance_width(state)
+            max_stance = WIDE_STANCE_SHOULDER_RATIO * state.shoulder_width
+            if stance_width > max_stance:
+                wide_s = self._wide_stance_time.get(key, 0.0) + dt
+                self._wide_stance_time[key] = wide_s
+                if wide_s >= WIDE_STANCE_LIMIT_S:
+                    if self._apply_penalty(
+                        autoref,
+                        key,
+                        PenaltyCall.INCAPABLE_ROBOT,
+                        f"excessive stance width {stance_width:.2f}m > {max_stance:.2f}m for {wide_s:.1f}s",
+                    ):
+                        self._clear_incapable_state(key)
+            else:
+                self._wide_stance_time[key] = 0.0
 
     def _update_fall_tracking(self, dt: float, states: dict[tuple[Side, int], RobotPhysicalState]) -> None:
         """Track fallen state and post-fall get-up grace windows for every present robot."""
@@ -221,5 +408,8 @@ class PenaltyDetectorManager:
         """Run all enabled simulator-side penalty detectors for one autoref tick."""
         self._update_fall_tracking(dt, robot_states)
         self._log_contact_observations(contacts)
-        _ = (autoref, snapshot, ball_pos)
-        return []
+        commands: list[Command] = []
+        if self._features & SimAutorefFeatures.PENALIZE_INCAPABLE_ROBOT:
+            self._check_incapable_robot(dt, autoref, snapshot, robot_states, contacts)
+        _ = ball_pos
+        return commands
