@@ -1,0 +1,11 @@
+.*.swp
+/game_controller_api/headers
+/game_controller_py/target
+/dist/*.dmg
+/dist/*.p12
+/dist/*.tar.bz2
+/dist/*.zip
+/dist/.venv-dmgbuild
+/dist/GameController-*/
+/dist/game_controller*/
+/target

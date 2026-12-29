@@ -96,13 +96,27 @@ endfunction()
 
 # Private helper: resolve the cargo workspace target directory.
 function(_cargo_get_target_dir OUT_DIR)
+  cmake_parse_arguments(_ARGS "" "MANIFEST_PATH" "" ${ARGN})
   if(DEFINED ENV{CARGO_TARGET_DIR})
-    set(${OUT_DIR} "$ENV{CARGO_TARGET_DIR}" PARENT_SCOPE)
+    if(_ARGS_MANIFEST_PATH)
+      get_filename_component(_WORKING_DIRECTORY "${_ARGS_MANIFEST_PATH}" DIRECTORY)
+    else()
+      set(_WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+    endif()
+    get_filename_component(_TARGET_DIR "$ENV{CARGO_TARGET_DIR}" ABSOLUTE BASE_DIR "${_WORKING_DIRECTORY}")
+    set(${OUT_DIR} "${_TARGET_DIR}" PARENT_SCOPE)
     return()
   endif()
+  if(_ARGS_MANIFEST_PATH)
+    get_filename_component(_WORKING_DIRECTORY "${_ARGS_MANIFEST_PATH}" DIRECTORY)
+    set(_METADATA_ARGS --manifest-path "${_ARGS_MANIFEST_PATH}")
+  else()
+    set(_WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+    set(_METADATA_ARGS)
+  endif()
   execute_process(
-    COMMAND cargo metadata --no-deps --format-version=1
-    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+    COMMAND cargo metadata --no-deps --format-version=1 ${_METADATA_ARGS}
+    WORKING_DIRECTORY "${_WORKING_DIRECTORY}"
     OUTPUT_VARIABLE _METADATA_JSON
     ERROR_VARIABLE _METADATA_ERROR
     RESULT_VARIABLE _RESULT
@@ -117,16 +131,57 @@ endfunction()
 # Build a pyo3 Python extension and install it flat into site-packages so
 # `import <package>` works after sourcing install/setup.bash.
 #
-# Usage: cargo_pyo3_extension([PACKAGE <cargo_crate_name>])
-#   PACKAGE defaults to ${PROJECT_NAME}
+# Usage: cargo_pyo3_extension([PACKAGE <cargo_crate_name>] [MODULE <python_module_name>]
+#                             [PROFILE <cargo_profile>] [MANIFEST_PATH <path>]
+#                             [LOCKED] [SKIP_CARGO_TEST])
+#   PACKAGE defaults to ${PROJECT_NAME}; MODULE defaults to PACKAGE; PROFILE defaults to colcon.
 function(cargo_pyo3_extension)
-  cmake_parse_arguments(_ARGS "" "PACKAGE" "" ${ARGN})
+  cmake_parse_arguments(_ARGS "LOCKED;SKIP_CARGO_TEST" "PACKAGE;MODULE;PROFILE;MANIFEST_PATH" "" ${ARGN})
   if(NOT _ARGS_PACKAGE)
     set(_ARGS_PACKAGE ${PROJECT_NAME})
   endif()
+  if(NOT _ARGS_MODULE)
+    set(_ARGS_MODULE ${_ARGS_PACKAGE})
+  endif()
+  if(NOT _ARGS_PROFILE)
+    set(_ARGS_PROFILE colcon)
+  endif()
+
+  if(_ARGS_MANIFEST_PATH)
+    get_filename_component(_CARGO_MANIFEST_PATH "${_ARGS_MANIFEST_PATH}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+    get_filename_component(_CARGO_WORKING_DIRECTORY "${_CARGO_MANIFEST_PATH}" DIRECTORY)
+  else()
+    set(_CARGO_WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
+  endif()
 
   find_package(Python3 REQUIRED COMPONENTS Interpreter Development)
-  _cargo_get_target_dir(_CARGO_TARGET_DIR)
+  if(_CARGO_MANIFEST_PATH)
+    _cargo_get_target_dir(_CARGO_TARGET_DIR MANIFEST_PATH "${_CARGO_MANIFEST_PATH}")
+  else()
+    _cargo_get_target_dir(_CARGO_TARGET_DIR)
+  endif()
+
+  if(_ARGS_PROFILE STREQUAL "dev")
+    set(_CARGO_PROFILE_DIRECTORY debug)
+  else()
+    set(_CARGO_PROFILE_DIRECTORY "${_ARGS_PROFILE}")
+  endif()
+
+  set(_CARGO_BUILD_ARGS build --profile "${_ARGS_PROFILE}" --package "${_ARGS_PACKAGE}")
+  if(_CARGO_MANIFEST_PATH)
+    list(APPEND _CARGO_BUILD_ARGS --manifest-path "${_CARGO_MANIFEST_PATH}")
+  endif()
+  if(_ARGS_LOCKED)
+    list(APPEND _CARGO_BUILD_ARGS --locked)
+  endif()
+
+  set(_CARGO_TEST_ARGS test --profile "${_ARGS_PROFILE}" --package "${_ARGS_PACKAGE}")
+  if(_CARGO_MANIFEST_PATH)
+    list(APPEND _CARGO_TEST_ARGS --manifest-path "${_CARGO_MANIFEST_PATH}")
+  endif()
+  if(_ARGS_LOCKED)
+    list(APPEND _CARGO_TEST_ARGS --locked)
+  endif()
 
   execute_process(
     COMMAND ${Python3_EXECUTABLE} -c
@@ -140,29 +195,29 @@ function(cargo_pyo3_extension)
   add_custom_target(cargo_${_ARGS_PACKAGE} ALL
     COMMAND ${CMAKE_COMMAND} "-E" "env" "--unset=MAKEFLAGS" "--unset=MFLAGS"
       "PYO3_PYTHON=${Python3_EXECUTABLE}"
-      cargo build --profile colcon --package ${_ARGS_PACKAGE}
+      cargo ${_CARGO_BUILD_ARGS}
         --features pyo3/extension-module --quiet
-    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+    WORKING_DIRECTORY "${_CARGO_WORKING_DIRECTORY}"
     USES_TERMINAL
     VERBATIM
   )
 
   install(CODE "
     file(COPY
-      \"${_CARGO_TARGET_DIR}/colcon/lib${_ARGS_PACKAGE}.so\"
+      \"${_CARGO_TARGET_DIR}/${_CARGO_PROFILE_DIRECTORY}/lib${_ARGS_MODULE}.so\"
       DESTINATION \"\${CMAKE_INSTALL_PREFIX}/${_PYTHON_INSTALL_DIR}/\")
     file(RENAME
-      \"\${CMAKE_INSTALL_PREFIX}/${_PYTHON_INSTALL_DIR}/lib${_ARGS_PACKAGE}.so\"
-      \"\${CMAKE_INSTALL_PREFIX}/${_PYTHON_INSTALL_DIR}/${_ARGS_PACKAGE}${_PYTHON_EXT_SUFFIX}\")
+      \"\${CMAKE_INSTALL_PREFIX}/${_PYTHON_INSTALL_DIR}/lib${_ARGS_MODULE}.so\"
+      \"\${CMAKE_INSTALL_PREFIX}/${_PYTHON_INSTALL_DIR}/${_ARGS_MODULE}${_PYTHON_EXT_SUFFIX}\")
   ")
 
-  if(BUILD_TESTING)
+  if(BUILD_TESTING AND NOT _ARGS_SKIP_CARGO_TEST)
     add_test(
       NAME cargo_test
       COMMAND ${CMAKE_COMMAND} "-E" "env" "--unset=MAKEFLAGS" "--unset=MFLAGS"
         "PYO3_PYTHON=${Python3_EXECUTABLE}"
-        cargo test --profile colcon --package ${_ARGS_PACKAGE} --features pyo3/extension-module
-      WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+        cargo ${_CARGO_TEST_ARGS} --features pyo3/extension-module
+      WORKING_DIRECTORY "${_CARGO_WORKING_DIRECTORY}"
     )
   endif()
 endfunction()

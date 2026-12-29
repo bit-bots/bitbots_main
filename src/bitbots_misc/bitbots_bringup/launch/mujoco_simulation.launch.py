@@ -92,6 +92,10 @@ def generate_domain_bridge_config(
             "clock": {
                 "type": "rosgraph_msgs/msg/Clock",
             },
+            # Referee whistle: main → robot domain
+            "whistle_detected": {
+                "type": "builtin_interfaces/msg/Time",
+            },
         },
     }
 
@@ -164,6 +168,13 @@ def launch_setup(context):
     robot_type = str(LaunchConfiguration("robot_type").perform(context))
     field_name = LaunchConfiguration("fieldname").perform(context)
     use_web = bool(get_flag(context, "web"))
+    use_autoref = bool(get_flag(context, "autoref"))
+    autoref_auto_start = bool(get_flag(context, "autoref_auto_start"))
+    autoref_auto_start_delay = float(LaunchConfiguration("autoref_auto_start_delay").perform(context))
+    autoref_auto_switch_half = bool(get_flag(context, "autoref_auto_switch_half"))
+    autoref_wait_for_robots = bool(get_flag(context, "autoref_wait_for_robots"))
+    autoref_competition = LaunchConfiguration("autoref_competition").perform(context)
+    sim_log_level = LaunchConfiguration("sim_log_level").perform(context)
     start_teamplayer = bool(get_flag(context, "teamplayer"))
     segmentation_scale = float(LaunchConfiguration("segmentation_scale").perform(context))
     package_share = get_package_share_directory("bitbots_mujoco_sim")
@@ -232,6 +243,7 @@ def launch_setup(context):
             output="screen",
             emulate_tty=True,
             additional_env=sim_env,
+            arguments=["--ros-args", "--log-level", f"sim_interface:={sim_log_level}"],
             parameters=[
                 {
                     "world_file": str(world_file),
@@ -239,6 +251,14 @@ def launch_setup(context):
                     "camera_active": camera_active,
                     "segmentation_vision": segmentation_vision,
                     "segmentation_scale": segmentation_scale,
+                    "fieldname": field_name,
+                    "num_robots": num_robots_spec,
+                    "autoref": use_autoref,
+                    "autoref_auto_start": autoref_auto_start,
+                    "autoref_auto_start_delay": autoref_auto_start_delay,
+                    "autoref_auto_switch_half": autoref_auto_switch_half,
+                    "autoref_wait_for_robots": autoref_wait_for_robots,
+                    "autoref_competition": autoref_competition,
                 }
             ],
         ),
@@ -341,6 +361,41 @@ def generate_launch_description():
             "segmentation_scale",
             default_value="0.5",
             description="Resolution scale factor in (0, 1] for MuJoCo segmentation rendering when vision:=segmentation",
+        ),
+        DeclareLaunchArgument(
+            "autoref",
+            default_value="true",
+            description="Run the automatic referee inside the simulation",
+        ),
+        DeclareLaunchArgument(
+            "autoref_auto_start",
+            default_value="true",
+            description="Automatically start kick-off after walk-in completes (set false for manual GUI/service start)",
+        ),
+        DeclareLaunchArgument(
+            "autoref_auto_start_delay",
+            default_value="0.0",
+            description="Sim-time delay in seconds after walk-in completion before auto-starting kick-off",
+        ),
+        DeclareLaunchArgument(
+            "autoref_auto_switch_half",
+            default_value="false",
+            description="Automatically switch to the second half when the first half finishes",
+        ),
+        DeclareLaunchArgument(
+            "autoref_wait_for_robots",
+            default_value="true",
+            description="Wait for all robots to respond to GameController packets before switching to Ready",
+        ),
+        DeclareLaunchArgument(
+            "autoref_competition",
+            default_value="small_advanced",
+            description="GameController competition parameter preset from game_controller_vendor",
+        ),
+        DeclareLaunchArgument(
+            "sim_log_level",
+            default_value="info",
+            description="ROS log level for the sim_interface node (e.g. debug, info, warn)",
         ),
     ]
 
