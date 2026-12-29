@@ -7,7 +7,7 @@ from bitbots_mujoco_sim.sensor import NoisySensor, QuaternionNoisySensor, Sensor
 
 
 class Robot:
-    """Represents the Pi Plus robot, holding all its components like the camera, joints, and sensors."""
+    """Represents a simulated robot, holding its camera, joints, sensors, and optional kinematic handles."""
 
     def __init__(
         self,
@@ -18,8 +18,10 @@ class Robot:
         rng: np.random.Generator | None = None,
         camera_renderer: mujoco.Renderer | None = None,
         create_camera_renderer: bool = True,
+        kinematic: bool = False,
     ):
         self.index: int = index
+        self.kinematic: bool = kinematic
         self._rng = rng or np.random.default_rng()
         self.noise_config = noise_config or {}
         self.camera = Camera(
@@ -30,6 +32,49 @@ class Robot:
             create_renderer=create_camera_renderer,
         )
         self.base_body_id = model.body(self._get_name("base_link")).id
+
+        free_jnt_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, self._get_name("floating_base_joint"))
+        self.freejoint_qpos_adr: int = int(model.jnt_qposadr[free_jnt_id]) if free_jnt_id >= 0 else -1
+        self.freejoint_dof_adr: int = int(model.jnt_dofadr[free_jnt_id]) if free_jnt_id >= 0 else -1
+
+        yaw_jnt_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, self._get_name("head_yaw_joint"))
+        pitch_jnt_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, self._get_name("head_pitch_joint"))
+        self.head_yaw_qpos_adr: int = int(model.jnt_qposadr[yaw_jnt_id]) if yaw_jnt_id >= 0 else -1
+        self.head_yaw_dof_adr: int = int(model.jnt_dofadr[yaw_jnt_id]) if yaw_jnt_id >= 0 else -1
+        self.head_pitch_qpos_adr: int = int(model.jnt_qposadr[pitch_jnt_id]) if pitch_jnt_id >= 0 else -1
+        self.head_pitch_dof_adr: int = int(model.jnt_dofadr[pitch_jnt_id]) if pitch_jnt_id >= 0 else -1
+
+        # Collect any non-head, non-free joints belonging to this robot so pi_plus stays
+        # pinned in its upright neutral pose during kinematic motion.
+        prefix = f"robot_{self.index}_"
+        head_ids = {yaw_jnt_id, pitch_jnt_id, free_jnt_id}
+        pinned_qpos: list[int] = []
+        pinned_dof: list[int] = []
+        if kinematic:
+            for jid in range(model.njnt):
+                if jid in head_ids:
+                    continue
+                jname = mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_JOINT, jid) or ""
+                if jname.startswith(prefix):
+                    pinned_qpos.append(int(model.jnt_qposadr[jid]))
+                    pinned_dof.append(int(model.jnt_dofadr[jid]))
+            # Disable leg/arm collision geoms in kinematic mode (keeping torso/body collider)
+            # so MuJoCo does not spend solver iterations on pinned foot-ground contacts.
+            keep_colliders = {self._get_name("body_collider"), self._get_name("torso_link_collision0")}
+            for gid in range(model.ngeom):
+                gname = mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_GEOM, gid) or ""
+                body_name = mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_BODY, int(model.geom_bodyid[gid])) or ""
+                if body_name.startswith(prefix) and gname not in keep_colliders:
+                    model.geom_contype[gid] = 0
+                    model.geom_conaffinity[gid] = 0
+
+        self.pinned_qpos_indices = np.array(pinned_qpos, dtype=np.intp)
+        self.pinned_dof_indices = np.array(pinned_dof, dtype=np.intp)
+
+        if kinematic:
+            self.joints = RobotJoints([])
+            self.sensors = RobotSensors([])
+            return
 
         def joint(ros_name: str) -> Joint:
             return Joint(model, data, ros_name=ros_name, name=self._get_name(ros_name))

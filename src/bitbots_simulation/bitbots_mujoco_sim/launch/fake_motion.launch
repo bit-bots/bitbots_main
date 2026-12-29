@@ -1,0 +1,13 @@
+<launch>
+  <arg name="sim" default="true" description="true: activates simulation time"/>
+  <arg name="odom_drift_stddev" default="0.0" description="Random-walk odometry drift standard deviation for fake motion"/>
+  <arg name="kick_speed_noise_stddev" default="0.0" description="Gaussian kick speed noise standard deviation"/>
+  <arg name="kick_angle_noise_stddev" default="0.0" description="Gaussian kick heading noise standard deviation"/>
+
+  <node pkg="bitbots_mujoco_sim" exec="motion_faker" name="motion_faker" output="screen">
+    <param name="use_sim_time" value="$(var sim)" type="bool"/>
+    <param name="odom_drift_stddev" value="$(var odom_drift_stddev)" type="float"/>
+    <param name="kick_speed_noise_stddev" value="$(var kick_speed_noise_stddev)" type="float"/>
+    <param name="kick_angle_noise_stddev" value="$(var kick_angle_noise_stddev)" type="float"/>
+  </node>
+</launch>

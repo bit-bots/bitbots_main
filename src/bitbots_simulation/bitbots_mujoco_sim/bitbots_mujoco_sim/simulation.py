@@ -1,3 +1,4 @@
+import math
 import re
 import time
 from collections.abc import Callable
@@ -6,7 +7,7 @@ from pathlib import Path
 import mujoco
 import numpy as np
 from ament_index_python.packages import get_package_share_directory
-from geometry_msgs.msg import Pose, PoseArray, PoseStamped
+from geometry_msgs.msg import Pose, PoseArray, PoseStamped, Twist, Vector3
 from mujoco import viewer
 from rclpy.node import Node
 from rclpy.time import Time
@@ -20,12 +21,20 @@ from transforms3d.quaternions import qmult
 from bitbots_msgs.msg import JointCommand
 from bitbots_msgs.srv import MoveBall, SimulatorPush
 from bitbots_mujoco_sim.camera import CAMERA_HEIGHT, CAMERA_WIDTH
+from bitbots_mujoco_sim.motion_faker import DEFAULT_BASE_HEIGHT, HEAD_PITCH_LIMITS, HEAD_YAW_LIMITS
 from bitbots_mujoco_sim.robot import Robot
 from bitbots_mujoco_sim.segmentation_vision import SegmentationVision
-from bitbots_mujoco_sim.world import generate_world_xml
+from bitbots_mujoco_sim.world import KINEMATIC_CAPSULE_MODEL, generate_world_xml
 
 BALL_BODY_NAME = "ball"
 BALL_JOINT_NAME = "ball-root"
+BALL_GEOM_NAME = "ball"
+
+# Kinematic simulation defaults (50 Hz physics step aligned with 16.67 Hz camera / ground truth).
+KINEMATIC_TIMESTEP = 0.02
+KINEMATIC_BALL_SOLREF = (0.04, 1.0)
+KINEMATIC_ROBOT_RADIUS = 0.18
+KINEMATIC_KICK_REACH = 0.55
 
 # Vertical distance (meters) of web viewer plane images from their plane, to avoid z-fighting
 # with the geometry that mjviser draws at the plane's height.
@@ -61,8 +70,12 @@ class Simulation(Node):
         self.declare_parameter("camera_active", True)
         self.declare_parameter("segmentation_vision", False)
         self.declare_parameter("segmentation_scale", 0.5)
+        self.declare_parameter("kinematic_motion", False)
+        self.declare_parameter("kinematic_robot_model", "capsule")
 
         self.package_path = get_package_share_directory("bitbots_mujoco_sim")
+        self.kinematic_motion: bool = self.get_parameter("kinematic_motion").get_parameter_value().bool_value
+        self.kinematic_robot_model: str = self.get_parameter("kinematic_robot_model").get_parameter_value().string_value
         world_file = self.get_parameter("world_file").get_parameter_value().string_value
         if not world_file:
             world_file = self._generate_default_world()
@@ -92,6 +105,11 @@ class Simulation(Node):
         self.imu_frame_id = self.get_parameter("imu_frame").get_parameter_value().string_value
         self.camera_optical_frame_id = self.get_parameter("camera_optical_frame").get_parameter_value().string_value
         self.model: mujoco.MjModel = mujoco.MjModel.from_xml_path(world_file)
+        if self.kinematic_motion:
+            self.model.opt.timestep = KINEMATIC_TIMESTEP
+            ball_geom_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_GEOM, BALL_GEOM_NAME)
+            if ball_geom_id >= 0:
+                self.model.geom_solref[ball_geom_id] = KINEMATIC_BALL_SOLREF
         self._apply_jersey_overrides()
         self.data: mujoco.MjData = mujoco.MjData(self.model)
         robot_indices = self._find_robot_indices()
@@ -120,12 +138,25 @@ class Simulation(Node):
                     rng=self._rng,
                     camera_renderer=self.camera_renderer,
                     create_camera_renderer=self.camera_active,
+                    kinematic=self.kinematic_motion,
                 ),
             )
             for idx in robot_indices
         ]
 
-        self._apply_home_keyframe()
+        if self.kinematic_motion:
+            self._init_kinematic_poses()
+        else:
+            self._apply_home_keyframe()
+
+        # Determine pitch bounds from the pitch plane geom for kinematic boundary clamping.
+        pitch_geom_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_GEOM, "pitch")
+        if pitch_geom_id >= 0:
+            self._pitch_half_x = float(self.model.geom_size[pitch_geom_id, 0]) - KINEMATIC_ROBOT_RADIUS
+            self._pitch_half_y = float(self.model.geom_size[pitch_geom_id, 1]) - KINEMATIC_ROBOT_RADIUS
+        else:
+            self._pitch_half_x = 5.5
+            self._pitch_half_y = 4.0
 
         self.segmentation_vision: SegmentationVision | None = (
             SegmentationVision(
@@ -165,15 +196,24 @@ class Simulation(Node):
         self.create_service(MoveBall, "/move_ball", self.move_ball_callback)
 
         self.early_events = []
-        self.events = [
-            # Publish /clock, sensors, cameras, and ground truth on aligned step multiples so
-            # every message stamp matches a /clock tick and periodic/sleep-based control loops
-            # divide cleanly without aliasing.
-            {"frequency": 5, "handler": self.publish_clock_event},
-            {"frequency": 5, "handler": self._publish_robot_states},
-            {"frequency": 30, "handler": self._publish_cameras},
-            {"frequency": 30, "handler": self._publish_ground_truth},
-        ]
+        if self.kinematic_motion:
+            self.early_events.append({"frequency": 1, "handler": self._step_kinematic_motion})
+            self.events = [
+                # At 50 Hz kinematic timestep: /clock at 50 Hz, cameras & ground truth at 16.67 Hz.
+                {"frequency": 1, "handler": self.publish_clock_event},
+                {"frequency": 3, "handler": self._publish_cameras},
+                {"frequency": 3, "handler": self._publish_ground_truth},
+            ]
+        else:
+            self.events = [
+                # Publish /clock, sensors, cameras, and ground truth on aligned step multiples so
+                # every message stamp matches a /clock tick and periodic/sleep-based control loops
+                # divide cleanly without aliasing.
+                {"frequency": 5, "handler": self.publish_clock_event},
+                {"frequency": 5, "handler": self._publish_robot_states},
+                {"frequency": 30, "handler": self._publish_cameras},
+                {"frequency": 30, "handler": self._publish_ground_truth},
+            ]
 
     def _apply_jersey_overrides(self) -> None:
         """Replace default robot materials with dynamically generated jersey overrides if present."""
@@ -229,7 +269,123 @@ class Simulation(Node):
 
     def _generate_default_world(self) -> str:
         field_name = self.get_parameter("fieldname").get_parameter_value().string_value
-        return str(generate_world_xml((1, 0), self.package_path, "piplus", field_name=field_name))
+        robot_type = (
+            KINEMATIC_CAPSULE_MODEL if (self.kinematic_motion and self.kinematic_robot_model == "capsule") else "piplus"
+        )
+        return str(generate_world_xml((1, 0), self.package_path, robot_type, field_name=field_name))
+
+    def _init_kinematic_poses(self) -> None:
+        """Initialize kinematic pose tracking from each robot's spawned MuJoCo freejoint pose."""
+        mujoco.mj_forward(self.model, self.data)
+        for robot_sim in self.robots:
+            adr = robot_sim.robot.freejoint_qpos_adr
+            if adr < 0:
+                continue
+            q = self.data.qpos[adr + 3 : adr + 7]
+            yaw = float(quat2euler([q[0], q[1], q[2], q[3]], axes="sxyz")[2])
+            robot_sim.kin_x = float(self.data.qpos[adr])
+            robot_sim.kin_y = float(self.data.qpos[adr + 1])
+            robot_sim.kin_z = DEFAULT_BASE_HEIGHT
+            robot_sim.kin_yaw = yaw
+            self._write_kinematic_robot_state(robot_sim, vx_world=0.0, vy_world=0.0, wz=0.0)
+        mujoco.mj_forward(self.model, self.data)
+
+    def _write_kinematic_robot_state(
+        self, robot_sim: "RobotSimulation", *, vx_world: float, vy_world: float, wz: float
+    ) -> None:
+        rob = robot_sim.robot
+        if rob.freejoint_qpos_adr >= 0:
+            adr = rob.freejoint_qpos_adr
+            self.data.qpos[adr] = robot_sim.kin_x
+            self.data.qpos[adr + 1] = robot_sim.kin_y
+            self.data.qpos[adr + 2] = robot_sim.kin_z
+            quat = euler2quat(0.0, 0.0, robot_sim.kin_yaw, axes="sxyz")
+            self.data.qpos[adr + 3 : adr + 7] = quat
+        if rob.freejoint_dof_adr >= 0:
+            dadr = rob.freejoint_dof_adr
+            self.data.qvel[dadr] = vx_world
+            self.data.qvel[dadr + 1] = vy_world
+            self.data.qvel[dadr + 2] = 0.0
+            self.data.qvel[dadr + 3] = 0.0
+            self.data.qvel[dadr + 4] = 0.0
+            self.data.qvel[dadr + 5] = wz
+        if rob.head_yaw_qpos_adr >= 0:
+            self.data.qpos[rob.head_yaw_qpos_adr] = robot_sim.kin_head_yaw
+            self.data.qvel[rob.head_yaw_dof_adr] = 0.0
+        if rob.head_pitch_qpos_adr >= 0:
+            self.data.qpos[rob.head_pitch_qpos_adr] = robot_sim.kin_head_pitch
+            self.data.qvel[rob.head_pitch_dof_adr] = 0.0
+        if len(rob.pinned_qpos_indices) > 0:
+            self.data.qpos[rob.pinned_qpos_indices] = 0.0
+            self.data.qvel[rob.pinned_dof_indices] = 0.0
+
+    def _step_kinematic_motion(self) -> None:
+        """Integrate planar robot poses, resolve overlaps, and apply pending ball kicks."""
+        dt = self.timestep
+        world_vels: list[tuple[float, float, float]] = []
+
+        for robot_sim in self.robots:
+            # Respect interactive web-viewer drag targets if active
+            adr = robot_sim.robot.freejoint_qpos_adr
+            if hasattr(self, "_drag_targets") and adr in self._drag_targets:
+                robot_sim.kin_x = float(self._drag_targets[adr][0])
+                robot_sim.kin_y = float(self._drag_targets[adr][1])
+                world_vels.append((0.0, 0.0, 0.0))
+                continue
+
+            vx, vy, wz = robot_sim.kin_cmd_vel
+            cos_y = math.cos(robot_sim.kin_yaw)
+            sin_y = math.sin(robot_sim.kin_yaw)
+            vx_w = cos_y * vx - sin_y * vy
+            vy_w = sin_y * vx + cos_y * vy
+            robot_sim.kin_x = float(np.clip(robot_sim.kin_x + vx_w * dt, -self._pitch_half_x, self._pitch_half_x))
+            robot_sim.kin_y = float(np.clip(robot_sim.kin_y + vy_w * dt, -self._pitch_half_y, self._pitch_half_y))
+            robot_sim.kin_yaw = math.atan2(math.sin(robot_sim.kin_yaw + wz * dt), math.cos(robot_sim.kin_yaw + wz * dt))
+            world_vels.append((vx_w, vy_w, wz))
+
+        # Separate overlapping robots so they cannot walk through each other.
+        min_dist = 2.0 * KINEMATIC_ROBOT_RADIUS
+        n_robots = len(self.robots)
+        for i in range(n_robots):
+            for j in range(i + 1, n_robots):
+                dx = self.robots[j].kin_x - self.robots[i].kin_x
+                dy = self.robots[j].kin_y - self.robots[i].kin_y
+                dist = math.hypot(dx, dy)
+                if dist < min_dist:
+                    if dist < 1e-6:
+                        nx, ny = 1.0, 0.0
+                    else:
+                        nx, ny = dx / dist, dy / dist
+                    push = 0.5 * (min_dist - dist)
+                    self.robots[i].kin_x -= nx * push
+                    self.robots[i].kin_y -= ny * push
+                    self.robots[j].kin_x += nx * push
+                    self.robots[j].kin_y += ny * push
+
+        # Write kinematic robot poses and apply any pending kick impulses to the ball.
+        ball_qpos_adr = int(self.model.jnt_qposadr[self.ball_joint_id]) if self.ball_joint_id >= 0 else -1
+        ball_dof_adr = int(self.model.jnt_dofadr[self.ball_joint_id]) if self.ball_joint_id >= 0 else -1
+
+        for robot_sim, (vx_w, vy_w, wz) in zip(self.robots, world_vels, strict=True):
+            self._write_kinematic_robot_state(robot_sim, vx_world=vx_w, vy_world=vy_w, wz=wz)
+            pending_kick = robot_sim.pop_pending_kick()
+            if pending_kick is not None and ball_qpos_adr >= 0 and ball_dof_adr >= 0:
+                bx = float(self.data.qpos[ball_qpos_adr])
+                by = float(self.data.qpos[ball_qpos_adr + 1])
+                if math.hypot(bx - robot_sim.kin_x, by - robot_sim.kin_y) <= KINEMATIC_KICK_REACH:
+                    cos_y = math.cos(robot_sim.kin_yaw)
+                    sin_y = math.sin(robot_sim.kin_yaw)
+                    kvx = cos_y * pending_kick[0] - sin_y * pending_kick[1]
+                    kvy = sin_y * pending_kick[0] + cos_y * pending_kick[1]
+                    self.data.qvel[ball_dof_adr] = kvx
+                    self.data.qvel[ball_dof_adr + 1] = kvy
+                    self.data.qvel[ball_dof_adr + 2] = pending_kick[2]
+
+    def _repin_kinematic_robots(self) -> None:
+        """Re-pin kinematic robot poses after mj_step so ball contacts never tip robots over."""
+        for robot_sim in self.robots:
+            self._write_kinematic_robot_state(robot_sim, vx_world=0.0, vy_world=0.0, wz=0.0)
+        mujoco.mj_kinematics(self.model, self.data)
 
     def _find_robot_indices(self) -> list[int]:
         """Find all robot instances by looking for bodies named 'robot_<index>_base_link'."""
@@ -624,6 +780,8 @@ class Simulation(Node):
             if self.step_number % event_config["frequency"] == 0:
                 event_config["handler"]()
         mujoco.mj_step(self.model, self.data)
+        if self.kinematic_motion:
+            self._repin_kinematic_robots()
         for event_config in self.events:
             if self.step_number % event_config["frequency"] == 0:
                 event_config["handler"]()
@@ -747,31 +905,55 @@ class RobotSimulation:
             return f"{self.namespace}/{name}" if simulation.use_namespace else name
 
         self.node_publishers = {
-            "joint_states": self.simulation.create_publisher(JointState, _topic("joint_states"), 1),
-            "imu": self.simulation.create_publisher(Imu, _topic("imu/data"), 1),
             "camera_info": self.simulation.create_publisher(CameraInfo, _topic("zed/zed_node/rgb/camera_info"), 1),
             "ground_truth": self.simulation.create_publisher(PoseStamped, _topic("ground_truth/pose"), 1),
         }
+        if not simulation.kinematic_motion:
+            self.node_publishers["joint_states"] = self.simulation.create_publisher(
+                JointState, _topic("joint_states"), 1
+            )
+            self.node_publishers["imu"] = self.simulation.create_publisher(Imu, _topic("imu/data"), 1)
         if simulation.camera_active:
             self.node_publishers["camera_proc"] = self.simulation.create_publisher(
                 Image, _topic("zed/zed_node/rgb/image_rect_color"), 1
             )
 
-        self.simulation.create_subscription(JointCommand, _topic("joint_command"), self.joint_command_callback, 1)
+        self.kin_x = 0.0
+        self.kin_y = 0.0
+        self.kin_z = DEFAULT_BASE_HEIGHT
+        self.kin_yaw = 0.0
+        self.kin_cmd_vel: tuple[float, float, float] = (0.0, 0.0, 0.0)
+        self.kin_head_yaw = 0.0
+        self.kin_head_pitch = 0.25
+        self._pending_kick: tuple[float, float, float] | None = None
+
+        if simulation.kinematic_motion:
+            self.simulation.create_subscription(
+                Twist, _topic("fake_motion/cmd_vel"), self._kinematic_cmd_vel_callback, 1
+            )
+            self.simulation.create_subscription(
+                Vector3, _topic("fake_motion/head_angles"), self._kinematic_head_callback, 1
+            )
+            self.simulation.create_subscription(
+                Vector3, _topic("fake_motion/kick_impulse"), self._kinematic_kick_callback, 1
+            )
+        else:
+            self.simulation.create_subscription(JointCommand, _topic("joint_command"), self.joint_command_callback, 1)
         self.simulation.create_service(SimulatorPush, _topic("simulator_push"), self.simulator_push_callback)
 
-        # Pre-cache joint index arrays and reusable messages to avoid per-step Python overhead
-        self._qpos_indices = np.array([joint.qpos_adr for joint in self.robot.joints], dtype=np.intp)
-        self._dof_indices = np.array([joint.dof_adr for joint in self.robot.joints], dtype=np.intp)
-        self._act_indices = np.array([joint.actuator_id for joint in self.robot.joints], dtype=np.intp)
-        self._js_msg = JointState()
-        self._js_msg.name = [joint.ros_name for joint in self.robot.joints]
+        if not simulation.kinematic_motion:
+            # Pre-cache joint index arrays and reusable messages to avoid per-step Python overhead
+            self._qpos_indices = np.array([joint.qpos_adr for joint in self.robot.joints], dtype=np.intp)
+            self._dof_indices = np.array([joint.dof_adr for joint in self.robot.joints], dtype=np.intp)
+            self._act_indices = np.array([joint.actuator_id for joint in self.robot.joints], dtype=np.intp)
+            self._js_msg = JointState()
+            self._js_msg.name = [joint.ros_name for joint in self.robot.joints]
 
-        self._accel_sensor = self.robot.sensors.accelerometer
-        self._gyro_sensor = self.robot.sensors.gyro
-        self._orient_sensor = self.robot.sensors.orientation
-        self._imu_msg = Imu()
-        self._imu_msg.header.frame_id = self.simulation.imu_frame_id
+            self._accel_sensor = self.robot.sensors.accelerometer
+            self._gyro_sensor = self.robot.sensors.gyro
+            self._orient_sensor = self.robot.sensors.orientation
+            self._imu_msg = Imu()
+            self._imu_msg.header.frame_id = self.simulation.imu_frame_id
 
         camera = self.robot.camera
         self._img_msg = Image()
@@ -798,6 +980,21 @@ class RobotSimulation:
     @property
     def namespace(self) -> str:
         return self.robot.namespace
+
+    def _kinematic_cmd_vel_callback(self, msg: Twist) -> None:
+        self.kin_cmd_vel = (float(msg.linear.x), float(msg.linear.y), float(msg.angular.z))
+
+    def _kinematic_head_callback(self, msg: Vector3) -> None:
+        self.kin_head_yaw = float(np.clip(msg.x, HEAD_YAW_LIMITS[0], HEAD_YAW_LIMITS[1]))
+        self.kin_head_pitch = float(np.clip(msg.y, HEAD_PITCH_LIMITS[0], HEAD_PITCH_LIMITS[1]))
+
+    def _kinematic_kick_callback(self, msg: Vector3) -> None:
+        self._pending_kick = (float(msg.x), float(msg.y), float(msg.z))
+
+    def pop_pending_kick(self) -> tuple[float, float, float] | None:
+        kick = self._pending_kick
+        self._pending_kick = None
+        return kick
 
     def joint_command_callback(self, command: JointCommand) -> None:
         if not command.joint_names:

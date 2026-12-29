@@ -31,6 +31,7 @@
   <depend>soccer_vision_attribute_msgs</depend>
   <depend>geometry_msgs</depend>
   <depend>nav_msgs</depend>
+  <depend>tf2_geometry_msgs</depend>
   <depend>tf2_ros</depend>
   <depend>ament_index_python</depend>
   <depend>python3-numpy</depend>

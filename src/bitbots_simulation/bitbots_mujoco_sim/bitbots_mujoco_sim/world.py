@@ -65,6 +65,10 @@ GOAL_POST_RADIUS = 0.05
 # other geoms, so that renderers which ignore transparency can hide the nets.
 GOAL_NET_GEOM_GROUP = 1
 
+# Lightweight capsule robot model name used in kinematic MuJoCo mode when full meshes are not needed.
+KINEMATIC_CAPSULE_MODEL = "kinematic_capsule"
+KINEMATIC_CAPSULE_XML = "kinematic_robot.xml"
+
 
 @dataclass(frozen=True)
 class FieldConfig:
@@ -585,6 +589,16 @@ def generate_world_xml(
     asset = root.find("asset")
     if asset is None:
         asset = ET.SubElement(root, "asset")
+
+    # Swap the attached robot model XML to the lightweight capsule model when requested so
+    # MuJoCo never loads full STL meshes in kinematic mode.
+    if robot_type == KINEMATIC_CAPSULE_MODEL:
+        for model_elem in asset.findall("model"):
+            if model_elem.get("file") == "pi_plus.xml":
+                model_elem.set("file", KINEMATIC_CAPSULE_XML)
+                break
+        else:
+            ET.SubElement(asset, "model", {"file": KINEMATIC_CAPSULE_XML})
 
     worldbody = root.find("worldbody")
     if worldbody is None:
