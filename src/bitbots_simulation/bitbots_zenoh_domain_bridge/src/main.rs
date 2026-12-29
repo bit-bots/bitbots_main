@@ -24,12 +24,20 @@ struct Cli {
     #[arg(long)]
     connect: Option<String>,
 
+    /// Zenoh session mode ("peer" or "client")
+    #[arg(long)]
+    mode: Option<String>,
+
+    /// Set Zenoh express flag on forwarded volatile publications (bypasses TX batching)
+    #[arg(long)]
+    express: Option<bool>,
+
     /// Log every observed @ros2_lv liveliness token (useful for debugging)
     #[arg(long, default_value_t = false)]
     dump_liveliness: bool,
 }
 
-#[tokio::main]
+#[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -44,6 +52,12 @@ async fn main() -> Result<()> {
     let mut cfg = BridgeConfig::from_file(&cli.config)?;
     if let Some(ep) = cli.connect {
         cfg.zenoh_connect = Some(ep);
+    }
+    if let Some(mode) = cli.mode {
+        cfg.zenoh_mode = mode;
+    }
+    if let Some(express) = cli.express {
+        cfg.express = express;
     }
 
     let mut bridge = ZenohDomainBridge::new(cfg).await?;

@@ -1,22 +1,19 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
-use zenoh::bytes::ZBytes;
 use zenoh::liveliness::LivelinessToken;
-use zenoh::pubsub::Publisher;
+use zenoh::pubsub::{Publisher, Subscriber};
 use zenoh::qos::{CongestionControl, Reliability};
 use zenoh::query::{ConsolidationMode, QueryTarget};
 use zenoh::sample::SampleKind;
-use zenoh::Session;
+use zenoh::{Session, Wait};
 use zenoh_ext::{
-    AdvancedPublisher, AdvancedPublisherBuilderExt, AdvancedSubscriberBuilderExt, CacheConfig,
-    HistoryConfig, MissDetectionConfig, RecoveryConfig,
+    AdvancedPublisherBuilderExt, AdvancedSubscriberBuilderExt, CacheConfig, HistoryConfig,
+    MissDetectionConfig, RecoveryConfig,
 };
 
 use crate::config::{BridgeConfig, RouteTarget};
@@ -42,10 +39,26 @@ struct ServiceKey {
     type_hash: String,
 }
 
+enum TopicForwarder {
+    /// Direct callback-driven volatile subscriber (zero Tokio task hops or channels).
+    VolatileCallback(Subscriber<()>),
+    /// Async task for TRANSIENT_LOCAL advanced pub/sub with history recovery.
+    TransientLocalTask(JoinHandle<()>),
+}
+
 struct ActiveTopicBridge {
     sources: HashSet<String>,
     _tokens: Vec<LivelinessToken>,
-    _task: JoinHandle<()>,
+    forwarder: TopicForwarder,
+}
+
+impl ActiveTopicBridge {
+    fn stop(self) {
+        if let TopicForwarder::TransientLocalTask(handle) = self.forwarder {
+            handle.abort();
+        }
+        // VolatileCallback subscriber & liveliness tokens undeclare on drop.
+    }
 }
 
 struct ActiveServiceBridge {
@@ -54,34 +67,7 @@ struct ActiveServiceBridge {
     _tasks: Vec<JoinHandle<()>>,
 }
 
-enum TargetPublisher {
-    Volatile(Publisher<'static>),
-    TransientLocal(AdvancedPublisher<'static>),
-}
-
-impl TargetPublisher {
-    async fn put_raw(&self, payload: ZBytes, attachment: Option<ZBytes>) -> Result<()> {
-        match self {
-            Self::Volatile(p) => {
-                let mut builder = p.put(payload);
-                if let Some(att) = attachment {
-                    builder = builder.attachment(att);
-                }
-                builder.await.map_err(|e| anyhow::anyhow!("{e}"))?;
-            }
-            Self::TransientLocal(p) => {
-                let mut builder = p.put(payload);
-                if let Some(att) = attachment {
-                    builder = builder.attachment(att);
-                }
-                builder.await.map_err(|e| anyhow::anyhow!("{e}"))?;
-            }
-        }
-        Ok(())
-    }
-}
-
-pub fn build_zenoh_config(connect_override: Option<&str>) -> Result<zenoh::Config> {
+pub fn build_zenoh_config(connect_override: Option<&str>, mode: &str) -> Result<zenoh::Config> {
     if let Ok(uri) = std::env::var("ZENOH_SESSION_CONFIG_URI") {
         if !uri.trim().is_empty() {
             info!("Loading Zenoh session config from ZENOH_SESSION_CONFIG_URI={uri}");
@@ -92,14 +78,27 @@ pub fn build_zenoh_config(connect_override: Option<&str>) -> Result<zenoh::Confi
 
     let endpoint = connect_override.unwrap_or("tcp/localhost:7447");
     let mut cfg = zenoh::Config::default();
-    cfg.insert_json5("mode", r#""peer""#)
+    cfg.insert_json5("mode", &format!(r#""{mode}""#))
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     cfg.insert_json5("connect/endpoints", &format!(r#"["{endpoint}"]"#))
         .map_err(|e| anyhow::anyhow!("{e}"))?;
-    cfg.insert_json5("listen/endpoints", r#"["tcp/localhost:0"]"#)
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    if mode == "peer" {
+        cfg.insert_json5("listen/endpoints", r#"["tcp/localhost:0"]"#)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+    }
     cfg.insert_json5("scouting/multicast/enabled", "false")
         .map_err(|e| anyhow::anyhow!("{e}"))?;
+    // Match rmw_zenoh_cpp's lazy queue allocation & generous blocking wait on loopback,
+    // and disable multi-priority unicast QoS queues (all ROS topics use default priority).
+    cfg.insert_json5("transport/unicast/qos/enabled", "false")
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    cfg.insert_json5("transport/link/tx/queue/allocation/mode", r#""lazy""#)
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    cfg.insert_json5(
+        "transport/link/tx/queue/congestion_control/block/wait_before_close",
+        "60000000",
+    )
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
     Ok(cfg)
 }
 
@@ -115,13 +114,15 @@ pub struct ZenohDomainBridge {
 
 impl ZenohDomainBridge {
     pub async fn new(config: BridgeConfig) -> Result<Self> {
-        let zcfg = build_zenoh_config(config.zenoh_connect.as_deref())?;
+        let zcfg = build_zenoh_config(config.zenoh_connect.as_deref(), &config.zenoh_mode)?;
         let session = zenoh::open(zcfg)
             .await
             .map_err(|e| anyhow::anyhow!("Failed to open Zenoh session: {e}"))?;
         let zid = session.zid().to_string();
         info!(
-            "Opened Zenoh domain bridge session zid={zid}, domains={:?}, rules={}",
+            "Opened Zenoh domain bridge session zid={zid}, mode={}, express={}, domains={:?}, rules={}",
+            config.zenoh_mode,
+            config.express,
             config.all_domains(),
             config.rules.len()
         );
@@ -188,8 +189,9 @@ impl ZenohDomainBridge {
             }
         }
 
-        // Dropping bridges undeclares mirrored liveliness tokens and aborts forwarding tasks.
-        self.topic_bridges.clear();
+        for (_, bridge) in self.topic_bridges.drain() {
+            bridge.stop();
+        }
         self.service_bridges.clear();
         Ok(())
     }
@@ -277,7 +279,7 @@ impl ZenohDomainBridge {
         };
         if should_remove {
             if let Some(bridge) = self.topic_bridges.remove(&key) {
-                bridge._task.abort();
+                bridge.stop();
                 info!("Stopped topic bridge {}:{}", key.src_domain, key.src_topic);
             }
         }
@@ -290,50 +292,13 @@ impl ZenohDomainBridge {
         targets: &[RouteTarget],
     ) -> Result<ActiveTopicBridge> {
         let mut tokens = Vec::with_capacity(targets.len() + 1);
-        let mut publishers = Vec::with_capacity(targets.len());
-
         let (congestion, reliability) = match entity.qos.reliability {
             ReliabilityKind::BestEffort => (CongestionControl::Drop, Reliability::BestEffort),
             ReliabilityKind::Reliable => (CongestionControl::Block, Reliability::Reliable),
         };
 
-        // Declare mirrored MP tokens + target publishers
+        // Declare mirrored MP tokens on every target domain
         for target in targets {
-            let dst_ke = data_keyexpr(
-                target.domain,
-                &target.topic,
-                &entity.type_name,
-                &entity.type_hash,
-            );
-            let target_pub = match entity.qos.durability {
-                DurabilityKind::Volatile => {
-                    let p = self
-                        .session
-                        .declare_publisher(dst_ke)
-                        .congestion_control(congestion)
-                        .reliability(reliability)
-                        .await
-                        .map_err(|e| anyhow::anyhow!("{e}"))?;
-                    TargetPublisher::Volatile(p)
-                }
-                DurabilityKind::TransientLocal => {
-                    let p = self
-                        .session
-                        .declare_publisher(dst_ke)
-                        .congestion_control(congestion)
-                        .reliability(reliability)
-                        .cache(CacheConfig::default().max_samples(entity.qos.history_depth))
-                        .sample_miss_detection(
-                            MissDetectionConfig::default().heartbeat(Duration::from_millis(500)),
-                        )
-                        .publisher_detection()
-                        .await
-                        .map_err(|e| anyhow::anyhow!("{e}"))?;
-                    TargetPublisher::TransientLocal(p)
-                }
-            };
-            publishers.push(target_pub);
-
             let eid = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
             let mp_ke = format_entity_token(
                 target.domain,
@@ -384,40 +349,75 @@ impl ZenohDomainBridge {
             &entity.type_name,
             &entity.type_hash,
         );
-        let publishers = Arc::new(publishers);
-        let durability = entity.qos.durability;
-        let session = self.session.clone();
 
-        let task = tokio::spawn(async move {
-            let (tx, mut rx) = mpsc::channel::<(ZBytes, Option<ZBytes>)>(128);
-            let pubs_ref = publishers.clone();
-            let fwd_task = tokio::spawn(async move {
-                while let Some((payload, attachment)) = rx.recv().await {
-                    for p in pubs_ref.iter() {
-                        if let Err(err) = p.put_raw(payload.clone(), attachment.clone()).await {
-                            debug!("Topic forward put error: {err}");
-                        }
-                    }
+        let forwarder = match entity.qos.durability {
+            DurabilityKind::Volatile => {
+                // Fast path: forward directly inside Zenoh's subscriber callback (zero Tokio hops).
+                let mut pubs: Vec<Publisher<'static>> = Vec::with_capacity(targets.len());
+                for target in targets {
+                    let dst_ke = data_keyexpr(
+                        target.domain,
+                        &target.topic,
+                        &entity.type_name,
+                        &entity.type_hash,
+                    );
+                    let p = self
+                        .session
+                        .declare_publisher(dst_ke)
+                        .congestion_control(congestion)
+                        .reliability(reliability)
+                        .express(self.config.express)
+                        .await
+                        .map_err(|e| anyhow::anyhow!("{e}"))?;
+                    pubs.push(p);
                 }
-            });
 
-            match durability {
-                DurabilityKind::Volatile => {
-                    let Ok(sub) = session.declare_subscriber(&src_ke).await else {
-                        warn!("Failed to declare subscriber for {src_ke}");
-                        fwd_task.abort();
-                        return;
-                    };
-                    while let Ok(sample) = sub.recv_async().await {
-                        let payload = sample.payload().clone();
-                        let att = sample.attachment().cloned();
-                        if tx.try_send((payload, att)).is_err() {
-                            // Drop oldest/excess if downstream stalls; keeps real-time streams fresh.
-                            debug!("Dropped sample on saturated channel for {src_ke}");
+                let sub = self
+                    .session
+                    .declare_subscriber(&src_ke)
+                    .callback(move |sample| {
+                        let payload = sample.payload();
+                        let att = sample.attachment();
+                        for p in &pubs {
+                            let mut put = p.put(payload.clone());
+                            if let Some(a) = att {
+                                put = put.attachment(a.clone());
+                            }
+                            if let Err(err) = put.wait() {
+                                debug!("Topic forward put error: {err}");
+                            }
                         }
-                    }
+                    })
+                    .await
+                    .map_err(|e| anyhow::anyhow!("{e}"))?;
+                TopicForwarder::VolatileCallback(sub)
+            }
+            DurabilityKind::TransientLocal => {
+                let mut adv_pubs = Vec::with_capacity(targets.len());
+                for target in targets {
+                    let dst_ke = data_keyexpr(
+                        target.domain,
+                        &target.topic,
+                        &entity.type_name,
+                        &entity.type_hash,
+                    );
+                    let p = self
+                        .session
+                        .declare_publisher(dst_ke)
+                        .congestion_control(congestion)
+                        .reliability(reliability)
+                        .cache(CacheConfig::default().max_samples(entity.qos.history_depth))
+                        .sample_miss_detection(
+                            MissDetectionConfig::default().heartbeat(Duration::from_millis(500)),
+                        )
+                        .publisher_detection()
+                        .await
+                        .map_err(|e| anyhow::anyhow!("{e}"))?;
+                    adv_pubs.push(p);
                 }
-                DurabilityKind::TransientLocal => {
+
+                let session = self.session.clone();
+                let task = tokio::spawn(async move {
                     let Ok(sub) = session
                         .declare_subscriber(&src_ke)
                         .history(HistoryConfig::default().detect_late_publishers())
@@ -426,20 +426,25 @@ impl ZenohDomainBridge {
                         .await
                     else {
                         warn!("Failed to declare advanced subscriber for {src_ke}");
-                        fwd_task.abort();
                         return;
                     };
                     while let Ok(sample) = sub.recv_async().await {
-                        let payload = sample.payload().clone();
-                        let att = sample.attachment().cloned();
-                        if tx.send((payload, att)).await.is_err() {
-                            break;
+                        let payload = sample.payload();
+                        let att = sample.attachment();
+                        for p in &adv_pubs {
+                            let mut put = p.put(payload.clone());
+                            if let Some(a) = att {
+                                put = put.attachment(a.clone());
+                            }
+                            if let Err(err) = put.await {
+                                debug!("TransientLocal forward put error: {err}");
+                            }
                         }
                     }
-                }
+                });
+                TopicForwarder::TransientLocalTask(task)
             }
-            fwd_task.abort();
-        });
+        };
 
         let mut sources = HashSet::new();
         sources.insert(source_token.to_string());
@@ -447,7 +452,7 @@ impl ZenohDomainBridge {
         Ok(ActiveTopicBridge {
             sources,
             _tokens: tokens,
-            _task: task,
+            forwarder,
         })
     }
 
