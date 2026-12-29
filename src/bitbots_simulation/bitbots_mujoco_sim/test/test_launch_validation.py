@@ -242,3 +242,24 @@ def test_simulator_teamplayer_launch_2d_backend():
     assert "sim" not in execs
     sim2d_params = next(params for exec_name, params in nodes if exec_name == "sim_2d")
     assert isinstance(sim2d_params["real_time_factor"], float) and sim2d_params["real_time_factor"] == 2.0
+    assert sim2d_params["publish_markers"] is False
+
+
+def test_sim_2d_launch_rviz_and_record_enable_markers():
+    pkg_2d = Path(get_package_share_directory("bitbots_2d_sim"))
+    nodes, _ = _evaluate_launch(
+        pkg_2d / "launch" / "sim_2d.launch",
+        {"rviz": "true", "vision": "none"},
+    )
+    execs = [exec_name for exec_name, _ in nodes]
+    assert "sim_2d" in execs
+    assert "rviz2" in execs
+    sim2d_params = next(params for exec_name, params in nodes if exec_name == "sim_2d")
+    assert sim2d_params["publish_markers"] is True
+
+    nodes_rec, _ = _evaluate_launch(
+        pkg_2d / "launch" / "sim_2d.launch",
+        {"record_sim": "true", "vision": "none"},
+    )
+    sim2d_rec = next(params for exec_name, params in nodes_rec if exec_name == "sim_2d")
+    assert sim2d_rec["publish_markers"] is True

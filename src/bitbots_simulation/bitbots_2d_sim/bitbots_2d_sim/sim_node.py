@@ -1,21 +1,24 @@
 import threading
 import time
+from collections import deque
 
 import rclpy
-from bitbots_mujoco_sim.world import get_robot_jersey_color, load_field_config
+from bitbots_mujoco_sim.world import load_field_config
 from builtin_interfaces.msg import Time as TimeMsg
-from geometry_msgs.msg import Pose, PoseArray, PoseStamped, Twist, Vector3
+from geometry_msgs.msg import PointStamped, Pose, PoseArray, PoseStamped, Twist, Vector3
 from rcl_interfaces.msg import ParameterDescriptor
 from rclpy.executors import ExternalShutdownException
 from rclpy.experimental.events_executor import EventsExecutor
 from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from rosgraph_msgs.msg import Clock
 from sensor_msgs.msg import CameraInfo
-from std_msgs.msg import ColorRGBA, Float32
+from std_msgs.msg import Float32
 from std_srvs.srv import Empty
 from transforms3d.euler import euler2quat
-from visualization_msgs.msg import Marker, MarkerArray
+from visualization_msgs.msg import MarkerArray
 
+from bitbots_2d_sim.markers import build_dynamic_markers, build_field_markers
 from bitbots_2d_sim.physics_2d import DEFAULT_TIMESTEP, Robot2D, World2D
 from bitbots_msgs.srv import MoveBall
 
@@ -96,7 +99,17 @@ class Sim2DNode(Node):
         self._clock_pub = self.create_publisher(Clock, "clock", 1)
         self._gt_ball_pub = self.create_publisher(PoseStamped, "ground_truth/ball", 1)
         self._gt_robots_pub = self.create_publisher(PoseArray, "ground_truth/robots", 1)
-        self._markers_pub = self.create_publisher(MarkerArray, "sim_2d/markers", 1) if self.publish_markers else None
+        self._markers_pub = None
+        self._field_markers_pub = None
+        self._ball_trail: deque[tuple[float, float]] = deque(maxlen=40)
+        if self.publish_markers:
+            field_qos = QoSProfile(
+                depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE
+            )
+            self._field_markers_pub = self.create_publisher(MarkerArray, "sim_2d/field_markers", field_qos)
+            self._markers_pub = self.create_publisher(MarkerArray, "sim_2d/markers", 1)
+            self._field_markers_pub.publish(build_field_markers(field_cfg, self._time_msg))
+            self.create_subscription(PointStamped, "/clicked_point", self._on_clicked_point, 1)
 
         # Per-robot publishers & subscriptions
         self._robot_gt_pubs = []
@@ -152,12 +165,19 @@ class Sim2DNode(Node):
     def _on_reset_ball(self, _req: Empty.Request, resp: Empty.Response) -> Empty.Response:
         with self._lock:
             self.world.reset_ball()
+            self._ball_trail.clear()
         return resp
 
     def _on_move_ball(self, req: MoveBall.Request, resp: MoveBall.Response) -> MoveBall.Response:
         with self._lock:
             self.world.move_ball(req.offset.x, req.offset.y)
+            self._ball_trail.clear()
         return resp
+
+    def _on_clicked_point(self, msg: PointStamped) -> None:
+        with self._lock:
+            self.world.set_ball_position(msg.point.x, msg.point.y)
+            self._ball_trail.clear()
 
     def step_once(self) -> None:
         with self._lock:
@@ -169,6 +189,33 @@ class Sim2DNode(Node):
             step_count = self.world.step_count
             robot_poses = [_robot_to_pose(robot) for robot in self.world.robots]
             ball_x, ball_y, ball_z = self.world.ball.x, self.world.ball.y, self.world.ball.z
+            ball_vx, ball_vy = self.world.ball.vx, self.world.ball.vy
+            publish_dyn = self._markers_pub is not None and (step_count % GROUND_TRUTH_DIVIDER == 0)
+            if publish_dyn:
+                if (
+                    not self._ball_trail
+                    or abs(self._ball_trail[-1][0] - ball_x) + abs(self._ball_trail[-1][1] - ball_y) > 0.01
+                ):
+                    self._ball_trail.append((ball_x, ball_y))
+                robots_snapshot = [
+                    Robot2D(
+                        index=r.index,
+                        x=r.x,
+                        y=r.y,
+                        yaw=r.yaw,
+                        z=r.z,
+                        head_yaw=r.head_yaw,
+                        head_pitch=r.head_pitch,
+                        team_color=r.team_color,
+                        bot_id=r.bot_id,
+                        is_goalie=r.is_goalie,
+                    )
+                    for r in self.world.robots
+                ]
+                trail_snapshot = list(self._ball_trail)
+            else:
+                robots_snapshot = []
+                trail_snapshot = []
 
         step_ns = step_count * self._timestep_ns
         sec, nanosec = divmod(step_ns, 1_000_000_000)
@@ -203,42 +250,16 @@ class Sim2DNode(Node):
                 self._robot_cam_info_pubs[idx].publish(self._cam_info_template)
 
             if self._markers_pub is not None:
-                self._publish_markers(robot_poses, ball_x, ball_y, ball_z)
-
-    def _publish_markers(self, robot_poses: list[Pose], ball_x: float, ball_y: float, ball_z: float) -> None:
-        assert self._markers_pub is not None
-        markers = MarkerArray()
-        ball_m = Marker()
-        ball_m.header.stamp = self._time_msg
-        ball_m.header.frame_id = "world"
-        ball_m.ns = "ball"
-        ball_m.id = 0
-        ball_m.type = Marker.SPHERE
-        ball_m.action = Marker.ADD
-        ball_m.pose.position.x = ball_x
-        ball_m.pose.position.y = ball_y
-        ball_m.pose.position.z = ball_z
-        ball_m.pose.orientation.w = 1.0
-        d = 2.0 * self.world.ball.radius
-        ball_m.scale = Vector3(x=d, y=d, z=d)
-        ball_m.color = ColorRGBA(r=1.0, g=0.5, b=0.0, a=1.0)
-        markers.markers.append(ball_m)
-
-        for robot, pose in zip(self.world.robots, robot_poses, strict=True):
-            r, g, b = get_robot_jersey_color(robot.team_color, is_goalie=robot.is_goalie)
-            m = Marker()
-            m.header.stamp = self._time_msg
-            m.header.frame_id = "world"
-            m.ns = "robots"
-            m.id = robot.index
-            m.type = Marker.CYLINDER
-            m.action = Marker.ADD
-            m.pose = pose
-            m.scale = Vector3(x=2.0 * self.world.robot_radius, y=2.0 * self.world.robot_radius, z=0.6)
-            m.color = ColorRGBA(r=r / 255.0, g=g / 255.0, b=b / 255.0, a=1.0)
-            markers.markers.append(m)
-
-        self._markers_pub.publish(markers)
+                markers = build_dynamic_markers(
+                    robots_snapshot,
+                    self.world.robot_radius,
+                    (ball_x, ball_y, ball_z),
+                    (ball_vx, ball_vy),
+                    self.world.ball.radius,
+                    trail_snapshot,
+                    self._time_msg,
+                )
+                self._markers_pub.publish(markers)
 
     def run(self) -> None:
         next_wall = time.perf_counter()

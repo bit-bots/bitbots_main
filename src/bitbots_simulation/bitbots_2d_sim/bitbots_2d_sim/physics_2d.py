@@ -159,6 +159,14 @@ class World2D:
         self.ball.vx = 0.0
         self.ball.vy = 0.0
 
+    def set_ball_position(self, x: float, y: float) -> None:
+        max_bx = self.outer_half_x - self.ball.radius
+        max_by = self.outer_half_y - self.ball.radius
+        self.ball.x = float(np.clip(x, -max_bx, max_bx))
+        self.ball.y = float(np.clip(y, -max_by, max_by))
+        self.ball.vx = 0.0
+        self.ball.vy = 0.0
+
     def step(self) -> None:
         """Advance robot kinematics, collisions, and 2D ball dynamics by one timestep."""
         dt = self.timestep

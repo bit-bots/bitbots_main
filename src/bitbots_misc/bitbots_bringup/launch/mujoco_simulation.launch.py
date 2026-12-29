@@ -216,7 +216,12 @@ def launch_setup(context):
         )
 
     real_time_factor = float(LaunchConfiguration("real_time_factor").perform(context))
-    publish_markers = bool(get_flag(context, "publish_markers"))
+    launch_rviz = bool(get_flag(context, "rviz"))
+    record_sim = bool(get_flag(context, "record_sim"))
+    record_sim_output = LaunchConfiguration("record_sim_output").perform(context).strip()
+    publish_markers = bool(get_flag(context, "publish_markers")) or (
+        simulator_backend == "2d" and (launch_rviz or record_sim)
+    )
 
     package_share = get_package_share_directory("bitbots_mujoco_sim")
     bridge_config_dir = Path(package_share) / "config" / "domain_bridges"
@@ -250,7 +255,9 @@ def launch_setup(context):
     segmentation_vision = vision_mode == "segmentation"
     bridge_ground_truth = vision_mode == "fake_3d"
     kinematic_motion = motion_mode == "fake" or simulator_backend == "2d"
-    bridge_head_angles = kinematic_motion and (camera_active or segmentation_vision)
+    bridge_head_angles = kinematic_motion and (
+        camera_active or segmentation_vision or (simulator_backend == "2d" and publish_markers)
+    )
 
     # Get teamplayer argument values - only pass if explicitly set (not empty) or defaulted for 2D sim
     teamplayer_overrides = {
@@ -308,6 +315,26 @@ def launch_setup(context):
                 ],
             ),
         )
+        if launch_rviz:
+            rviz_cfg = Path(get_package_share_directory("bitbots_2d_sim")) / "config" / "sim_2d.rviz"
+            actions.append(
+                Node(
+                    package="rviz2",
+                    executable="rviz2",
+                    name="sim_2d_rviz",
+                    output="screen",
+                    arguments=["-d", str(rviz_cfg)],
+                    parameters=[{"use_sim_time": True}],
+                ),
+            )
+        if record_sim:
+            rec_cmd = ["ros2", "bag", "record", "-s", "mcap", "--use-sim-time"]
+            if record_sim_output:
+                rec_cmd.extend(["-o", record_sim_output])
+            rec_cmd.extend(
+                ["/clock", "/sim_2d/field_markers", "/sim_2d/markers", "/ground_truth/ball", "/ground_truth/robots"]
+            )
+            actions.append(ExecuteProcess(cmd=rec_cmd, output="screen"))
     else:
         use_capsule = kinematic_motion and (
             kinematic_model == "capsule" or (kinematic_model == "auto" and not (camera_active or segmentation_vision))
@@ -476,7 +503,22 @@ def generate_launch_description():
         DeclareLaunchArgument(
             "publish_markers",
             default_value="false",
-            description="Publish lightweight RViz MarkerArray visualization on /sim_2d/markers when simulator:=2d",
+            description="Publish RViz2 MarkerArray visualization on /sim_2d/field_markers and /sim_2d/markers when simulator:=2d",
+        ),
+        DeclareLaunchArgument(
+            "rviz",
+            default_value="false",
+            description="Launch RViz2 with the bitbots_2d_sim view when simulator:=2d (auto-enables publish_markers)",
+        ),
+        DeclareLaunchArgument(
+            "record_sim",
+            default_value="false",
+            description="Record simulator:=2d markers and ground truth to an MCAP rosbag (auto-enables publish_markers)",
+        ),
+        DeclareLaunchArgument(
+            "record_sim_output",
+            default_value="",
+            description="Optional output directory for record_sim MCAP bag (empty uses timestamped default)",
         ),
     ]
 

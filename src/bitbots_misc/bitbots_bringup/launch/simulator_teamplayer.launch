@@ -24,6 +24,10 @@
     <arg name="simulator" default="mujoco" description="Select simulator backend: mujoco (3D MuJoCo physics/kinematics) or 2d (pure-Python 2D kinematic simulator)"/>
     <arg name="kinematic_robot_model" default="auto" description="Robot model for MuJoCo kinematic mode: auto (capsule for fake_3d/none, piplus for real/segmentation), capsule, or piplus"/>
     <arg name="real_time_factor" default="1.0" description="Target real-time factor for the 2D simulator (zero or negative runs uncapped)"/>
+    <arg name="publish_markers" default="false" description="Publish RViz2 markers for simulator:=2d"/>
+    <arg name="rviz" default="false" description="Launch RViz2 with the bitbots_2d_sim view when simulator:=2d"/>
+    <arg name="record_sim" default="false" description="Record simulator:=2d markers and ground truth to an MCAP rosbag"/>
+    <arg name="record_sim_output" default="" description="Optional output directory for record_sim MCAP bag"/>
 
     <!-- load the selected simulator backend -->
     <group if="$(eval '\'$(var simulator)\'.strip().lower() == \'mujoco\'')">
@@ -39,6 +43,10 @@
         <include file="$(find-pkg-share bitbots_2d_sim)/launch/sim_2d.launch">
             <arg name="vision" value="none" />
             <arg name="real_time_factor" value="$(var real_time_factor)" />
+            <arg name="publish_markers" value="$(var publish_markers)" />
+            <arg name="rviz" value="$(var rviz)" />
+            <arg name="record_sim" value="$(var record_sim)" />
+            <arg name="record_sim_output" value="$(var record_sim_output)" />
         </include>
     </group>
 

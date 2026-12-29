@@ -1,7 +1,10 @@
 <launch>
   <arg name="fieldname" default="hsl_kid" description="Field configuration to use for the 2D simulation"/>
   <arg name="real_time_factor" default="1.0" description="Target real-time factor (zero or negative runs uncapped)"/>
-  <arg name="publish_markers" default="false" description="Publish lightweight RViz MarkerArray visualization on /sim_2d/markers"/>
+  <arg name="publish_markers" default="false" description="Publish rich RViz2 MarkerArray visualization on /sim_2d/field_markers and /sim_2d/markers"/>
+  <arg name="rviz" default="false" description="Launch RViz2 with the bitbots_2d_sim top-down view (auto-enables publish_markers)"/>
+  <arg name="record_sim" default="false" description="Record /clock, /sim_2d/* markers, and /ground_truth/* to an MCAP rosbag (auto-enables publish_markers)"/>
+  <arg name="record_sim_output" default="" description="Optional output directory for record_sim MCAP bag (empty uses timestamped default)"/>
   <arg name="fake_localization" default="false" description="Publish the map frame from ground truth"/>
   <arg name="vision" default="fake_3d" description="Select fake 3D perception (fake_3d) or disable vision (none)"/>
   <arg name="fake_perception_fov_gated" default="true" description="Gate fake 3D detections by the robot camera frustum"/>
@@ -13,8 +16,19 @@
     <param name="use_namespace" value="false" type="bool"/>
     <param name="fieldname" value="$(var fieldname)" type="str"/>
     <param name="real_time_factor" value="$(var real_time_factor)" type="float"/>
-    <param name="publish_markers" value="$(var publish_markers)" type="bool"/>
+    <param name="publish_markers" value="$(eval '\'true\' if (\'$(var publish_markers)\'.strip().lower() in (\'true\', \'1\') or \'$(var rviz)\'.strip().lower() in (\'true\', \'1\') or \'$(var record_sim)\'.strip().lower() in (\'true\', \'1\')) else \'false\'')" type="bool"/>
   </node>
+
+  <group if="$(var rviz)">
+    <include file="$(find-pkg-share bitbots_2d_sim)/launch/rviz.launch">
+      <arg name="use_sim_time" value="true"/>
+    </include>
+  </group>
+
+  <group if="$(var record_sim)">
+    <executable cmd="ros2 bag record -s mcap --use-sim-time /clock /sim_2d/field_markers /sim_2d/markers /ground_truth/ball /ground_truth/robots" output="screen" if="$(eval '\'$(var record_sim_output)\'.strip() == \'\'')"/>
+    <executable cmd="ros2 bag record -s mcap --use-sim-time -o $(var record_sim_output) /clock /sim_2d/field_markers /sim_2d/markers /ground_truth/ball /ground_truth/robots" output="screen" unless="$(eval '\'$(var record_sim_output)\'.strip() == \'\'')"/>
+  </group>
 
   <group if="$(var fake_localization)">
     <include file="$(find-pkg-share bitbots_mujoco_sim)/launch/fake_localization.launch"/>

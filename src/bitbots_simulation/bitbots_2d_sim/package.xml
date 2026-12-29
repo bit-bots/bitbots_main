@@ -19,6 +19,7 @@
   <depend>bitbots_msgs</depend>
   <depend>bitbots_mujoco_sim</depend>
   <depend>bitbots_parameter_blackboard</depend>
+  <depend>soccer_field_map_generator</depend>
   <depend>python3-numpy</depend>
   <depend>python3-transforms3d</depend>
 
