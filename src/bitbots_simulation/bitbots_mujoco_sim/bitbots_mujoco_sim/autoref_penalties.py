@@ -1,6 +1,7 @@
 """Simulator-side automatic referee penalty detectors using rich MuJoCo physics state."""
 
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import Enum, IntFlag
 from typing import Any
@@ -35,6 +36,12 @@ GOAL_CONTACT_DEBOUNCE_S = 0.3
 
 # Playing with Arms / Hands (§ 12.5.9) threshold.
 ARM_HANDBALL_MIN_SPEED_RADPS = 0.2
+
+# Ball Holding (§ 12.5.7) rule limits and geometry thresholds.
+BALL_HOLDING_LIMIT_S = 5.0
+BALL_HOLDING_GOALKEEPER_LIMIT_S = 10.0
+BALL_HOLDING_COVERAGE_RATIO = 0.5
+BALL_STUCK_BETWEEN_LEGS_MARGIN_M = 0.05
 
 
 class SimAutorefFeatures(IntFlag):
@@ -136,6 +143,100 @@ def _side_to_sign(side: Side, home_defends_left_goal: bool) -> float:
     return -1.0 if (side == Side.HOME) == home_defends_left_goal else 1.0
 
 
+def convex_hull_2d(points: Sequence[tuple[float, float]]) -> list[tuple[float, float]]:
+    """Compute the 2D convex hull in counter-clockwise order using Andrew's monotone chain."""
+    unique_points = sorted(set(points))
+    if len(unique_points) < 3:
+        return []
+
+    def _cross(o: tuple[float, float], a: tuple[float, float], b: tuple[float, float]) -> float:
+        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+
+    lower: list[tuple[float, float]] = []
+    for p in unique_points:
+        while len(lower) >= 2 and _cross(lower[-2], lower[-1], p) <= 0.0:
+            lower.pop()
+        lower.append(p)
+
+    upper: list[tuple[float, float]] = []
+    for p in reversed(unique_points):
+        while len(upper) >= 2 and _cross(upper[-2], upper[-1], p) <= 0.0:
+            upper.pop()
+        upper.append(p)
+
+    hull = lower[:-1] + upper[:-1]
+    return hull if len(hull) >= 3 else []
+
+
+def circle_polygon_intersection_area(
+    cx: float,
+    cy: float,
+    radius: float,
+    polygon: Sequence[tuple[float, float]],
+) -> float:
+    """Compute the exact intersection area between a 2D circle and a simple polygon."""
+    n = len(polygon)
+    if n < 3 or radius <= 0.0:
+        return 0.0
+
+    r_sq = radius * radius
+    verts = [(x - cx, y - cy) for x, y in polygon]
+    total = 0.0
+    for i in range(n):
+        x1, y1 = verts[i]
+        x2, y2 = verts[(i + 1) % n]
+        dx = x2 - x1
+        dy = y2 - y1
+        a = dx * dx + dy * dy
+        if a < 1e-18:
+            continue
+        b = 2.0 * (x1 * dx + y1 * dy)
+        c = x1 * x1 + y1 * y1 - r_sq
+        disc = b * b - 4.0 * a * c
+        ts = [0.0]
+        if disc > 0.0:
+            sqrt_disc = math.sqrt(disc)
+            t1 = (-b - sqrt_disc) / (2.0 * a)
+            t2 = (-b + sqrt_disc) / (2.0 * a)
+            if 0.0 < t1 < 1.0:
+                ts.append(t1)
+            if 0.0 < t2 < 1.0:
+                ts.append(t2)
+        ts.append(1.0)
+
+        for ta, tb in zip(ts, ts[1:], strict=False):
+            ax = x1 + ta * dx
+            ay = y1 + ta * dy
+            bx = x1 + tb * dx
+            by = y1 + tb * dy
+            mx = 0.5 * (ax + bx)
+            my = 0.5 * (ay + by)
+            cross = ax * by - ay * bx
+            if mx * mx + my * my <= r_sq + 1e-12:
+                total += 0.5 * cross
+            else:
+                dot = ax * bx + ay * by
+                total += 0.5 * r_sq * math.atan2(cross, dot)
+    return abs(total)
+
+
+def _point_to_segment_distance(
+    px: float,
+    py: float,
+    ax: float,
+    ay: float,
+    bx: float,
+    by: float,
+) -> float:
+    dx = bx - ax
+    dy = by - ay
+    seg_len_sq = dx * dx + dy * dy
+    if seg_len_sq < 1e-18:
+        return math.hypot(px - ax, py - ay)
+    t = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / seg_len_sq))
+    return math.hypot(px - (ax + t * dx), py - (ay + t * dy))
+
+
 @dataclass
 class _FallEpisode:
     """Tracks get-up attempts and idle time during a single fall (§ 12.5.5)."""
@@ -168,6 +269,8 @@ class PenaltyDetectorManager:
         # Goalpost / net contact (§ 12.5.8) per-player state.
         self._goal_contact_time: dict[tuple[Side, int], float] = {}
         self._goal_contact_gap: dict[tuple[Side, int], float] = {}
+        # Ball Holding (§ 12.5.7) per-player leaky-bucket hold timer.
+        self._ball_hold_time: dict[tuple[Side, int], float] = {}
 
     def _log_debug(self, message: str) -> None:
         if self._logger is not None:
@@ -201,6 +304,8 @@ class PenaltyDetectorManager:
         if disabled & SimAutorefFeatures.PENALIZE_GOAL_CONTACT:
             self._goal_contact_time.clear()
             self._goal_contact_gap.clear()
+        if disabled & SimAutorefFeatures.PENALIZE_BALL_HOLDING:
+            self._ball_hold_time.clear()
 
     def _clear_incapable_state(self, key: tuple[Side, int]) -> None:
         self._inactivity_time.pop(key, None)
@@ -478,6 +583,103 @@ class PenaltyDetectorManager:
                     )
                 )
 
+    def _is_ball_stuck_between_legs(
+        self,
+        key: tuple[Side, int],
+        state: RobotPhysicalState,
+        ball_pos: tuple[float, float, float],
+        contacts: StepContacts,
+    ) -> bool:
+        """Return whether the ball is trapped between the robot's legs (handled by CLEAR_BALL)."""
+        if key not in contacts.ball_leg_contacts or key in contacts.ball_arm_contacts:
+            return False
+        if ball_pos[2] > state.standing_z:
+            return False
+        dist = _point_to_segment_distance(
+            ball_pos[0],
+            ball_pos[1],
+            state.l_foot_xy[0],
+            state.l_foot_xy[1],
+            state.r_foot_xy[0],
+            state.r_foot_xy[1],
+        )
+        return dist <= self.field.ball_radius + BALL_STUCK_BETWEEN_LEGS_MARGIN_M
+
+    def _is_covering_ball(self, state: RobotPhysicalState, ball_pos: tuple[float, float, float]) -> bool:
+        """Return whether the robot's 2D convex hull covers more than half of the ball disk."""
+        # Ignore a ball flying well above the robot.
+        if ball_pos[2] - self.field.ball_radius > state.standing_z * 2.5:
+            return False
+        hull = convex_hull_2d(state.footprint_xy)
+        if not hull:
+            return False
+        ball_area = math.pi * self.field.ball_radius * self.field.ball_radius
+        covered_area = circle_polygon_intersection_area(ball_pos[0], ball_pos[1], self.field.ball_radius, hull)
+        return covered_area > BALL_HOLDING_COVERAGE_RATIO * ball_area
+
+    def _check_ball_holding(
+        self,
+        dt: float,
+        autoref: Autoref,
+        snapshot: GameStateSnapshot,
+        ball_pos: tuple[float, float, float],
+        robot_states: dict[tuple[Side, int], RobotPhysicalState],
+        contacts: StepContacts,
+        commands: list[Command],
+    ) -> None:
+        """Enforce § 12.5.7: covering more than half of the ball beyond the allowed duration."""
+        if snapshot.stopped or snapshot.state != "PLAYING":
+            if snapshot.state != "PLAYING":
+                self._ball_hold_time.clear()
+            return
+
+        penalized = self._penalized_players(snapshot)
+        for key, state in robot_states.items():
+            if key in penalized or self.is_fallen(key):
+                self._ball_hold_time.pop(key, None)
+                continue
+
+            covering = self._is_covering_ball(state, ball_pos)
+            if covering and self._is_ball_stuck_between_legs(key, state, ball_pos, contacts):
+                self._log_debug(
+                    f"[Autoref] Observed ball stuck between legs of {_player_label(key)} (exempt from ball holding)"
+                )
+                covering = False
+
+            if covering:
+                prev_hold = self._ball_hold_time.get(key, 0.0)
+                if prev_hold == 0.0:
+                    self._log_debug(f"[Autoref] Observed ball holding started: {_player_label(key)}")
+                hold_s = prev_hold + dt
+                self._ball_hold_time[key] = hold_s
+                is_gk_in_box = self._is_goalkeeper(snapshot, key) and self._has_foot_in_own_penalty_area(
+                    state, snapshot.home_defends_left_goal
+                )
+                limit_s = BALL_HOLDING_GOALKEEPER_LIMIT_S if is_gk_in_box else BALL_HOLDING_LIMIT_S
+                if hold_s >= limit_s:
+                    if self._apply_penalty(
+                        autoref,
+                        key,
+                        PenaltyCall.BALL_HOLDING,
+                        f"covered more than half of the ball for {hold_s:.1f}s (limit {limit_s:.1f}s)",
+                    ):
+                        self._ball_hold_time.pop(key, None)
+                        commands.append(
+                            Command.PlaceBall(
+                                x=ball_pos[0],
+                                y=ball_pos[1],
+                                z=max(ball_pos[2], self.field.ball_radius),
+                            )
+                        )
+            elif key in self._ball_hold_time:
+                # § 12.5.7: releasing the ball must last roughly as long as the hold to reset the clock.
+                remaining = max(0.0, self._ball_hold_time[key] - dt)
+                if remaining == 0.0:
+                    self._ball_hold_time.pop(key, None)
+                    self._log_debug(f"[Autoref] Ball holding timer reset: {_player_label(key)}")
+                else:
+                    self._ball_hold_time[key] = remaining
+
     def _update_fall_tracking(self, dt: float, states: dict[tuple[Side, int], RobotPhysicalState]) -> None:
         """Track fallen state and post-fall get-up grace windows for every present robot."""
         for key, state in states.items():
@@ -555,5 +757,6 @@ class PenaltyDetectorManager:
             self._check_goal_contact(dt, autoref, snapshot, robot_states, contacts)
         if self._features & SimAutorefFeatures.PENALIZE_PLAYING_WITH_ARMS_HANDS:
             self._check_playing_with_arms_hands(autoref, snapshot, robot_states, contacts, commands)
-        _ = ball_pos
+        if self._features & SimAutorefFeatures.PENALIZE_BALL_HOLDING:
+            self._check_ball_holding(dt, autoref, snapshot, ball_pos, robot_states, contacts, commands)
         return commands

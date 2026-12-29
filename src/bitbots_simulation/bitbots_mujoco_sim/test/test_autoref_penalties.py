@@ -9,7 +9,9 @@ from bitbots_mujoco_sim.autoref_penalties import (
     RobotPhysicalState,
     SimAutorefFeatures,
     StepContacts,
+    circle_polygon_intersection_area,
     classify_body_part,
+    convex_hull_2d,
 )
 from game_controller import FieldDimensions, Side
 
@@ -417,3 +419,128 @@ def test_arms_hands_exempts_goalkeeper_in_own_penalty_area_and_fallen_players():
     )
     assert cmds == []
     assert not _has_penalty(autoref, Side.AWAY, 2, "PLAYING_WITH_ARMS_HANDS")
+
+
+def _box_footprint(cx: float, cy: float, half_size: float = 0.25) -> tuple[tuple[float, float], ...]:
+    return (
+        (cx - half_size, cy - half_size),
+        (cx + half_size, cy - half_size),
+        (cx + half_size, cy + half_size),
+        (cx - half_size, cy + half_size),
+        (cx, cy),
+    )
+
+
+def test_convex_hull_and_circle_coverage_geometry():
+    hull = convex_hull_2d(_box_footprint(0.0, 0.0, 0.2))
+    assert len(hull) == 4
+    r = 0.07
+    disk = math.pi * r * r
+    # Ball fully inside hull -> 100% covered.
+    assert circle_polygon_intersection_area(0.0, 0.0, r, hull) == pytest.approx(disk, rel=1e-4)
+    # Ball center on hull edge -> 50% covered.
+    assert circle_polygon_intersection_area(0.2, 0.0, r, hull) == pytest.approx(0.5 * disk, rel=1e-4)
+    # Ball outside hull -> 0% covered.
+    assert circle_polygon_intersection_area(0.5, 0.0, r, hull) == pytest.approx(0.0, abs=1e-6)
+
+
+def test_ball_holding_field_player_5s_and_goalkeeper_10s():
+    dims = _kid_field()
+    autoref = Autoref(dims)
+    _enter_playing(autoref)
+    manager = PenaltyDetectorManager(dims, features=SimAutorefFeatures.PENALIZE_BALL_HOLDING)
+
+    # Field player (HOME #2) holding ball for 5s -> penalized and ball replaced.
+    field_key = (Side.HOME, 2)
+    ball = (-1.0, 0.0, 0.07)
+    field_state = {field_key: _make_state(player=2, x=-1.0, y=0.0, footprint_xy=_box_footprint(-1.0, 0.0))}
+    for _ in range(45):
+        cmds = manager.update(0.1, autoref, autoref.snapshot(), ball, field_state, StepContacts())
+        assert cmds == []
+    assert not _has_penalty(autoref, Side.HOME, 2, "BALL_HOLDING")
+
+    place_cmds = []
+    for _ in range(10):
+        place_cmds.extend(manager.update(0.1, autoref, autoref.snapshot(), ball, field_state, StepContacts()))
+    assert _has_penalty(autoref, Side.HOME, 2, "BALL_HOLDING")
+    assert len(place_cmds) == 1
+    assert place_cmds[0].x == pytest.approx(-1.0)
+    assert place_cmds[0].y == pytest.approx(0.0)
+
+    # Goalkeeper (HOME #1) with one foot inside own penalty area is allowed up to 10s, not 5s.
+    gk_key = (Side.HOME, 1)
+    gk_ball = (-2.5, 0.0, 0.07)
+    gk_state = {
+        gk_key: _make_state(
+            player=1,
+            x=-2.5,
+            y=0.0,
+            l_foot_xy=(-2.6, 0.08),  # inside penalty area (x in [-4.5, -2.5])
+            r_foot_xy=(-2.4, -0.08),  # outside penalty area
+            footprint_xy=_box_footprint(-2.5, 0.0),
+        )
+    }
+    for _ in range(85):
+        manager.update(0.1, autoref, autoref.snapshot(), gk_ball, gk_state, StepContacts())
+    assert not _has_penalty(autoref, Side.HOME, 1, "BALL_HOLDING")
+
+    for _ in range(20):
+        manager.update(0.1, autoref, autoref.snapshot(), gk_ball, gk_state, StepContacts())
+    assert _has_penalty(autoref, Side.HOME, 1, "BALL_HOLDING")
+
+
+def test_ball_holding_quick_release_hysteresis_and_exemptions():
+    dims = _kid_field()
+    autoref = Autoref(dims)
+    _enter_playing(autoref)
+    manager = PenaltyDetectorManager(dims, features=SimAutorefFeatures.PENALIZE_BALL_HOLDING)
+
+    # Repeatedly holding for 3s and releasing for 1s does NOT reset the clock (1:1 decay).
+    key = (Side.HOME, 2)
+    holding = {key: _make_state(player=2, x=0.0, y=0.0, footprint_xy=_box_footprint(0.0, 0.0))}
+    ball_in = (0.0, 0.0, 0.07)
+    ball_out = (1.0, 0.0, 0.07)
+    for _ in range(30):
+        manager.update(0.1, autoref, autoref.snapshot(), ball_in, holding, StepContacts())
+    for _ in range(10):
+        manager.update(0.1, autoref, autoref.snapshot(), ball_out, holding, StepContacts())
+    assert not _has_penalty(autoref, Side.HOME, 2, "BALL_HOLDING")
+    # Remaining hold time is 2.0s; another 3.2s exceeds the 5.0s limit.
+    for _ in range(32):
+        manager.update(0.1, autoref, autoref.snapshot(), ball_in, holding, StepContacts())
+    assert _has_penalty(autoref, Side.HOME, 2, "BALL_HOLDING")
+
+    # Fallen robot covering the ball is exempt from Ball Holding.
+    away_fallen = (Side.AWAY, 2)
+    fallen_state = {
+        away_fallen: _make_state(
+            side=Side.AWAY,
+            player=2,
+            x=1.0,
+            y=0.0,
+            tilt_angle=1.3,
+            z=0.12,
+            footprint_xy=_box_footprint(1.0, 0.0),
+        )
+    }
+    for _ in range(80):
+        manager.update(0.1, autoref, autoref.snapshot(), (1.0, 0.0, 0.07), fallen_state, StepContacts())
+    assert not _has_penalty(autoref, Side.AWAY, 2, "BALL_HOLDING")
+
+    # Ball stuck between a robot's legs (leg contact + between feet) is exempt so CLEAR_BALL handles it.
+    away_stuck = (Side.AWAY, 3)
+    stuck_state = {
+        away_stuck: _make_state(
+            side=Side.AWAY,
+            player=3,
+            x=2.0,
+            y=0.0,
+            l_foot_xy=(2.0, 0.10),
+            r_foot_xy=(2.0, -0.10),
+            footprint_xy=_box_footprint(2.0, 0.0),
+        )
+    }
+    leg_contacts = StepContacts(ball_leg_contacts=frozenset({away_stuck}))
+    for _ in range(80):
+        manager.update(0.1, autoref, autoref.snapshot(), (2.0, 0.0, 0.07), stuck_state, leg_contacts)
+    assert not _has_penalty(autoref, Side.AWAY, 3, "BALL_HOLDING")
