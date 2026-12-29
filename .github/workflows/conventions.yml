@@ -5,9 +5,10 @@ name: Conventions
 on:
   issues:
     types: [opened, edited, reopened]
-  # pull_request_target runs the workflow and script from the base branch, so
-  # it also works for PRs from forks. It must never check out or run PR code.
-  pull_request_target:
+  # Not pull_request_target, which GitHub blocks by default on public
+  # repositories. PRs from forks get a read-only token, so for them the check
+  # only reports warnings in the job and does not comment.
+  pull_request:
     types: [opened, edited, reopened]
 
 permissions:

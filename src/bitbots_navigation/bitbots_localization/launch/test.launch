@@ -3,7 +3,7 @@
   <include file="$(find-pkg-share bitbots_bringup)/launch/simulator_teamplayer.launch">
     <arg name="behavior" value="false" />
     <arg name="game_controller" value="false" />
-    <arg name="localization" value="true" />
+    <arg name="localization" value="particle" />
   </include>
 
   <!-- set head mode to 3=field_features -->

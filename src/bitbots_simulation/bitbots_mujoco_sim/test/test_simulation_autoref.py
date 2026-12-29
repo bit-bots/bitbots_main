@@ -47,7 +47,7 @@ def _make_headless_sim(
         ]
     )
     try:
-        with patch("bitbots_mujoco_sim.robot.Camera", return_value=MagicMock()):
+        with patch("bitbots_mujoco_sim.simulation.mujoco.Renderer", return_value=MagicMock()):
             sim = Simulation()
     except Exception:
         rclpy.shutdown()

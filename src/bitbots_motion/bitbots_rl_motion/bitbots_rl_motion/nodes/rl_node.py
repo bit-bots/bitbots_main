@@ -157,8 +157,16 @@ class RLNode(Node, ABC):
 
         self._onnx_model_path = Path(path_to_model)
         self.get_logger().warning(f"Loading ONNX model from {self._onnx_model_path}")
+
+        # Disable worker thread spinning, that leads to high CPU loads
+        options = rt.SessionOptions()
+        options.add_session_config_entry("session.intra_op.allow_spinning", "0")
+        options.add_session_config_entry("session.inter_op.allow_spinning", "0")
+
         # Load the ONNX model
-        self._onnx_session = rt.InferenceSession(self._onnx_model_path, providers=self.get_parameter("providers").value)
+        self._onnx_session = rt.InferenceSession(
+            self._onnx_model_path, sess_options=options, providers=self.get_parameter("providers").value
+        )
 
         self._onnx_input_name = [inp.name for inp in self._onnx_session.get_inputs()]
         self._onnx_output_name = [out.name for out in self._onnx_session.get_outputs()]

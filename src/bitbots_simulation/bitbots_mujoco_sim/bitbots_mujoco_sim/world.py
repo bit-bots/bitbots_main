@@ -13,6 +13,7 @@ need heavier dependencies (such as ``mujoco`` or ``game_controller``) in
 ``game_setup.py`` instead.
 """
 
+import os
 import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -46,8 +47,8 @@ DEFAULT_GOALIE_COLORS: list[tuple[int, int, int]] = [
     (30, 180, 60),  # Goalie 1: Green
 ]
 
-# Directory where generated jersey textures are cached to avoid re-generating.
-JERSEY_CACHE_DIR: Path = Path(tempfile.gettempdir()) / "bitbots_mujoco_sim_jerseys"
+# Per-user temporary directory where generated jersey textures are cached to avoid re-generating.
+JERSEY_CACHE_DIR: Path = Path(tempfile.gettempdir()) / f"bitbots_mujoco_sim_jerseys_{os.getuid()}"
 
 
 def get_robot_jersey_color(
