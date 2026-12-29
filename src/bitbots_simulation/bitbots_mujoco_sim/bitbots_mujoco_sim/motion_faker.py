@@ -50,18 +50,45 @@ OPTICAL_FROM_CAMERA_LINK = np.array(
 HEAD_YAW_LIMITS = (-1.43, 1.43)
 HEAD_PITCH_LIMITS = (-1.23, 1.01)
 
-# Default walking velocity limits matching path_planning_parameters_template.yaml.
-DEFAULT_MAX_VEL_X = 1.0
-DEFAULT_MIN_VEL_X = -0.9
-DEFAULT_MAX_VEL_Y = 0.3
-DEFAULT_MAX_VEL_YAW = 1.0
+# Default walking velocity limits and per-axis response constants calibrated to the Pi Plus AMP walk policy.
+DEFAULT_MAX_VEL_X = 1.76
+DEFAULT_MIN_VEL_X = -0.96
+DEFAULT_MAX_VEL_Y = 0.84
+DEFAULT_MAX_VEL_YAW = 0.93
+DEFAULT_YAW_ROLLOFF_START_VX = 1.0
+DEFAULT_YAW_ROLLOFF_END_VX = 1.4
+DEFAULT_YAW_ROLLOFF_MIN_GAIN = 0.60
+DEFAULT_VX_RISE_TAU = 0.34
+DEFAULT_VX_STOP_TAU = 0.245
+DEFAULT_VY_TAU = 0.135
+DEFAULT_WZ_TAU = 0.06
 
-# Kick approach & ball contact defaults matching body_behavior.yaml rl_kick envelope.
-DEFAULT_KICK_CONTACT_RADIUS = 0.24
-DEFAULT_KICK_MAX_REACH = 1.25
-DEFAULT_KICK_TIMEOUT = 2.0
-DEFAULT_KICK_STRENGTH_MIN = 0.5
-DEFAULT_KICK_STRENGTH_MAX = 6.0
+# Kick approach, ball contact, and launch speed defaults calibrated to the Pi Plus AMP kick policy.
+DEFAULT_KICK_CONTACT_RADIUS = 0.34
+DEFAULT_KICK_SWING_ESCAPE_RADIUS = 0.46
+DEFAULT_KICK_MAX_REACH = 1.0
+DEFAULT_KICK_TIMEOUT = 0.0
+DEFAULT_KICK_SWING_DURATION = 0.32
+DEFAULT_KICK_POST_DURATION = 0.35
+DEFAULT_KICK_BALL_LOST_TIMEOUT = 0.5
+DEFAULT_KICK_APPROACH_MAX_VX = 1.15
+DEFAULT_KICK_APPROACH_MIN_VX = -0.35
+DEFAULT_KICK_APPROACH_MAX_VY = 0.42
+DEFAULT_KICK_ALIGN_TOLERANCE = math.radians(75.0)
+DEFAULT_KICK_SETUP_OFFSET = 0.24
+DEFAULT_KICK_ORBIT_CLEARANCE = 0.38
+DEFAULT_KICK_SPEED_SLOPE = 1.356
+DEFAULT_KICK_SPEED_INTERCEPT = -0.583
+DEFAULT_KICK_SPEED_MIN = 0.5
+DEFAULT_KICK_SPEED_CAP = 7.80
+DEFAULT_KICK_SPEED_NOISE_STDDEV = 0.83
+DEFAULT_KICK_ANGLE_NOISE_STDDEV = 0.118
+DEFAULT_KICK_HEADING_BIAS = 0.045
+DEFAULT_MOVING_BALL_DEGRADE_THRESHOLD = 0.40
+DEFAULT_MOVING_BALL_SPEED_SLOPE = 0.28
+DEFAULT_MOVING_BALL_MIN_SPEED_SCALE = 0.35
+DEFAULT_MOVING_BALL_ANGLE_STD_SLOPE = 0.24
+DEFAULT_MOVING_BALL_MAX_EXTRA_ANGLE_STD = 0.65
 
 
 def wrap_angle(angle: float) -> float:
@@ -83,13 +110,27 @@ def clamp_cmd_vel(
     min_vel_x: float = DEFAULT_MIN_VEL_X,
     max_vel_y: float = DEFAULT_MAX_VEL_Y,
     max_vel_yaw: float = DEFAULT_MAX_VEL_YAW,
+    yaw_rolloff_start_vx: float = DEFAULT_YAW_ROLLOFF_START_VX,
+    yaw_rolloff_end_vx: float = DEFAULT_YAW_ROLLOFF_END_VX,
+    yaw_rolloff_min_gain: float = DEFAULT_YAW_ROLLOFF_MIN_GAIN,
 ) -> tuple[float, float, float]:
-    """Clamp planar velocity commands to the robot's walking envelope."""
-    return (
-        float(np.clip(vx, min_vel_x, max_vel_x)),
-        float(np.clip(vy, -max_vel_y, max_vel_y)),
-        float(np.clip(wz, -max_vel_yaw, max_vel_yaw)),
-    )
+    """Clamp planar velocity commands to the walking envelope and apply high-speed yaw attenuation."""
+    vx_c = float(np.clip(vx, min_vel_x, max_vel_x))
+    vy_c = float(np.clip(vy, -max_vel_y, max_vel_y))
+    wz_c = float(np.clip(wz, -max_vel_yaw, max_vel_yaw))
+    if yaw_rolloff_end_vx > yaw_rolloff_start_vx and yaw_rolloff_min_gain < 1.0:
+        frac = float(
+            np.clip((abs(vx_c) - yaw_rolloff_start_vx) / (yaw_rolloff_end_vx - yaw_rolloff_start_vx), 0.0, 1.0)
+        )
+        wz_c *= 1.0 - frac * (1.0 - yaw_rolloff_min_gain)
+    return vx_c, vy_c, wz_c
+
+
+def _smooth_axis(current: float, target: float, dt: float, tau: float) -> float:
+    if tau <= 0.0 or dt <= 0.0:
+        return target
+    alpha = 1.0 - math.exp(-dt / tau)
+    return current + alpha * (target - current)
 
 
 def smooth_velocity(
@@ -97,16 +138,35 @@ def smooth_velocity(
     target: tuple[float, float, float],
     dt: float,
     tau: float,
+    *,
+    tau_vx_stop: float | None = None,
+    tau_vy: float | None = None,
+    tau_wz: float | None = None,
 ) -> tuple[float, float, float]:
-    """Apply rate-independent first-order exponential velocity smoothing."""
-    if tau <= 0.0 or dt <= 0.0:
+    """Apply rate-independent first-order exponential velocity smoothing (optionally per axis)."""
+    if dt <= 0.0:
         return target
-    alpha = 1.0 - math.exp(-dt / tau)
+    tx_stop = tau if tau_vx_stop is None else tau_vx_stop
+    ty = tau if tau_vy is None else tau_vy
+    tz = tau if tau_wz is None else tau_wz
+    tx = tx_stop if abs(target[0]) < abs(current[0]) else tau
     return (
-        current[0] + alpha * (target[0] - current[0]),
-        current[1] + alpha * (target[1] - current[1]),
-        current[2] + alpha * (target[2] - current[2]),
+        _smooth_axis(current[0], target[0], dt, tx),
+        _smooth_axis(current[1], target[1], dt, ty),
+        _smooth_axis(current[2], target[2], dt, tz),
     )
+
+
+def compute_kick_launch_speed(
+    strength: float,
+    *,
+    slope: float = DEFAULT_KICK_SPEED_SLOPE,
+    intercept: float = DEFAULT_KICK_SPEED_INTERCEPT,
+    v_min: float = DEFAULT_KICK_SPEED_MIN,
+    v_cap: float = DEFAULT_KICK_SPEED_CAP,
+) -> float:
+    """Map an rl_kick strength command to nominal stationary ball launch speed."""
+    return float(np.clip(slope * float(strength) + intercept, v_min, v_cap))
 
 
 def compute_camera_optical_transform(head_yaw: float, head_pitch: float) -> tuple[np.ndarray, np.ndarray]:
@@ -203,13 +263,17 @@ def compute_kick_approach_and_impulse(
     max_vel_yaw: float = DEFAULT_MAX_VEL_YAW,
     kick_speed_noise_stddev: float = 0.0,
     kick_angle_noise_stddev: float = 0.0,
+    kick_heading_bias: float = 0.0,
+    kick_align_tolerance: float = DEFAULT_KICK_ALIGN_TOLERANCE,
+    ball_speed_mps: float = 0.0,
     rng: np.random.Generator | None = None,
 ) -> tuple[tuple[float, float, float] | None, tuple[float, float, float] | None]:
-    """Decide whether to approach the ball or strike it during an active rl_kick goal.
+    """Decide whether to orbit/approach the ball or strike it during an active rl_kick goal.
 
     Returns ``(approach_cmd_vel, ball_impulse_body)`` where at most one entry is non-None:
-    - ``(None, impulse)`` once the ball is within ``contact_radius`` of the robot.
-    - ``(cmd_vel, None)`` while closing the approach gap toward the ball.
+    - ``(None, impulse)`` once the ball is within ``contact_radius``, on the kick side of the
+      robot, and within ``kick_align_tolerance`` of ``kick_dir_body``.
+    - ``(cmd_vel, None)`` while orbiting around or closing onto the ball.
     - ``(None, None)`` if no ball position is available or the ball is beyond ``max_reach``.
     """
     if ball_in_base_xy is None:
@@ -221,29 +285,59 @@ def compute_kick_approach_and_impulse(
         return None, None
 
     heading_err = wrap_angle(kick_dir_body)
-    if dist <= contact_radius:
-        speed = float(np.clip(strength, DEFAULT_KICK_STRENGTH_MIN, DEFAULT_KICK_STRENGTH_MAX))
-        angle = kick_dir_body
+    cos_k = math.cos(kick_dir_body)
+    sin_k = math.sin(kick_dir_body)
+    # Projection of robot->ball vector onto the kick direction and its left perpendicular.
+    along = bx * cos_k + by * sin_k
+    perp = -bx * sin_k + by * cos_k
+
+    if dist <= contact_radius and along >= 0.05 and abs(heading_err) <= kick_align_tolerance:
+        speed = compute_kick_launch_speed(strength)
+        extra_angle_std = 0.0
+        if ball_speed_mps > DEFAULT_MOVING_BALL_DEGRADE_THRESHOLD:
+            excess = ball_speed_mps - DEFAULT_MOVING_BALL_DEGRADE_THRESHOLD
+            speed_scale = max(
+                DEFAULT_MOVING_BALL_MIN_SPEED_SCALE,
+                1.0 - DEFAULT_MOVING_BALL_SPEED_SLOPE * excess,
+            )
+            speed *= speed_scale
+            extra_angle_std = min(
+                DEFAULT_MOVING_BALL_MAX_EXTRA_ANGLE_STD,
+                DEFAULT_MOVING_BALL_ANGLE_STD_SLOPE * excess,
+            )
+        angle = kick_dir_body + kick_heading_bias
+        total_angle_std = math.hypot(kick_angle_noise_stddev, extra_angle_std)
         if rng is not None:
             if kick_speed_noise_stddev > 0.0:
                 speed = max(0.2, speed + float(rng.normal(scale=kick_speed_noise_stddev)))
-            if kick_angle_noise_stddev > 0.0:
-                angle += float(rng.normal(scale=kick_angle_noise_stddev))
+            if total_angle_std > 0.0:
+                angle += float(rng.normal(scale=total_angle_std))
         return None, (speed * math.cos(angle), speed * math.sin(angle), 0.1)
 
-    # Close the approach gap (body_behavior triggers rl_kick from ~0.6 m away) while
-    # turning toward the requested kick heading.
-    vx = 2.0 * bx
-    vy = 2.0 * by
-    wz = 2.5 * heading_err
+    # Steer behind the ball along -kick_dir; when on the wrong side of the ball, add a lateral
+    # orbit offset so the robot steps around the ball instead of pushing through it.
+    setup_x = bx - DEFAULT_KICK_SETUP_OFFSET * cos_k
+    setup_y = by - DEFAULT_KICK_SETUP_OFFSET * sin_k
+    if along < 0.08 and abs(perp) < 0.30:
+        orbit_sign = -1.0 if perp > 0.0 else 1.0
+        target_x = setup_x + orbit_sign * DEFAULT_KICK_ORBIT_CLEARANCE * (-sin_k)
+        target_y = setup_y + orbit_sign * DEFAULT_KICK_ORBIT_CLEARANCE * cos_k
+    elif abs(heading_err) <= kick_align_tolerance and along >= 0.08:
+        target_x, target_y = bx, by
+    else:
+        target_x, target_y = setup_x, setup_y
+
+    vx = 1.8 * target_x
+    vy = 1.8 * target_y
+    wz = 2.0 * heading_err
     return (
         clamp_cmd_vel(
             vx,
             vy,
             wz,
-            max_vel_x=max_vel_x,
-            min_vel_x=min_vel_x,
-            max_vel_y=max_vel_y,
+            max_vel_x=min(max_vel_x, DEFAULT_KICK_APPROACH_MAX_VX),
+            min_vel_x=max(min_vel_x, DEFAULT_KICK_APPROACH_MIN_VX),
+            max_vel_y=min(max_vel_y, DEFAULT_KICK_APPROACH_MAX_VY),
             max_vel_yaw=max_vel_yaw,
         ),
         None,
@@ -258,9 +352,12 @@ class _ActiveKick:
     kick_dir_body_fallback: float
     strength: float
     start_time_ns: int
-    timeout_ns: int
+    timeout_ns: int  # <= 0 disables timeout (runs until kick finishes or ball leaves reach)
     impulse_sent: bool = False
     post_kick_end_ns: int = 0
+    swing_start_ns: int | None = None
+    swing_peak_ball_speed: float = 0.0
+    last_ball_seen_ns: int = 0
 
 
 @dataclass
@@ -299,7 +396,10 @@ class MotionFaker(Node):
         self.min_vel_x = float(self.declare_parameter("min_vel_x", DEFAULT_MIN_VEL_X).value)
         self.max_vel_y = float(self.declare_parameter("max_vel_y", DEFAULT_MAX_VEL_Y).value)
         self.max_vel_yaw = float(self.declare_parameter("max_vel_yaw", DEFAULT_MAX_VEL_YAW).value)
-        self.smoothing_tau = float(self.declare_parameter("smoothing_tau", 0.06).value)
+        self.vx_rise_tau = float(self.declare_parameter("vx_rise_tau", DEFAULT_VX_RISE_TAU).value)
+        self.vx_stop_tau = float(self.declare_parameter("vx_stop_tau", DEFAULT_VX_STOP_TAU).value)
+        self.vy_tau = float(self.declare_parameter("vy_tau", DEFAULT_VY_TAU).value)
+        self.wz_tau = float(self.declare_parameter("wz_tau", DEFAULT_WZ_TAU).value)
         self.cmd_vel_timeout = float(self.declare_parameter("cmd_vel_timeout", 0.5).value)
 
         self.head_max_speed = float(self.declare_parameter("head_max_speed", 3.0).value)
@@ -309,9 +409,17 @@ class MotionFaker(Node):
             self.declare_parameter("kick_contact_radius", DEFAULT_KICK_CONTACT_RADIUS).value
         )
         self.kick_max_reach = float(self.declare_parameter("kick_max_reach", DEFAULT_KICK_MAX_REACH).value)
-        self.kick_post_duration = float(self.declare_parameter("kick_post_duration", 0.25).value)
-        self.kick_speed_noise_stddev = float(self.declare_parameter("kick_speed_noise_stddev", 0.0).value)
-        self.kick_angle_noise_stddev = float(self.declare_parameter("kick_angle_noise_stddev", 0.0).value)
+        self.kick_swing_duration = float(
+            self.declare_parameter("kick_swing_duration", DEFAULT_KICK_SWING_DURATION).value
+        )
+        self.kick_post_duration = float(self.declare_parameter("kick_post_duration", DEFAULT_KICK_POST_DURATION).value)
+        self.kick_speed_noise_stddev = float(
+            self.declare_parameter("kick_speed_noise_stddev", DEFAULT_KICK_SPEED_NOISE_STDDEV).value
+        )
+        self.kick_angle_noise_stddev = float(
+            self.declare_parameter("kick_angle_noise_stddev", DEFAULT_KICK_ANGLE_NOISE_STDDEV).value
+        )
+        self.kick_heading_bias = float(self.declare_parameter("kick_heading_bias", DEFAULT_KICK_HEADING_BIAS).value)
         self.odom_drift_stddev = float(self.declare_parameter("odom_drift_stddev", 0.0).value)
 
         if self.rate <= 0.0:
@@ -338,6 +446,8 @@ class MotionFaker(Node):
         self._latest_gt_pose: PoseStamped | None = None
         self._odom_drift = np.zeros(3, dtype=float)  # (dx, dy, dyaw)
         self._latest_ball_msg: PoseWithCovarianceStamped | None = None
+        self._prev_ball_odom: tuple[int, float, float] | None = None
+        self._ball_vel_odom: tuple[float, float] = (0.0, 0.0)
         self._last_step_ns: int | None = None
 
         # Active action goals driven by the sim-clock timer (no blocking sleeps)
@@ -456,6 +566,51 @@ class MotionFaker(Node):
 
     def _on_ball_filtered(self, msg: PoseWithCovarianceStamped) -> None:
         self._latest_ball_msg = msg
+        self._update_ball_velocity(msg)
+
+    def _update_ball_velocity(self, msg: PoseWithCovarianceStamped) -> None:
+        """Estimate ground-frame ball velocity from consecutive filtered ball observations."""
+        cov_x = float(msg.pose.covariance[0])
+        cov_y = float(msg.pose.covariance[7])
+        if cov_x > 25.0 or cov_y > 25.0:
+            self._prev_ball_odom = None
+            self._ball_vel_odom = (0.0, 0.0)
+            return
+        if self._latest_gt_pose is None or self._spawn_pose is None:
+            return
+        ball_base = self._ball_in_base()
+        if ball_base is None:
+            return
+        p = self._latest_gt_pose.pose.position
+        o = self._latest_gt_pose.pose.orientation
+        world_yaw = yaw_from_quaternion(o.w, o.x, o.y, o.z)
+        ox, oy, _, oyaw = compute_relative_odom_pose(
+            self._spawn_pose[0], self._spawn_pose[1], self._spawn_pose[2], float(p.x), float(p.y), float(p.z), world_yaw
+        )
+        c, s = math.cos(oyaw), math.sin(oyaw)
+        bx_odom = ox + c * float(ball_base[0]) - s * float(ball_base[1])
+        by_odom = oy + s * float(ball_base[0]) + c * float(ball_base[1])
+        stamp_ns = msg.header.stamp.sec * 1_000_000_000 + msg.header.stamp.nanosec
+        if stamp_ns <= 0:
+            stamp_ns = self.get_clock().now().nanoseconds
+
+        if self._prev_ball_odom is not None:
+            prev_ns, prev_x, prev_y = self._prev_ball_odom
+            dt = (stamp_ns - prev_ns) * 1e-9
+            jump = math.hypot(bx_odom - prev_x, by_odom - prev_y)
+            if 0.01 <= dt <= 0.30 and jump < 2.0:
+                vx_raw = (bx_odom - prev_x) / dt
+                vy_raw = (by_odom - prev_y) / dt
+                alpha = 0.5
+                self._ball_vel_odom = (
+                    (1.0 - alpha) * self._ball_vel_odom[0] + alpha * vx_raw,
+                    (1.0 - alpha) * self._ball_vel_odom[1] + alpha * vy_raw,
+                )
+            elif dt > 0.30 or jump >= 2.0 or dt < 0.0:
+                self._ball_vel_odom = (0.0, 0.0)
+            else:
+                return
+        self._prev_ball_odom = (stamp_ns, bx_odom, by_odom)
 
     def _kick_goal_cb(self, _goal_request: Kick.Goal) -> GoalResponse:
         if self._active_kick is not None or self._active_animation is not None or self._hcm_deactivated:
@@ -480,9 +635,17 @@ class MotionFaker(Node):
             kick_dir_body_fallback=kick_dir_body,
             strength=float(req.strength),
             start_time_ns=now_ns,
-            timeout_ns=round(timeout_s * 1e9),
+            timeout_ns=round(timeout_s * 1e9) if timeout_s > 0.0 else 0,
+            last_ball_seen_ns=now_ns,
         )
-        return await future
+        status, result = await future
+        if status == "canceled":
+            goal_handle.canceled()
+        elif status == "aborted":
+            goal_handle.abort()
+        else:
+            goal_handle.succeed()
+        return result
 
     def _anim_goal_cb(self, _goal_request: PlayAnimation.Goal) -> GoalResponse:
         if self._active_animation is not None:
@@ -498,7 +661,12 @@ class MotionFaker(Node):
             start_time_ns=now_ns,
             duration_ns=round(max(0.05, self.animation_duration) * 1e9),
         )
-        return await future
+        status, result = await future
+        if status == "canceled":
+            goal_handle.canceled()
+        else:
+            goal_handle.succeed()
+        return result
 
     async def _execute_look_at(self, goal_handle) -> LookAt.Result:
         req: LookAt.Goal = goal_handle.request
@@ -521,7 +689,12 @@ class MotionFaker(Node):
             target_in_base=target_in_base,
             deadline_ns=now_ns + round(2.0 * 1e9),
         )
-        return await future
+        status, result = await future
+        if status == "canceled":
+            goal_handle.canceled()
+        else:
+            goal_handle.succeed()
+        return result
 
     def _current_odom_yaw(self) -> float | None:
         if self._latest_gt_pose is None or self._spawn_pose is None:
@@ -568,16 +741,14 @@ class MotionFaker(Node):
         if self._active_animation is not None:
             anim = self._active_animation
             if anim.goal_handle.is_cancel_requested:
-                anim.goal_handle.canceled()
-                anim.future.set_result(PlayAnimation.Result(successful=False))
+                anim.future.set_result(("canceled", PlayAnimation.Result(successful=False)))
                 self._active_animation = None
             else:
                 elapsed = max(0, now_ns - anim.start_time_ns)
                 pct = min(100, int(100 * elapsed / max(1, anim.duration_ns)))
                 anim.goal_handle.publish_feedback(PlayAnimation.Feedback(percent_done=pct))
                 if elapsed >= anim.duration_ns:
-                    anim.goal_handle.succeed()
-                    anim.future.set_result(PlayAnimation.Result(successful=True))
+                    anim.future.set_result(("succeeded", PlayAnimation.Result(successful=True)))
                     self._active_animation = None
 
         # 2. Compute desired planar velocity and robot_state
@@ -602,7 +773,15 @@ class MotionFaker(Node):
             if any(abs(v) > 1e-3 for v in desired_vel):
                 state = RobotControlState.WALKING
 
-        self._current_cmd_vel = smooth_velocity(self._current_cmd_vel, desired_vel, dt, self.smoothing_tau)
+        self._current_cmd_vel = smooth_velocity(
+            self._current_cmd_vel,
+            desired_vel,
+            dt,
+            self.vx_rise_tau,
+            tau_vx_stop=self.vx_stop_tau,
+            tau_vy=self.vy_tau,
+            tau_wz=self.wz_tau,
+        )
 
         # Publish gated velocity to simulator backend
         vel_msg = Twist()
@@ -616,8 +795,7 @@ class MotionFaker(Node):
         if self._active_look_at is not None:
             la = self._active_look_at
             if la.goal_handle.is_cancel_requested:
-                la.goal_handle.canceled()
-                la.future.set_result(LookAt.Result(success=False))
+                la.future.set_result(("canceled", LookAt.Result(success=False)))
                 self._active_look_at = None
             else:
                 look_target = la.target_in_base
@@ -638,8 +816,7 @@ class MotionFaker(Node):
             tgt_yaw, tgt_pitch = compute_head_target_for_point(la.target_in_base)
             err = math.hypot(tgt_yaw - self._head_yaw, tgt_pitch - self._head_pitch)
             if err < 0.05 or now_ns >= la.deadline_ns:
-                la.goal_handle.succeed()
-                la.future.set_result(LookAt.Result(success=err < 0.15))
+                la.future.set_result(("succeeded", LookAt.Result(success=err < 0.15)))
                 self._active_look_at = None
 
         self.sim_head_pub.publish(Vector3(x=self._head_yaw, y=self._head_pitch, z=0.0))
@@ -655,25 +832,22 @@ class MotionFaker(Node):
         assert kick is not None
 
         if kick.goal_handle.is_cancel_requested:
-            kick.goal_handle.canceled()
-            kick.future.set_result(Kick.Result(result=Kick.Result.ABORTED))
+            kick.future.set_result(("canceled", Kick.Result(result=Kick.Result.ABORTED)))
             self._active_kick = None
             return (0.0, 0.0, 0.0)
 
         elapsed_ns = max(0, now_ns - kick.start_time_ns)
-        remaining_s = max(0.0, (kick.timeout_ns - elapsed_ns) / 1e9)
+        remaining_s = max(0.0, (kick.timeout_ns - elapsed_ns) / 1e9) if kick.timeout_ns > 0 else 0.0
         kick.goal_handle.publish_feedback(Kick.Feedback(time_remaining=remaining_s))
 
         if kick.impulse_sent:
             if now_ns >= kick.post_kick_end_ns:
-                kick.goal_handle.succeed()
-                kick.future.set_result(Kick.Result(result=Kick.Result.SUCCESS))
+                kick.future.set_result(("succeeded", Kick.Result(result=Kick.Result.SUCCESS)))
                 self._active_kick = None
             return (0.0, 0.0, 0.0)
 
-        if elapsed_ns >= kick.timeout_ns:
-            kick.goal_handle.succeed()
-            kick.future.set_result(Kick.Result(result=Kick.Result.UNREACHABLE))
+        if kick.timeout_ns > 0 and elapsed_ns >= kick.timeout_ns:
+            kick.future.set_result(("succeeded", Kick.Result(result=Kick.Result.UNREACHABLE)))
             self._active_kick = None
             return (0.0, 0.0, 0.0)
 
@@ -684,6 +858,21 @@ class MotionFaker(Node):
             kick_dir_body = kick.kick_dir_body_fallback
 
         ball_xy = (float(ball_base[0]), float(ball_base[1])) if ball_base is not None else None
+        if ball_xy is not None:
+            kick.last_ball_seen_ns = now_ns
+            if math.hypot(ball_xy[0], ball_xy[1]) > self.kick_max_reach:
+                kick.future.set_result(("succeeded", Kick.Result(result=Kick.Result.ABORTED)))
+                self._active_kick = None
+                return (0.0, 0.0, 0.0)
+        elif (now_ns - kick.last_ball_seen_ns) >= round(DEFAULT_KICK_BALL_LOST_TIMEOUT * 1e9):
+            kick.future.set_result(("succeeded", Kick.Result(result=Kick.Result.ABORTED)))
+            self._active_kick = None
+            return (0.0, 0.0, 0.0)
+
+        ball_speed = math.hypot(self._ball_vel_odom[0], self._ball_vel_odom[1])
+        effective_ball_speed = (
+            max(ball_speed, kick.swing_peak_ball_speed) if kick.swing_start_ns is not None else ball_speed
+        )
         approach_vel, impulse = compute_kick_approach_and_impulse(
             ball_xy,
             kick_dir_body,
@@ -696,13 +885,24 @@ class MotionFaker(Node):
             max_vel_yaw=self.max_vel_yaw,
             kick_speed_noise_stddev=self.kick_speed_noise_stddev,
             kick_angle_noise_stddev=self.kick_angle_noise_stddev,
+            kick_heading_bias=self.kick_heading_bias,
+            ball_speed_mps=effective_ball_speed,
             rng=self._rng,
         )
         if impulse is not None:
-            self.sim_kick_pub.publish(Vector3(x=impulse[0], y=impulse[1], z=impulse[2]))
-            kick.impulse_sent = True
-            kick.post_kick_end_ns = now_ns + round(self.kick_post_duration * 1e9)
+            if kick.swing_start_ns is None:
+                kick.swing_start_ns = now_ns
+                kick.swing_peak_ball_speed = ball_speed
+            else:
+                kick.swing_peak_ball_speed = max(kick.swing_peak_ball_speed, ball_speed)
+            if (now_ns - kick.swing_start_ns) >= round(max(0.0, self.kick_swing_duration) * 1e9):
+                self.sim_kick_pub.publish(Vector3(x=impulse[0], y=impulse[1], z=impulse[2]))
+                kick.impulse_sent = True
+                kick.post_kick_end_ns = now_ns + round(self.kick_post_duration * 1e9)
             return (0.0, 0.0, 0.0)
+        if ball_xy is None or math.hypot(ball_xy[0], ball_xy[1]) > DEFAULT_KICK_SWING_ESCAPE_RADIUS:
+            kick.swing_start_ns = None
+            kick.swing_peak_ball_speed = 0.0
         return approach_vel if approach_vel is not None else (0.0, 0.0, 0.0)
 
     def _publish_dynamic_transforms(self, stamp, dt: float) -> None:

@@ -67,6 +67,32 @@ def test_kick_impulse_reach_and_ball_rolling_friction():
     assert math.hypot(world.ball.vx, world.ball.vy) == pytest.approx(0.0, abs=1e-6)
 
 
+@pytest.mark.parametrize("v0", [1.0, 3.0, 5.0])
+def test_ball_rolling_friction_plus_linear_drag_matches_analytical_distance(v0):
+    # Use a large field so the ball rolls freely to rest without hitting walls.
+    large_field = FieldConfig(
+        name="large",
+        length=30.0,
+        width=20.0,
+        padding=2.0,
+        goal_width=2.6,
+        goal_depth=0.6,
+        goal_height=1.25,
+    )
+    world = World2D(large_field, "1", timestep=0.02)
+    world.robots[0].x, world.robots[0].y = -10.0, 5.0
+    world.ball.x, world.ball.y = -10.0, 0.0
+    world.ball.vx, world.ball.vy = v0, 0.0
+    for _ in range(400):
+        world.step()
+        if math.hypot(world.ball.vx, world.ball.vy) < 1e-6:
+            break
+    a0 = world.ball_friction_decel
+    c1 = world.ball_linear_drag
+    expected_dist = v0 / c1 - (a0 / (c1 * c1)) * math.log(1.0 + c1 * v0 / a0)
+    assert (world.ball.x - (-10.0)) == pytest.approx(expected_dist, abs=0.015)
+
+
 def test_ball_caught_by_goal_back_net_and_reset():
     world = World2D(_kid_field(), "1", timestep=0.02)
     world.robots[0].x, world.robots[0].y = -3.0, 2.0  # out of the way

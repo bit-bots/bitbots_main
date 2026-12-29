@@ -15,7 +15,8 @@ DEFAULT_TIMESTEP = 0.02
 DEFAULT_ROBOT_RADIUS = 0.18
 DEFAULT_ROBOT_BASE_HEIGHT = 0.385
 DEFAULT_BALL_RADIUS = 0.07
-DEFAULT_BALL_FRICTION_DECEL = 1.35
+DEFAULT_BALL_FRICTION_DECEL = 1.020
+DEFAULT_BALL_LINEAR_DRAG = 0.174
 DEFAULT_KICK_REACH = 0.55
 DEFAULT_WALL_RESTITUTION = 0.35
 DEFAULT_NET_RESTITUTION = 0.2
@@ -77,15 +78,19 @@ class World2D:
         timestep: float = DEFAULT_TIMESTEP,
         robot_radius: float = DEFAULT_ROBOT_RADIUS,
         ball_friction_decel: float = DEFAULT_BALL_FRICTION_DECEL,
+        ball_linear_drag: float = DEFAULT_BALL_LINEAR_DRAG,
         kick_reach: float = DEFAULT_KICK_REACH,
     ) -> None:
         if timestep <= 0.0:
             raise ValueError(f"timestep must be strictly positive, got {timestep}")
+        if ball_friction_decel < 0.0 or ball_linear_drag < 0.0:
+            raise ValueError("ball friction and linear drag coefficients must be non-negative")
         self.field_config = field_config
         self.teams = parse_num_robots(num_robots)
         self.timestep = float(timestep)
         self.robot_radius = float(robot_radius)
         self.ball_friction_decel = float(ball_friction_decel)
+        self.ball_linear_drag = float(ball_linear_drag)
         self.kick_reach = float(kick_reach)
 
         self.outer_half_x = field_config.length / 2.0 + field_config.padding
@@ -203,21 +208,31 @@ class World2D:
                     rj.x += nx * push
                     rj.y += ny * push
 
-        # 4. Integrate ball with rolling friction deceleration.
-        speed = math.hypot(self.ball.vx, self.ball.vy)
+        # 4. Integrate ball with rolling friction + linear drag: dv/dt = -(a0 + c1 * v).
+        prev_vx = self.ball.vx
+        prev_vy = self.ball.vy
+        speed = math.hypot(prev_vx, prev_vy)
         if speed > 1e-6:
-            new_speed = max(0.0, speed - self.ball_friction_decel * dt)
+            a0 = self.ball_friction_decel
+            c1 = self.ball_linear_drag
+            if c1 > 1e-9:
+                decay = math.exp(-c1 * dt)
+                new_speed = max(0.0, (speed + a0 / c1) * decay - a0 / c1)
+            else:
+                new_speed = max(0.0, speed - a0 * dt)
             scale = new_speed / speed
-            self.ball.vx *= scale
-            self.ball.vy *= scale
+            self.ball.vx = prev_vx * scale
+            self.ball.vy = prev_vy * scale
         else:
+            prev_vx = 0.0
+            prev_vy = 0.0
             self.ball.vx = 0.0
             self.ball.vy = 0.0
 
         prev_bx = self.ball.x
         prev_by = self.ball.y
-        self.ball.x += self.ball.vx * dt
-        self.ball.y += self.ball.vy * dt
+        self.ball.x += 0.5 * (prev_vx + self.ball.vx) * dt
+        self.ball.y += 0.5 * (prev_vy + self.ball.vy) * dt
 
         # 5. Resolve robot-ball collisions (allows dribbling and bumping).
         rb_min_dist = self.robot_radius + self.ball.radius

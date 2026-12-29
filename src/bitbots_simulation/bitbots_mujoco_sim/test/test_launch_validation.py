@@ -166,7 +166,13 @@ def test_fake_motion_launch_forces_parameter_types():
     pkg_sim = Path(get_package_share_directory("bitbots_mujoco_sim"))
     nodes, _ = _evaluate_launch(
         pkg_sim / "launch" / "fake_motion.launch",
-        {"sim": "1", "odom_drift_stddev": "0", "kick_speed_noise_stddev": "1", "kick_angle_noise_stddev": "0"},
+        {
+            "sim": "1",
+            "odom_drift_stddev": "0",
+            "kick_speed_noise_stddev": "1",
+            "kick_angle_noise_stddev": "0",
+            "kick_heading_bias": "0",
+        },
     )
     assert len(nodes) == 1
     exec_name, params = nodes[0]
@@ -174,6 +180,7 @@ def test_fake_motion_launch_forces_parameter_types():
     assert params["use_sim_time"] is True
     assert isinstance(params["odom_drift_stddev"], float) and params["odom_drift_stddev"] == 0.0
     assert isinstance(params["kick_speed_noise_stddev"], float) and params["kick_speed_noise_stddev"] == 1.0
+    assert isinstance(params["kick_heading_bias"], float) and params["kick_heading_bias"] == 0.0
 
 
 @pytest.mark.parametrize(
