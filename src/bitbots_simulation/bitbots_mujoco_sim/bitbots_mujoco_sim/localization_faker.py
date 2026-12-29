@@ -1,6 +1,7 @@
 import numpy as np
 import rclpy
 import tf2_ros
+from bitbots_tf_buffer import Buffer
 from geometry_msgs.msg import Pose, PoseStamped, TransformStamped
 from rclpy.duration import Duration
 from rclpy.executors import ExternalShutdownException
@@ -70,8 +71,7 @@ class LocalizationFaker(Node):
 
         self.flip_side: bool | None = None
 
-        self.tf_buffer = tf2_ros.Buffer(cache_time=Duration(seconds=10.0))
-        self.tf_listener = tf2_ros.TransformListener(self.tf_buffer, self)
+        self.tf_buffer = Buffer(Duration(seconds=10.0), self)
         self.tf_broadcaster = tf2_ros.TransformBroadcaster(self)
         self.create_subscription(PoseStamped, "ground_truth/pose", self.ground_truth_callback, 1)
 
