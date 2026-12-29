@@ -80,6 +80,7 @@ VALID_VISION_MODES = ("real", "fake_3d", "segmentation", "none")
 VALID_MOTION_MODES = ("real", "fake", "none")
 VALID_SIMULATORS = ("mujoco", "2d")
 VALID_KINEMATIC_MODELS = ("auto", "capsule", "piplus")
+VALID_DOMAIN_BRIDGES = ("ros", "zenoh")
 
 
 def generate_domain_bridge_config(
@@ -186,6 +187,97 @@ def generate_domain_bridge_config(
     return config_path
 
 
+def generate_zenoh_bridge_config(
+    robot_domains: list[int],
+    output_dir: Path,
+    *,
+    camera_active: bool = True,
+    bridge_ground_truth: bool = False,
+    bridge_segmentation_vision: bool = False,
+    kinematic_motion: bool = False,
+    bridge_head_angles: bool = False,
+) -> Path:
+    """Generate a single Zenoh-level domain bridge config covering all robots."""
+    main_domain = int(os.getenv("ROS_DOMAIN_ID", "0"))
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    rules: list[dict] = [
+        # Fan-out global topics: main -> all robot domains
+        {"from_domain": main_domain, "to_domains": robot_domains, "from_topic": "/clock", "to_topic": "/clock"},
+        {
+            "from_domain": main_domain,
+            "to_domains": robot_domains,
+            "from_topic": "/whistle_detected",
+            "to_topic": "/whistle_detected",
+        },
+    ]
+    if bridge_ground_truth:
+        rules.append(
+            {
+                "from_domain": main_domain,
+                "to_domains": robot_domains,
+                "from_topic": "/ground_truth/ball",
+                "to_topic": "/ground_truth/ball",
+            }
+        )
+        rules.append(
+            {
+                "from_domain": main_domain,
+                "to_domains": robot_domains,
+                "from_topic": "/ground_truth/robots",
+                "to_topic": "/ground_truth/robots",
+            }
+        )
+
+    sensor_topics = [
+        "zed/zed_node/rgb/camera_info",
+        "ground_truth/pose",
+    ]
+    if not kinematic_motion:
+        sensor_topics.extend(["joint_states", "imu/data"])
+    if camera_active:
+        sensor_topics.append("zed/zed_node/rgb/image_rect_color")
+    if bridge_segmentation_vision:
+        sensor_topics.extend(["balls_in_image", "robots_in_image", "line_mask_in_image"])
+
+    command_topics = (
+        ["fake_motion/cmd_vel", "fake_motion/kick_impulse"]
+        + (["fake_motion/head_angles"] if bridge_head_angles else [])
+        if kinematic_motion
+        else ["joint_command"]
+    )
+
+    for robot_domain in robot_domains:
+        ns = f"robot{robot_domain}"
+        for topic_suffix in sensor_topics:
+            rules.append(
+                {
+                    "from_domain": main_domain,
+                    "to_domains": [robot_domain],
+                    "from_topic": f"/{ns}/{topic_suffix}",
+                    "to_topic": f"/{topic_suffix}",
+                }
+            )
+        for topic_suffix in command_topics:
+            rules.append(
+                {
+                    "from_domain": robot_domain,
+                    "to_domains": [main_domain],
+                    "from_topic": f"/{topic_suffix}",
+                    "to_topic": f"/{ns}/{topic_suffix}",
+                }
+            )
+
+    config = {
+        "node_name": "zenoh_domain_bridge",
+        "rules": rules,
+    }
+    config_path = output_dir / "zenoh_domain_bridge.yaml"
+    with open(config_path, "w") as f:
+        yaml.dump(config, f, default_flow_style=False, sort_keys=False)
+    return config_path
+
+
 def get_flag(context, name: str) -> bool | None:
     """Evaluate a boolean launch argument like the conditions in XML launch files do.
 
@@ -224,6 +316,12 @@ def launch_setup(context):
     if kinematic_model not in VALID_KINEMATIC_MODELS:
         raise ValueError(
             f"Invalid kinematic_robot_model '{kinematic_model}'. Expected one of: {', '.join(VALID_KINEMATIC_MODELS)}"
+        )
+
+    domain_bridge_backend = LaunchConfiguration("domain_bridge").perform(context).strip().lower()
+    if domain_bridge_backend not in VALID_DOMAIN_BRIDGES:
+        raise ValueError(
+            f"Invalid domain_bridge '{domain_bridge_backend}'. Expected one of: {', '.join(VALID_DOMAIN_BRIDGES)}"
         )
 
     real_time_factor = float(LaunchConfiguration("real_time_factor").perform(context))
@@ -413,9 +511,11 @@ def launch_setup(context):
         )
 
     # 11 is the standard starting id for our robots
-    for robot_index, robot_domain in enumerate(range(11, num_robots + 11)):
-        config_file = generate_domain_bridge_config(
-            robot_domain,
+    robot_domains = list(range(11, num_robots + 11))
+
+    if domain_bridge_backend == "zenoh":
+        zenoh_cfg = generate_zenoh_bridge_config(
+            robot_domains,
             bridge_config_dir,
             camera_active=camera_active,
             bridge_ground_truth=bridge_ground_truth,
@@ -424,18 +524,43 @@ def launch_setup(context):
             bridge_head_angles=bridge_head_angles,
         )
         actions.append(
-            LogInfo(msg=f"Starting domain bridge for robot{robot_domain} (domain {robot_domain})"),
+            LogInfo(msg=f"Starting single Zenoh domain bridge for {num_robots} robot(s) ({zenoh_cfg})"),
         )
         actions.append(
             Node(
-                package="domain_bridge",
-                executable="domain_bridge",
-                name=f"domain_bridge_robot{robot_domain}",
-                arguments=[str(config_file)],
+                package="bitbots_zenoh_domain_bridge",
+                executable="zenoh_domain_bridge",
+                name="zenoh_domain_bridge",
+                arguments=[str(zenoh_cfg)],
                 output="screen",
                 emulate_tty=True,
             ),
         )
+
+    for robot_index, robot_domain in enumerate(robot_domains):
+        if domain_bridge_backend == "ros":
+            config_file = generate_domain_bridge_config(
+                robot_domain,
+                bridge_config_dir,
+                camera_active=camera_active,
+                bridge_ground_truth=bridge_ground_truth,
+                bridge_segmentation_vision=segmentation_vision,
+                kinematic_motion=kinematic_motion,
+                bridge_head_angles=bridge_head_angles,
+            )
+            actions.append(
+                LogInfo(msg=f"Starting domain bridge for robot{robot_domain} (domain {robot_domain})"),
+            )
+            actions.append(
+                Node(
+                    package="domain_bridge",
+                    executable="domain_bridge",
+                    name=f"domain_bridge_robot{robot_domain}",
+                    arguments=[str(config_file)],
+                    output="screen",
+                    emulate_tty=True,
+                ),
+            )
 
         # Pass this robot's individual game settings down to the teamplayer stack,
         # where parameter_blackboard.launch.py applies them on top of the shared
@@ -516,6 +641,11 @@ def generate_launch_description():
             "simulator",
             default_value="mujoco",
             description="Select simulator backend: mujoco (3D MuJoCo) or 2d (pure-Python 2D kinematic simulator)",
+        ),
+        DeclareLaunchArgument(
+            "domain_bridge",
+            default_value="ros",
+            description="Select domain bridge backend: ros (per-robot ROS domain_bridge) or zenoh (single Rust Zenoh-level bridge)",
         ),
         DeclareLaunchArgument(
             "kinematic_robot_model",

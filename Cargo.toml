@@ -1,7 +1,8 @@
 [workspace]
 members = [
     "src/bitbots_misc/bitbots_extrinsic_calibration",
-    "src/bitbots_navigation/bitbots_global_planner"
+    "src/bitbots_navigation/bitbots_global_planner",
+    "src/bitbots_simulation/bitbots_zenoh_domain_bridge",
 ]
 
 # Optional but recommended for modern Cargo

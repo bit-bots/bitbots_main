@@ -1,0 +1,644 @@
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
+use tracing::{debug, info, warn};
+use zenoh::bytes::ZBytes;
+use zenoh::liveliness::LivelinessToken;
+use zenoh::pubsub::Publisher;
+use zenoh::qos::{CongestionControl, Reliability};
+use zenoh::query::{ConsolidationMode, QueryTarget};
+use zenoh::sample::SampleKind;
+use zenoh::Session;
+use zenoh_ext::{
+    AdvancedPublisher, AdvancedPublisherBuilderExt, AdvancedSubscriberBuilderExt, CacheConfig,
+    HistoryConfig, MissDetectionConfig, RecoveryConfig,
+};
+
+use crate::config::{BridgeConfig, RouteTarget};
+use crate::liveliness::{
+    data_keyexpr, format_entity_token, format_node_token, parse_entity_liveliness, DurabilityKind,
+    EntityKind, EntityLiveliness, ReliabilityKind,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct TopicKey {
+    src_domain: u32,
+    src_topic: String,
+    type_name: String,
+    type_hash: String,
+    durability: DurabilityKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct ServiceKey {
+    src_domain: u32,
+    src_service: String,
+    type_name: String,
+    type_hash: String,
+}
+
+struct ActiveTopicBridge {
+    sources: HashSet<String>,
+    _tokens: Vec<LivelinessToken>,
+    _task: JoinHandle<()>,
+}
+
+struct ActiveServiceBridge {
+    sources: HashSet<String>,
+    _tokens: Vec<LivelinessToken>,
+    _tasks: Vec<JoinHandle<()>>,
+}
+
+enum TargetPublisher {
+    Volatile(Publisher<'static>),
+    TransientLocal(AdvancedPublisher<'static>),
+}
+
+impl TargetPublisher {
+    async fn put_raw(&self, payload: ZBytes, attachment: Option<ZBytes>) -> Result<()> {
+        match self {
+            Self::Volatile(p) => {
+                let mut builder = p.put(payload);
+                if let Some(att) = attachment {
+                    builder = builder.attachment(att);
+                }
+                builder.await.map_err(|e| anyhow::anyhow!("{e}"))?;
+            }
+            Self::TransientLocal(p) => {
+                let mut builder = p.put(payload);
+                if let Some(att) = attachment {
+                    builder = builder.attachment(att);
+                }
+                builder.await.map_err(|e| anyhow::anyhow!("{e}"))?;
+            }
+        }
+        Ok(())
+    }
+}
+
+pub fn build_zenoh_config(connect_override: Option<&str>) -> Result<zenoh::Config> {
+    if let Ok(uri) = std::env::var("ZENOH_SESSION_CONFIG_URI") {
+        if !uri.trim().is_empty() {
+            info!("Loading Zenoh session config from ZENOH_SESSION_CONFIG_URI={uri}");
+            return zenoh::Config::from_file(&uri)
+                .map_err(|e| anyhow::anyhow!("Failed to load Zenoh config '{uri}': {e}"));
+        }
+    }
+
+    let endpoint = connect_override.unwrap_or("tcp/localhost:7447");
+    let mut cfg = zenoh::Config::default();
+    cfg.insert_json5("mode", r#""peer""#)
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    cfg.insert_json5("connect/endpoints", &format!(r#"["{endpoint}"]"#))
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    cfg.insert_json5("listen/endpoints", r#"["tcp/localhost:0"]"#)
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    cfg.insert_json5("scouting/multicast/enabled", "false")
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    Ok(cfg)
+}
+
+pub struct ZenohDomainBridge {
+    config: BridgeConfig,
+    session: Session,
+    zid: String,
+    next_entity_id: AtomicU32,
+    _node_tokens: Vec<LivelinessToken>,
+    topic_bridges: HashMap<TopicKey, ActiveTopicBridge>,
+    service_bridges: HashMap<ServiceKey, ActiveServiceBridge>,
+}
+
+impl ZenohDomainBridge {
+    pub async fn new(config: BridgeConfig) -> Result<Self> {
+        let zcfg = build_zenoh_config(config.zenoh_connect.as_deref())?;
+        let session = zenoh::open(zcfg)
+            .await
+            .map_err(|e| anyhow::anyhow!("Failed to open Zenoh session: {e}"))?;
+        let zid = session.zid().to_string();
+        info!(
+            "Opened Zenoh domain bridge session zid={zid}, domains={:?}, rules={}",
+            config.all_domains(),
+            config.rules.len()
+        );
+
+        let next_entity_id = AtomicU32::new(1);
+        let mut node_tokens = Vec::new();
+        for domain in config.all_domains() {
+            let eid = next_entity_id.fetch_add(1, Ordering::Relaxed);
+            let token_ke = format_node_token(domain, &zid, 0, eid, &config.node_name);
+            let tok = session
+                .liveliness()
+                .declare_token(&token_ke)
+                .await
+                .map_err(|e| anyhow::anyhow!("Failed to declare NN token '{token_ke}': {e}"))?;
+            debug!("Declared node liveliness token: {token_ke}");
+            node_tokens.push(tok);
+        }
+
+        Ok(Self {
+            config,
+            session,
+            zid,
+            next_entity_id,
+            _node_tokens: node_tokens,
+            topic_bridges: HashMap::new(),
+            service_bridges: HashMap::new(),
+        })
+    }
+
+    pub async fn run(&mut self, dump_liveliness: bool) -> Result<()> {
+        let liveliness_sub = self
+            .session
+            .liveliness()
+            .declare_subscriber("@ros2_lv/**")
+            .history(true)
+            .await
+            .map_err(|e| anyhow::anyhow!("Failed to subscribe to @ros2_lv/**: {e}"))?;
+
+        info!("Zenoh domain bridge running (watching @ros2_lv/**)");
+
+        loop {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {
+                    info!("Received Ctrl-C, shutting down Zenoh domain bridge");
+                    break;
+                }
+                res = liveliness_sub.recv_async() => {
+                    match res {
+                        Ok(sample) => {
+                            let ke = sample.key_expr().as_str().to_string();
+                            if dump_liveliness {
+                                info!("[liveliness {:?}] {ke}", sample.kind());
+                            }
+                            if let Err(err) = self.handle_liveliness_sample(sample.kind(), &ke).await {
+                                warn!("Error handling liveliness token '{ke}': {err:#}");
+                            }
+                        }
+                        Err(err) => {
+                            warn!("Liveliness subscriber closed: {err}");
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Dropping bridges undeclares mirrored liveliness tokens and aborts forwarding tasks.
+        self.topic_bridges.clear();
+        self.service_bridges.clear();
+        Ok(())
+    }
+
+    async fn handle_liveliness_sample(&mut self, kind: SampleKind, keyexpr: &str) -> Result<()> {
+        let Some(entity) = parse_entity_liveliness(keyexpr) else {
+            return Ok(());
+        };
+        // Ignore our own mirrored liveliness tokens to prevent bridging loops.
+        if entity.zid == self.zid {
+            return Ok(());
+        }
+
+        match entity.kind {
+            EntityKind::Publisher => match kind {
+                SampleKind::Put => self.on_publisher_put(keyexpr, entity).await?,
+                SampleKind::Delete => self.on_publisher_delete(keyexpr, entity),
+            },
+            EntityKind::ServiceServer => match kind {
+                SampleKind::Put => self.on_service_put(keyexpr, entity).await?,
+                SampleKind::Delete => self.on_service_delete(keyexpr, entity),
+            },
+            _ => {}
+        }
+        Ok(())
+    }
+
+    async fn on_publisher_put(
+        &mut self,
+        source_token: &str,
+        entity: EntityLiveliness,
+    ) -> Result<()> {
+        let targets = self.config.match_targets(entity.domain_id, &entity.topic);
+        if targets.is_empty() {
+            return Ok(());
+        }
+
+        let key = TopicKey {
+            src_domain: entity.domain_id,
+            src_topic: entity.topic.clone(),
+            type_name: entity.type_name.clone(),
+            type_hash: entity.type_hash.clone(),
+            durability: entity.qos.durability,
+        };
+
+        if let Some(existing) = self.topic_bridges.get_mut(&key) {
+            existing.sources.insert(source_token.to_string());
+            return Ok(());
+        }
+
+        let bridge = self
+            .spawn_topic_bridge(source_token, &entity, &targets)
+            .await
+            .with_context(|| {
+                format!(
+                    "Failed to start topic bridge {}:{} -> {:?}",
+                    entity.domain_id, entity.topic, targets
+                )
+            })?;
+        info!(
+            "Bridging topic {}:{} ({}, {:?}) -> {} target(s)",
+            entity.domain_id,
+            entity.topic,
+            entity.type_name,
+            entity.qos.durability,
+            targets.len()
+        );
+        self.topic_bridges.insert(key, bridge);
+        Ok(())
+    }
+
+    fn on_publisher_delete(&mut self, source_token: &str, entity: EntityLiveliness) {
+        let key = TopicKey {
+            src_domain: entity.domain_id,
+            src_topic: entity.topic,
+            type_name: entity.type_name,
+            type_hash: entity.type_hash,
+            durability: entity.qos.durability,
+        };
+        let should_remove = if let Some(existing) = self.topic_bridges.get_mut(&key) {
+            existing.sources.remove(source_token);
+            existing.sources.is_empty()
+        } else {
+            false
+        };
+        if should_remove {
+            if let Some(bridge) = self.topic_bridges.remove(&key) {
+                bridge._task.abort();
+                info!("Stopped topic bridge {}:{}", key.src_domain, key.src_topic);
+            }
+        }
+    }
+
+    async fn spawn_topic_bridge(
+        &self,
+        source_token: &str,
+        entity: &EntityLiveliness,
+        targets: &[RouteTarget],
+    ) -> Result<ActiveTopicBridge> {
+        let mut tokens = Vec::with_capacity(targets.len() + 1);
+        let mut publishers = Vec::with_capacity(targets.len());
+
+        let (congestion, reliability) = match entity.qos.reliability {
+            ReliabilityKind::BestEffort => (CongestionControl::Drop, Reliability::BestEffort),
+            ReliabilityKind::Reliable => (CongestionControl::Block, Reliability::Reliable),
+        };
+
+        // Declare mirrored MP tokens + target publishers
+        for target in targets {
+            let dst_ke = data_keyexpr(
+                target.domain,
+                &target.topic,
+                &entity.type_name,
+                &entity.type_hash,
+            );
+            let target_pub = match entity.qos.durability {
+                DurabilityKind::Volatile => {
+                    let p = self
+                        .session
+                        .declare_publisher(dst_ke)
+                        .congestion_control(congestion)
+                        .reliability(reliability)
+                        .await
+                        .map_err(|e| anyhow::anyhow!("{e}"))?;
+                    TargetPublisher::Volatile(p)
+                }
+                DurabilityKind::TransientLocal => {
+                    let p = self
+                        .session
+                        .declare_publisher(dst_ke)
+                        .congestion_control(congestion)
+                        .reliability(reliability)
+                        .cache(CacheConfig::default().max_samples(entity.qos.history_depth))
+                        .sample_miss_detection(
+                            MissDetectionConfig::default().heartbeat(Duration::from_millis(500)),
+                        )
+                        .publisher_detection()
+                        .await
+                        .map_err(|e| anyhow::anyhow!("{e}"))?;
+                    TargetPublisher::TransientLocal(p)
+                }
+            };
+            publishers.push(target_pub);
+
+            let eid = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
+            let mp_ke = format_entity_token(
+                target.domain,
+                &self.zid,
+                0,
+                eid,
+                EntityKind::Publisher,
+                &self.config.node_name,
+                &target.topic,
+                &entity.type_name,
+                &entity.type_hash,
+                &entity.qos.raw,
+            );
+            let tok = self
+                .session
+                .liveliness()
+                .declare_token(&mp_ke)
+                .await
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            tokens.push(tok);
+        }
+
+        // Declare MS liveliness token on source domain so publisher sees subscription count > 0
+        let ms_eid = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
+        let ms_ke = format_entity_token(
+            entity.domain_id,
+            &self.zid,
+            0,
+            ms_eid,
+            EntityKind::Subscriber,
+            &self.config.node_name,
+            &entity.topic,
+            &entity.type_name,
+            &entity.type_hash,
+            &entity.qos.raw,
+        );
+        let ms_tok = self
+            .session
+            .liveliness()
+            .declare_token(&ms_ke)
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        tokens.push(ms_tok);
+
+        let src_ke = data_keyexpr(
+            entity.domain_id,
+            &entity.topic,
+            &entity.type_name,
+            &entity.type_hash,
+        );
+        let publishers = Arc::new(publishers);
+        let durability = entity.qos.durability;
+        let session = self.session.clone();
+
+        let task = tokio::spawn(async move {
+            let (tx, mut rx) = mpsc::channel::<(ZBytes, Option<ZBytes>)>(128);
+            let pubs_ref = publishers.clone();
+            let fwd_task = tokio::spawn(async move {
+                while let Some((payload, attachment)) = rx.recv().await {
+                    for p in pubs_ref.iter() {
+                        if let Err(err) = p.put_raw(payload.clone(), attachment.clone()).await {
+                            debug!("Topic forward put error: {err}");
+                        }
+                    }
+                }
+            });
+
+            match durability {
+                DurabilityKind::Volatile => {
+                    let Ok(sub) = session.declare_subscriber(&src_ke).await else {
+                        warn!("Failed to declare subscriber for {src_ke}");
+                        fwd_task.abort();
+                        return;
+                    };
+                    while let Ok(sample) = sub.recv_async().await {
+                        let payload = sample.payload().clone();
+                        let att = sample.attachment().cloned();
+                        if tx.try_send((payload, att)).is_err() {
+                            // Drop oldest/excess if downstream stalls; keeps real-time streams fresh.
+                            debug!("Dropped sample on saturated channel for {src_ke}");
+                        }
+                    }
+                }
+                DurabilityKind::TransientLocal => {
+                    let Ok(sub) = session
+                        .declare_subscriber(&src_ke)
+                        .history(HistoryConfig::default().detect_late_publishers())
+                        .recovery(RecoveryConfig::default().heartbeat())
+                        .subscriber_detection()
+                        .await
+                    else {
+                        warn!("Failed to declare advanced subscriber for {src_ke}");
+                        fwd_task.abort();
+                        return;
+                    };
+                    while let Ok(sample) = sub.recv_async().await {
+                        let payload = sample.payload().clone();
+                        let att = sample.attachment().cloned();
+                        if tx.send((payload, att)).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+            fwd_task.abort();
+        });
+
+        let mut sources = HashSet::new();
+        sources.insert(source_token.to_string());
+
+        Ok(ActiveTopicBridge {
+            sources,
+            _tokens: tokens,
+            _task: task,
+        })
+    }
+
+    async fn on_service_put(&mut self, source_token: &str, entity: EntityLiveliness) -> Result<()> {
+        let targets = self.config.match_targets(entity.domain_id, &entity.topic);
+        if targets.is_empty() {
+            return Ok(());
+        }
+
+        let key = ServiceKey {
+            src_domain: entity.domain_id,
+            src_service: entity.topic.clone(),
+            type_name: entity.type_name.clone(),
+            type_hash: entity.type_hash.clone(),
+        };
+
+        if let Some(existing) = self.service_bridges.get_mut(&key) {
+            existing.sources.insert(source_token.to_string());
+            return Ok(());
+        }
+
+        let bridge = self
+            .spawn_service_bridge(source_token, &entity, &targets)
+            .await
+            .with_context(|| {
+                format!(
+                    "Failed to start service bridge {}:{} -> {:?}",
+                    entity.domain_id, entity.topic, targets
+                )
+            })?;
+        info!(
+            "Bridging service {}:{} ({}) -> {} target(s)",
+            entity.domain_id,
+            entity.topic,
+            entity.type_name,
+            targets.len()
+        );
+        self.service_bridges.insert(key, bridge);
+        Ok(())
+    }
+
+    fn on_service_delete(&mut self, source_token: &str, entity: EntityLiveliness) {
+        let key = ServiceKey {
+            src_domain: entity.domain_id,
+            src_service: entity.topic,
+            type_name: entity.type_name,
+            type_hash: entity.type_hash,
+        };
+        let should_remove = if let Some(existing) = self.service_bridges.get_mut(&key) {
+            existing.sources.remove(source_token);
+            existing.sources.is_empty()
+        } else {
+            false
+        };
+        if should_remove {
+            if let Some(bridge) = self.service_bridges.remove(&key) {
+                for t in bridge._tasks {
+                    t.abort();
+                }
+                info!(
+                    "Stopped service bridge {}:{}",
+                    key.src_domain, key.src_service
+                );
+            }
+        }
+    }
+
+    async fn spawn_service_bridge(
+        &self,
+        source_token: &str,
+        entity: &EntityLiveliness,
+        targets: &[RouteTarget],
+    ) -> Result<ActiveServiceBridge> {
+        let mut tokens = Vec::with_capacity(targets.len() + 1);
+        let mut tasks = Vec::with_capacity(targets.len());
+
+        let src_ke = data_keyexpr(
+            entity.domain_id,
+            &entity.topic,
+            &entity.type_name,
+            &entity.type_hash,
+        );
+        let timeout = Duration::from_millis(self.config.service_timeout_ms);
+
+        // Declare SC liveliness token on source domain
+        let sc_eid = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
+        let sc_ke = format_entity_token(
+            entity.domain_id,
+            &self.zid,
+            0,
+            sc_eid,
+            EntityKind::ServiceClient,
+            &self.config.node_name,
+            &entity.topic,
+            &entity.type_name,
+            &entity.type_hash,
+            &entity.qos.raw,
+        );
+        let sc_tok = self
+            .session
+            .liveliness()
+            .declare_token(&sc_ke)
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        tokens.push(sc_tok);
+
+        for target in targets {
+            let dst_ke = data_keyexpr(
+                target.domain,
+                &target.topic,
+                &entity.type_name,
+                &entity.type_hash,
+            );
+            let ss_eid = self.next_entity_id.fetch_add(1, Ordering::Relaxed);
+            let ss_ke = format_entity_token(
+                target.domain,
+                &self.zid,
+                0,
+                ss_eid,
+                EntityKind::ServiceServer,
+                &self.config.node_name,
+                &target.topic,
+                &entity.type_name,
+                &entity.type_hash,
+                &entity.qos.raw,
+            );
+            let ss_tok = self
+                .session
+                .liveliness()
+                .declare_token(&ss_ke)
+                .await
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            tokens.push(ss_tok);
+
+            let session = self.session.clone();
+            let src_ke_clone = src_ke.clone();
+            let task = tokio::spawn(async move {
+                let Ok(queryable) = session.declare_queryable(&dst_ke).complete(true).await else {
+                    warn!("Failed to declare queryable for {dst_ke}");
+                    return;
+                };
+                while let Ok(query) = queryable.recv_async().await {
+                    let sess = session.clone();
+                    let target_ke = src_ke_clone.clone();
+                    // Handle each query concurrently so long-running action get_result calls never block.
+                    tokio::spawn(async move {
+                        let mut get_builder = sess
+                            .get(&target_ke)
+                            .target(QueryTarget::AllComplete)
+                            .consolidation(ConsolidationMode::None)
+                            .timeout(timeout);
+                        if let Some(payload) = query.payload() {
+                            get_builder = get_builder.payload(payload.clone());
+                        }
+                        if let Some(att) = query.attachment() {
+                            get_builder = get_builder.attachment(att.clone());
+                        }
+                        let Ok(replies) = get_builder.await else {
+                            warn!("Service forward z_get failed for {target_ke}");
+                            return;
+                        };
+                        while let Ok(reply) = replies.recv_async().await {
+                            match reply.result() {
+                                Ok(sample) => {
+                                    let mut r = query
+                                        .reply(query.key_expr().clone(), sample.payload().clone());
+                                    if let Some(att) = sample.attachment() {
+                                        r = r.attachment(att.clone());
+                                    }
+                                    if let Err(err) = r.await {
+                                        debug!("Service reply forward failed: {err}");
+                                    }
+                                }
+                                Err(err_val) => {
+                                    let _ = query.reply_err(err_val.payload().clone()).await;
+                                }
+                            }
+                        }
+                    });
+                }
+            });
+            tasks.push(task);
+        }
+
+        let mut sources = HashSet::new();
+        sources.insert(source_token.to_string());
+
+        Ok(ActiveServiceBridge {
+            sources,
+            _tokens: tokens,
+            _tasks: tasks,
+        })
+    }
+}

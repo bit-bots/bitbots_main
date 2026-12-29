@@ -1,0 +1,19 @@
+[package]
+name = "bitbots_zenoh_domain_bridge"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "zenoh_domain_bridge"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_yaml = "0.9"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+zenoh = { version = "1.7.2", features = ["unstable"] }
+zenoh-ext = { version = "1.7.2", features = ["unstable"] }
