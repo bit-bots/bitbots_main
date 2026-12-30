@@ -9,8 +9,8 @@ Test Motion
     ros2 launch bitbots_mujoco_sim simulator.launch
     ros2 launch bitbots_bringup motion_standalone.launch sim:=true
 
-To get a map frame without running the localization, the simulator can publish it from the ground truth pose of the robot.
-The fake localization needs the odometry and the parameter blackboard, which are started by the motion launch file:
+To get a map frame without running the localization, the simulator can publish it in-process from the ground truth pose of the robot.
+When paired with the real motion stack, fake localization reads ``motion_odometry`` from the odometry node started by the motion launch file:
 
 .. code-block:: bash
 
@@ -54,7 +54,7 @@ Test the complete software stack in simulation
         ros2 launch bitbots_bringup simulator_teamplayer.launch localization:=fake
 
   The fake localization assumes the robot starts on its own half and orients the map frame accordingly.
-  The same arguments can be passed to ``mujoco_simulation.launch.py``, where the ground truth is bridged into each robot's domain.
+  The same arguments can be passed to ``mujoco_simulation.launch.py``, where the fakers run in-process inside the simulator and bridge their outputs into each robot's domain via the Zenoh domain bridge.
 
 - Start the simulation with *segmentation-rendered 2D vision* (runs MuJoCo's built-in segmentation renderer inside ``sim_interface`` to publish pixel-exact occluded 2D ball, robot, and field-line detections without RGB camera transfer or neural-network vision, while keeping IPM and particle-filter localization active):
 

@@ -19,6 +19,12 @@ from bitbots_mujoco_sim.game_setup import (
     build_field_dimensions,
     compute_robot_metadata,
 )
+from bitbots_mujoco_sim.sim_fakers import (
+    RobotFakerAdapter,
+    SimFakerManager,
+    build_fakers_config_from_node,
+    declare_faker_parameters,
+)
 from bitbots_mujoco_sim.world import load_field_config
 from builtin_interfaces.msg import Time as TimeMsg
 from game_controller import Command, PlayerPose, Side
@@ -103,6 +109,7 @@ class Sim2DNode(Node):
         )
         self.publish_markers = bool(self.declare_parameter("publish_markers", False).value)
         self.robot_radius = float(self.declare_parameter("robot_radius", DEFAULT_ROBOT_RADIUS).value)
+        declare_faker_parameters(self)
 
         # Autoref parameters matching bitbots_mujoco_sim.simulation.Simulation
         use_autoref = bool(self.declare_parameter("autoref", True).value)
@@ -143,6 +150,13 @@ class Sim2DNode(Node):
             self._field_markers_pub.publish(build_field_markers(field_cfg, self._time_msg))
             self.create_subscription(PointStamped, "/clicked_point", self._on_clicked_point, 1)
 
+        fakers_config = build_fakers_config_from_node(
+            self,
+            field_name=field_name,
+            use_namespace=self.use_namespace,
+            camera_optical_frame=self.camera_optical_frame,
+        )
+
         # Per-robot publishers & subscriptions
         self._robot_gt_pubs = []
         self._robot_cam_info_pubs = []
@@ -155,25 +169,41 @@ class Sim2DNode(Node):
             self._robot_cam_info_pubs.append(
                 self.create_publisher(CameraInfo, f"{prefix}zed/zed_node/rgb/camera_info", 1)
             )
-            idx = robot.index
-            self.create_subscription(
-                Twist,
-                f"{prefix}fake_motion/cmd_vel",
-                lambda msg, i=idx: self._on_cmd_vel(i, msg),
-                1,
-            )
-            self.create_subscription(
-                Vector3,
-                f"{prefix}fake_motion/head_angles",
-                lambda msg, i=idx: self._on_head_angles(i, msg),
-                1,
-            )
-            self.create_subscription(
-                Vector3,
-                f"{prefix}fake_motion/kick_impulse",
-                lambda msg, i=idx: self._on_kick_impulse(i, msg),
-                1,
-            )
+            if not fakers_config.enable_motion:
+                idx = robot.index
+                self.create_subscription(
+                    Twist,
+                    f"{prefix}fake_motion/cmd_vel",
+                    lambda msg, i=idx: self._on_cmd_vel(i, msg),
+                    1,
+                )
+                self.create_subscription(
+                    Vector3,
+                    f"{prefix}fake_motion/head_angles",
+                    lambda msg, i=idx: self._on_head_angles(i, msg),
+                    1,
+                )
+                self.create_subscription(
+                    Vector3,
+                    f"{prefix}fake_motion/kick_impulse",
+                    lambda msg, i=idx: self._on_kick_impulse(i, msg),
+                    1,
+                )
+
+        self.fakers: SimFakerManager | None = None
+        if fakers_config.any_enabled and self.world.robots:
+            adapters = [
+                RobotFakerAdapter(
+                    index=robot.index,
+                    namespace=robot.namespace,
+                    camera_info=self._cam_info_template,
+                    set_cmd_vel=lambda vx, vy, wz, i=robot.index: self._set_cmd_vel_direct(i, vx, vy, wz),
+                    set_head_angles=lambda yaw, pitch, i=robot.index: self._set_head_angles_direct(i, yaw, pitch),
+                    apply_kick_impulse=lambda vx, vy, _vz, i=robot.index: self._set_kick_impulse_direct(i, vx, vy),
+                )
+                for robot in self.world.robots
+            ]
+            self.fakers = SimFakerManager(self, adapters, fakers_config)
 
         self.create_subscription(Float32, "real_time_factor", self._on_rtf, 1)
         self.create_service(Empty, "/reset_ball", self._on_reset_ball)
@@ -217,17 +247,26 @@ class Sim2DNode(Node):
             self._register_autoref_services()
             self._update_autoref_snapshot()
 
-    def _on_cmd_vel(self, idx: int, msg: Twist) -> None:
+    def _set_cmd_vel_direct(self, idx: int, vx: float, vy: float, wz: float) -> None:
         with self._lock:
-            self.world.set_robot_cmd_vel(idx, msg.linear.x, msg.linear.y, msg.angular.z)
+            self.world.set_robot_cmd_vel(idx, vx, vy, wz)
+
+    def _set_head_angles_direct(self, idx: int, yaw: float, pitch: float) -> None:
+        with self._lock:
+            self.world.set_robot_head(idx, yaw, pitch)
+
+    def _set_kick_impulse_direct(self, idx: int, vx: float, vy: float) -> None:
+        with self._lock:
+            self._pending_kicks[idx] = (float(vx), float(vy))
+
+    def _on_cmd_vel(self, idx: int, msg: Twist) -> None:
+        self._set_cmd_vel_direct(idx, msg.linear.x, msg.linear.y, msg.angular.z)
 
     def _on_head_angles(self, idx: int, msg: Vector3) -> None:
-        with self._lock:
-            self.world.set_robot_head(idx, msg.x, msg.y)
+        self._set_head_angles_direct(idx, msg.x, msg.y)
 
     def _on_kick_impulse(self, idx: int, msg: Vector3) -> None:
-        with self._lock:
-            self._pending_kicks[idx] = (float(msg.x), float(msg.y))
+        self._set_kick_impulse_direct(idx, msg.x, msg.y)
 
     def _on_rtf(self, msg: Float32) -> None:
         self.real_time_factor = float(msg.data)
@@ -537,6 +576,11 @@ class Sim2DNode(Node):
         if self.autoref is not None:
             self._step_autoref((ball_x, ball_y, ball_z), player_poses, ball_contacts)
 
+        if self.fakers is not None and self.fakers.motion_fakers:
+            with self._lock:
+                motion_robot_poses = [_robot_to_pose(robot) for robot in self.world.robots]
+            self.fakers.step_motion(step_ns, self._time_msg, motion_robot_poses)
+
         if step_count % GROUND_TRUTH_DIVIDER == 0:
             with self._lock:
                 robot_poses = [_robot_to_pose(robot) for robot in self.world.robots]
@@ -592,6 +636,18 @@ class Sim2DNode(Node):
                 self._robot_gt_pubs[idx].publish(gt_msg)
                 self._robot_cam_info_pubs[idx].publish(self._cam_info_template)
 
+            if self.fakers is not None:
+                first_half = (
+                    bool(self._last_autoref_snapshot.first_half) if self._last_autoref_snapshot is not None else None
+                )
+                self.fakers.step_perception_and_localization(
+                    step_ns,
+                    self._time_msg,
+                    robot_poses,
+                    ball_msg.pose,
+                    first_half=first_half,
+                )
+
             if self._markers_pub is not None:
                 markers = build_dynamic_markers(
                     robots_snapshot,
@@ -607,6 +663,9 @@ class Sim2DNode(Node):
                 self._markers_pub.publish(markers)
 
     def destroy_node(self) -> bool:
+        if self.fakers is not None:
+            self.fakers.destroy()
+            self.fakers = None
         if self.autoref_broadcaster is not None:
             self.autoref_broadcaster.close()
         if self.autoref_return_receiver is not None:

@@ -9,10 +9,7 @@
     <arg name="path_planning" default="true" description="Whether the path planning should be started"/>
     <arg name="sim" default="false" description="Whether the robot is running in simulation or on real hardware" />
     <arg name="teamcom" default="false" description="Whether the team communication system should be started" />
-    <arg name="vision" default="real" description="Select camera-based vision (real), in-process MuJoCo segmentation 2D vision (segmentation), fake 3D perception from simulator ground truth (fake_3d), or disable vision (none)" />
-    <arg name="fake_perception_fov_gated" default="true" description="Gate fake 3D detections by the robot camera frustum instead of publishing omniscient ground truth"/>
-    <arg name="fake_perception_max_range" default="0.0" description="Maximum range for fake 3D detections (zero disables the range limit)"/>
-    <arg name="fake_perception_noise_stddev" default="0.0" description="Standard deviation of additive Gaussian XY noise on fake 3D detections"/>
+    <arg name="vision" default="real" description="Select camera-based vision (real), in-process MuJoCo segmentation 2D vision (segmentation), in-process fake 3D perception (fake_3d), or disable vision (none)" />
     <arg name="workspace_status" default="true" description="Whether to publish the current workspace status"/>
     <arg name="world_model" default="true" description="Whether the world model should be started"/>
     <arg name="whistle_detector" default="true" description="Whether whistle detector should be started"/>
@@ -32,18 +29,10 @@
         </include>
     </group>
 
-    <!-- launch vision or fake 3D perception -->
+    <!-- launch vision (vision:=segmentation and vision:=fake_3d run in-process inside the simulator) -->
     <group if="$(eval '\'$(var vision)\'.strip().lower() == \'real\'')">
         <include file="$(find-pkg-share bitbots_bringup)/launch/vision.launch">
             <arg name="sim" value="$(var sim)" />
-        </include>
-    </group>
-    <group if="$(eval '\'$(var vision)\'.strip().lower() == \'fake_3d\'')">
-        <include file="$(find-pkg-share bitbots_mujoco_sim)/launch/fake_perception.launch">
-            <arg name="sim" value="$(var sim)" />
-            <arg name="fov_gated" value="$(var fake_perception_fov_gated)" />
-            <arg name="max_range" value="$(var fake_perception_max_range)" />
-            <arg name="noise_stddev" value="$(var fake_perception_noise_stddev)" />
         </include>
     </group>
 
@@ -75,15 +64,9 @@
             <arg name="sim" value="$(var sim)"/>
         </include>
     </group>
-    <!-- launch localization or fake localization -->
+    <!-- launch localization (localization:=fake runs in-process inside the simulator) -->
     <group if="$(eval '\'$(var localization)\' == \'particle\'')">
         <include file="$(find-pkg-share bitbots_localization)/launch/localization.launch">
-            <arg name="sim" value="$(var sim)"/>
-        </include>
-    </group>
-    <group if="$(eval '\'$(var localization)\' == \'fake\'')">
-        <!-- publish map frame from the ground truth of the simulator -->
-        <include file="$(find-pkg-share bitbots_mujoco_sim)/launch/fake_localization.launch">
             <arg name="sim" value="$(var sim)"/>
         </include>
     </group>

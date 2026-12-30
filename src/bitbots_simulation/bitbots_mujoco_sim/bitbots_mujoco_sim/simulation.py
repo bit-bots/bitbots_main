@@ -52,7 +52,16 @@ from bitbots_mujoco_sim.game_setup import (
 from bitbots_mujoco_sim.motion_faker import DEFAULT_BASE_HEIGHT, HEAD_PITCH_LIMITS, HEAD_YAW_LIMITS
 from bitbots_mujoco_sim.robot import Robot
 from bitbots_mujoco_sim.segmentation_vision import SegmentationVision
+from bitbots_mujoco_sim.sim_fakers import (
+    RobotFakerAdapter,
+    SimFakerManager,
+    build_fakers_config_from_node,
+    declare_faker_parameters,
+)
 from bitbots_mujoco_sim.world import KINEMATIC_CAPSULE_MODEL, generate_world_xml, parse_num_robots
+
+# Converts MuJoCo camera frame (+x right, +y up, -z forward) to ROS optical frame (+x right, +y down, +z forward).
+_MUJOCO_CAM_TO_ROS_OPTICAL = np.diag([1.0, -1.0, -1.0])
 
 BALL_BODY_NAME = "ball"
 BALL_JOINT_NAME = "ball-root"
@@ -114,9 +123,13 @@ class Simulation(Node):
         self.declare_parameter("segmentation_scale", 0.5)
         self.declare_parameter("kinematic_motion", False)
         self.declare_parameter("kinematic_robot_model", "capsule")
+        declare_faker_parameters(self)
 
         self.package_path = get_package_share_directory("bitbots_mujoco_sim")
-        self.kinematic_motion: bool = self.get_parameter("kinematic_motion").get_parameter_value().bool_value
+        self.fake_motion_active: bool = self.get_parameter("fake_motion").get_parameter_value().bool_value
+        self.kinematic_motion: bool = (
+            self.get_parameter("kinematic_motion").get_parameter_value().bool_value or self.fake_motion_active
+        )
         self.kinematic_robot_model: str = self.get_parameter("kinematic_robot_model").get_parameter_value().string_value
         self.field_name: str = self.get_parameter("fieldname").get_parameter_value().string_value
         self.teams: tuple[int, int] = parse_num_robots(
@@ -230,6 +243,29 @@ class Simulation(Node):
             else None
         )
 
+        fakers_config = build_fakers_config_from_node(
+            self,
+            field_name=self.field_name,
+            use_namespace=self.use_namespace,
+            camera_optical_frame=self.camera_optical_frame_id,
+            imu_frame=self.imu_frame_id,
+        )
+        self.fakers: SimFakerManager | None = None
+        if fakers_config.any_enabled and self.robots:
+            adapters = [
+                RobotFakerAdapter(
+                    index=robot_sim.robot.index,
+                    namespace=robot_sim.namespace,
+                    camera_info=robot_sim._cam_info_msg,
+                    set_cmd_vel=robot_sim.set_kinematic_cmd_vel,
+                    set_head_angles=robot_sim.set_kinematic_head,
+                    apply_kick_impulse=robot_sim.set_pending_kick,
+                    get_camera_optical_from_base=robot_sim.get_camera_optical_from_base,
+                )
+                for robot_sim in self.robots
+            ]
+            self.fakers = SimFakerManager(self, adapters, fakers_config, rng=self._rng)
+
         self.time = 0.0
         self.time_message = Time(seconds=0, nanoseconds=0).to_msg()
         self._clock_msg = Clock()
@@ -337,6 +373,8 @@ class Simulation(Node):
             self.early_events.append({"frequency": 1, "handler": self._drain_autoref_actions})
             self.events.append({"frequency": 1, "handler": self._collect_step_contacts})
             self.events.append({"frequency": self._autoref_step_frequency, "handler": self.step_autoref_event})
+        if self.fakers is not None and self.fakers.motion_fakers:
+            self.events.append({"frequency": 1, "handler": self._step_in_process_motion_fakers})
 
     def _apply_jersey_overrides(self) -> None:
         """Replace default robot materials with dynamically generated jersey overrides if present."""
@@ -1011,6 +1049,7 @@ class Simulation(Node):
             robots_msg.poses.append(pose)
         self.ground_truth_robots_publisher.publish(robots_msg)
 
+        ball_msg: PoseStamped | None = None
         if self.ball_body_id >= 0:
             ball_msg = PoseStamped()
             ball_msg.header.stamp = self.time_message
@@ -1028,6 +1067,31 @@ class Simulation(Node):
 
         for robot in self.robots:
             robot.publish_ground_truth_event()
+
+        if self.fakers is not None:
+            first_half = (
+                bool(self._last_autoref_snapshot.first_half) if self._last_autoref_snapshot is not None else None
+            )
+            self.fakers.step_perception_and_localization(
+                self.step_number * self._timestep_ns,
+                self.time_message,
+                robots_msg.poses,
+                ball_msg.pose if ball_msg is not None else None,
+                first_half=first_half,
+            )
+
+    def _step_in_process_motion_fakers(self) -> None:
+        if self.fakers is None or not self.fakers.motion_fakers:
+            return
+        robot_poses: list[Pose] = []
+        for robot in self.robots:
+            pose = Pose()
+            pose.position.x, pose.position.y, pose.position.z = self.data.xpos[robot.robot.base_body_id]
+            pose.orientation.w, pose.orientation.x, pose.orientation.y, pose.orientation.z = self.data.xquat[
+                robot.robot.base_body_id
+            ]
+            robot_poses.append(pose)
+        self.fakers.step_motion(self.step_number * self._timestep_ns, self.time_message, robot_poses)
 
     def _publish_cameras(self) -> None:
         for robot in self.robots:
@@ -1481,6 +1545,9 @@ class Simulation(Node):
         if self.segmentation_vision is not None:
             self.segmentation_vision.close()
             self.segmentation_vision = None
+        if self.fakers is not None:
+            self.fakers.destroy()
+            self.fakers = None
         if self.autoref_broadcaster is not None:
             self.autoref_broadcaster.close()
         if self.autoref_return_receiver is not None:
@@ -1527,7 +1594,7 @@ class RobotSimulation:
         self.kin_head_pitch = 0.25
         self._pending_kick: tuple[float, float, float] | None = None
 
-        if simulation.kinematic_motion:
+        if simulation.kinematic_motion and not simulation.fake_motion_active:
             self.simulation.create_subscription(
                 Twist, _topic("fake_motion/cmd_vel"), self._kinematic_cmd_vel_callback, 1
             )
@@ -1537,7 +1604,7 @@ class RobotSimulation:
             self.simulation.create_subscription(
                 Vector3, _topic("fake_motion/kick_impulse"), self._kinematic_kick_callback, 1
             )
-        else:
+        elif not simulation.kinematic_motion:
             self.simulation.create_subscription(JointCommand, _topic("joint_command"), self.joint_command_callback, 1)
         self.simulation.create_service(SimulatorPush, _topic("simulator_push"), self.simulator_push_callback)
 
@@ -1585,15 +1652,36 @@ class RobotSimulation:
     def metadata(self) -> RobotMetadata | None:
         return self.robot.metadata
 
+    def set_kinematic_cmd_vel(self, vx: float, vy: float, wz: float) -> None:
+        self.kin_cmd_vel = (float(vx), float(vy), float(wz))
+
+    def set_kinematic_head(self, yaw: float, pitch: float) -> None:
+        self.kin_head_yaw = float(np.clip(yaw, HEAD_YAW_LIMITS[0], HEAD_YAW_LIMITS[1]))
+        self.kin_head_pitch = float(np.clip(pitch, HEAD_PITCH_LIMITS[0], HEAD_PITCH_LIMITS[1]))
+
+    def set_pending_kick(self, vx: float, vy: float, vz: float) -> None:
+        self._pending_kick = (float(vx), float(vy), float(vz))
+
+    def get_camera_optical_from_base(self) -> tuple[np.ndarray, np.ndarray]:
+        """Return (trans, rot_3x3) mapping points from base_link into ROS camera optical frame."""
+        cam_id = self.robot.camera.id
+        base_id = self.robot.base_body_id
+        r_wb = self.data.xmat[base_id].reshape(3, 3)
+        t_wb = self.data.xpos[base_id]
+        r_w_opt = self.data.cam_xmat[cam_id].reshape(3, 3) @ _MUJOCO_CAM_TO_ROS_OPTICAL
+        t_w_cam = self.data.cam_xpos[cam_id]
+        r_opt_base = r_w_opt.T @ r_wb
+        t_opt_base = r_w_opt.T @ (t_wb - t_w_cam)
+        return t_opt_base, r_opt_base
+
     def _kinematic_cmd_vel_callback(self, msg: Twist) -> None:
-        self.kin_cmd_vel = (float(msg.linear.x), float(msg.linear.y), float(msg.angular.z))
+        self.set_kinematic_cmd_vel(msg.linear.x, msg.linear.y, msg.angular.z)
 
     def _kinematic_head_callback(self, msg: Vector3) -> None:
-        self.kin_head_yaw = float(np.clip(msg.x, HEAD_YAW_LIMITS[0], HEAD_YAW_LIMITS[1]))
-        self.kin_head_pitch = float(np.clip(msg.y, HEAD_PITCH_LIMITS[0], HEAD_PITCH_LIMITS[1]))
+        self.set_kinematic_head(msg.x, msg.y)
 
     def _kinematic_kick_callback(self, msg: Vector3) -> None:
-        self._pending_kick = (float(msg.x), float(msg.y), float(msg.z))
+        self.set_pending_kick(msg.x, msg.y, msg.z)
 
     def pop_pending_kick(self) -> tuple[float, float, float] | None:
         kick = self._pending_kick

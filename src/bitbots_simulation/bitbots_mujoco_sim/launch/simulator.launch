@@ -14,6 +14,10 @@
   <arg name="segmentation_scale" default="0.5" description="Resolution scale factor in (0, 1] for MuJoCo segmentation rendering when vision:=segmentation"/>
   <arg name="kinematic_motion" default="false" description="Drive robot poses kinematically at 50 Hz instead of 500 Hz full-body physics"/>
   <arg name="kinematic_robot_model" default="capsule" description="Robot model to attach in kinematic mode: capsule (minimal, no STL meshes) or piplus (visual humanoid)"/>
+  <arg name="fake_motion" default="$(var kinematic_motion)" description="Run the kinematic motion faker in-process inside the simulator"/>
+  <arg name="fake_motion_odom_drift" default="0.0" description="Random-walk odometry drift standard deviation when fake_motion is enabled"/>
+  <arg name="fake_motion_kick_speed_noise" default="0.83" description="Gaussian kick speed noise standard deviation when fake_motion is enabled"/>
+  <arg name="fake_motion_kick_angle_noise" default="0.118" description="Gaussian kick heading noise standard deviation when fake_motion is enabled"/>
 
   <!-- The web viewer runs headless (no X server), so MuJoCo needs to render cameras/segmentation via EGL instead of GLFW -->
   <set_env name="MUJOCO_GL" value="egl" if="$(eval '\'$(var web)\'.lower() in (\'true\', \'1\') and \'$(var vision)\'.strip().lower() in (\'real\', \'segmentation\') and \'$(env MUJOCO_GL __unset__)\' in (\'__unset__\', \'\')')"/>
@@ -26,22 +30,19 @@
     <param name="segmentation_scale" value="$(var segmentation_scale)" type="float"/>
     <param name="kinematic_motion" value="$(var kinematic_motion)" type="bool"/>
     <param name="kinematic_robot_model" value="$(var kinematic_robot_model)" type="str"/>
+    <param name="fake_motion" value="$(var fake_motion)" type="bool"/>
+    <param name="fake_motion_odom_drift" value="$(var fake_motion_odom_drift)" type="float"/>
+    <param name="fake_motion_kick_speed_noise" value="$(var fake_motion_kick_speed_noise)" type="float"/>
+    <param name="fake_motion_kick_angle_noise" value="$(var fake_motion_kick_angle_noise)" type="float"/>
+    <param name="fake_perception" value="$(eval '\'true\' if \'$(var vision)\'.strip().lower() == \'fake_3d\' else \'false\'')" type="bool"/>
+    <param name="fake_perception_fov_gated" value="$(var fake_perception_fov_gated)" type="bool"/>
+    <param name="fake_perception_max_range" value="$(var fake_perception_max_range)" type="float"/>
+    <param name="fake_perception_noise_stddev" value="$(var fake_perception_noise_stddev)" type="float"/>
+    <param name="fake_localization" value="$(var fake_localization)" type="bool"/>
     <param name="fieldname" value="$(var fieldname)" type="str"/>
     <param name="autoref" value="$(var autoref)" type="bool"/>
     <param name="autoref_auto_start" value="$(var autoref_auto_start)" type="bool"/>
     <param name="autoref_auto_start_delay" value="$(var autoref_auto_start_delay)" type="float"/>
     <param name="autoref_wait_for_robots" value="$(var autoref_wait_for_robots)" type="bool"/>
   </node>
-
-  <group if="$(var fake_localization)">
-    <include file="$(find-pkg-share bitbots_mujoco_sim)/launch/fake_localization.launch"/>
-  </group>
-
-  <group if="$(eval '\'$(var vision)\'.strip().lower() == \'fake_3d\'')">
-    <include file="$(find-pkg-share bitbots_mujoco_sim)/launch/fake_perception.launch">
-      <arg name="fov_gated" value="$(var fake_perception_fov_gated)"/>
-      <arg name="max_range" value="$(var fake_perception_max_range)"/>
-      <arg name="noise_stddev" value="$(var fake_perception_noise_stddev)"/>
-    </include>
-  </group>
 </launch>

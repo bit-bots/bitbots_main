@@ -5,17 +5,11 @@
     <arg name="behavior_dsd_file" default="main.dsd" description="The behavior dsd file that should be used" />
     <arg name="game_controller" default="true" description="Whether the Gamecontroller module should be started" />
     <arg name="localization" default="particle" description="Select particle-filter localization (particle), simulator-ground-truth localization (fake), or a static map frame (static)" />
-    <arg name="motion" default="real" description="Select full motion stack (real), lightweight kinematic motion_faker with folded-in head control (fake), or disable motion (none)" />
-    <arg name="fake_motion_odom_drift" default="0.0" description="Random-walk odometry drift standard deviation when motion:=fake" />
-    <arg name="fake_motion_kick_speed_noise" default="0.83" description="Gaussian kick speed noise standard deviation when motion:=fake" />
-    <arg name="fake_motion_kick_angle_noise" default="0.118" description="Gaussian kick heading noise standard deviation when motion:=fake" />
+    <arg name="motion" default="real" description="Select full motion stack (real), simulator in-process kinematic motion faker (fake), or disable motion (none)" />
     <arg name="path_planning" default="true" description="Whether the path planning should be started"/>
     <arg name="sim" default="false" description="Whether the robot is running in simulation or on real hardware" />
     <arg name="teamcom" default="true" description="Whether the team communication system should be started" />
-    <arg name="vision" default="real" description="Select camera-based vision (real), in-process MuJoCo segmentation 2D vision (segmentation), fake 3D perception from simulator ground truth (fake_3d), or disable vision (none)" />
-    <arg name="fake_perception_fov_gated" default="true" description="Gate fake 3D detections by the robot camera frustum instead of publishing omniscient ground truth"/>
-    <arg name="fake_perception_max_range" default="0.0" description="Maximum range for fake 3D detections (zero disables the range limit)"/>
-    <arg name="fake_perception_noise_stddev" default="0.0" description="Standard deviation of additive Gaussian XY noise on fake 3D detections"/>
+    <arg name="vision" default="real" description="Select camera-based vision (real), in-process MuJoCo segmentation 2D vision (segmentation), in-process fake 3D perception (fake_3d), or disable vision (none)" />
     <arg name="ipm" default="$(eval '\'false\' if \'$(var vision)\'.strip().lower() in (\'fake_3d\', \'none\') else \'true\'')" description="Whether the inverse perspective mapping should be started"/>
     <arg name="world_model" default="true" description="Whether the world model should be started"/>
     <arg name="monitoring" default="false" description="Whether the system monitor and udp bridge should be started" />
@@ -63,18 +57,10 @@
         </include>
     </group>
 
-    <!-- load the motion or fake kinematic motion -->
+    <!-- load the motion stack (motion:=fake runs in-process inside the simulator) -->
     <group if="$(eval '\'$(var motion)\'.strip().lower() == \'real\'')">
         <include file="$(find-pkg-share bitbots_bringup)/launch/motion.launch">
             <arg name="sim" value="$(var sim)" />
-        </include>
-    </group>
-    <group if="$(eval '\'$(var motion)\'.strip().lower() == \'fake\'')">
-        <include file="$(find-pkg-share bitbots_mujoco_sim)/launch/fake_motion.launch">
-            <arg name="sim" value="$(var sim)" />
-            <arg name="odom_drift_stddev" value="$(var fake_motion_odom_drift)" />
-            <arg name="kick_speed_noise_stddev" value="$(var fake_motion_kick_speed_noise)" />
-            <arg name="kick_angle_noise_stddev" value="$(var fake_motion_kick_angle_noise)" />
         </include>
     </group>
 
@@ -90,9 +76,6 @@
         <arg name="sim" value="$(var sim)" />
         <arg name="teamcom" value="$(var teamcom)" />
         <arg name="vision" value="$(var vision)" />
-        <arg name="fake_perception_fov_gated" value="$(var fake_perception_fov_gated)" />
-        <arg name="fake_perception_max_range" value="$(var fake_perception_max_range)" />
-        <arg name="fake_perception_noise_stddev" value="$(var fake_perception_noise_stddev)" />
         <arg name="world_model" value="$(var world_model)" />
         <arg name="whistle_detector" value="$(var whistle_detector)" />
     </include>

@@ -12,7 +12,11 @@
   <arg name="rviz" default="false" description="Launch RViz2 with the bitbots_2d_sim top-down view (auto-enables publish_markers)"/>
   <arg name="record_sim" default="false" description="Record /clock, /sim_2d/* markers, and /ground_truth/* to an MCAP rosbag (auto-enables publish_markers)"/>
   <arg name="record_sim_output" default="" description="Optional output directory for record_sim MCAP bag (empty uses timestamped default)"/>
-  <arg name="fake_localization" default="false" description="Publish the map frame from ground truth"/>
+  <arg name="fake_localization" default="false" description="Publish the map frame from ground truth in-process"/>
+  <arg name="fake_motion" default="true" description="Run the kinematic motion faker in-process inside the 2D simulator"/>
+  <arg name="fake_motion_odom_drift" default="0.0" description="Random-walk odometry drift standard deviation when fake_motion is enabled"/>
+  <arg name="fake_motion_kick_speed_noise" default="0.83" description="Gaussian kick speed noise standard deviation when fake_motion is enabled"/>
+  <arg name="fake_motion_kick_angle_noise" default="0.118" description="Gaussian kick heading noise standard deviation when fake_motion is enabled"/>
   <arg name="vision" default="fake_3d" description="Select fake 3D perception (fake_3d) or disable vision (none)"/>
   <arg name="fake_perception_fov_gated" default="true" description="Gate fake 3D detections by the robot camera frustum"/>
   <arg name="fake_perception_max_range" default="0.0" description="Maximum range for fake 3D detections (zero disables the range limit)"/>
@@ -30,6 +34,15 @@
     <param name="autoref_wait_for_robots" value="$(var autoref_wait_for_robots)" type="bool"/>
     <param name="autoref_competition" value="$(var autoref_competition)" type="str"/>
     <param name="publish_markers" value="$(eval '\'true\' if (\'$(var publish_markers)\'.strip().lower() in (\'true\', \'1\') or \'$(var rviz)\'.strip().lower() in (\'true\', \'1\') or \'$(var record_sim)\'.strip().lower() in (\'true\', \'1\')) else \'false\'')" type="bool"/>
+    <param name="fake_motion" value="$(var fake_motion)" type="bool"/>
+    <param name="fake_motion_odom_drift" value="$(var fake_motion_odom_drift)" type="float"/>
+    <param name="fake_motion_kick_speed_noise" value="$(var fake_motion_kick_speed_noise)" type="float"/>
+    <param name="fake_motion_kick_angle_noise" value="$(var fake_motion_kick_angle_noise)" type="float"/>
+    <param name="fake_perception" value="$(eval '\'true\' if \'$(var vision)\'.strip().lower() == \'fake_3d\' else \'false\'')" type="bool"/>
+    <param name="fake_perception_fov_gated" value="$(var fake_perception_fov_gated)" type="bool"/>
+    <param name="fake_perception_max_range" value="$(var fake_perception_max_range)" type="float"/>
+    <param name="fake_perception_noise_stddev" value="$(var fake_perception_noise_stddev)" type="float"/>
+    <param name="fake_localization" value="$(var fake_localization)" type="bool"/>
   </node>
 
   <group if="$(var rviz)">
@@ -41,17 +54,5 @@
   <group if="$(var record_sim)">
     <executable cmd="ros2 bag record -s mcap --use-sim-time /clock /sim_2d/field_markers /sim_2d/markers /ground_truth/ball /ground_truth/robots" output="screen" if="$(eval '\'$(var record_sim_output)\'.strip() == \'\'')"/>
     <executable cmd="ros2 bag record -s mcap --use-sim-time -o $(var record_sim_output) /clock /sim_2d/field_markers /sim_2d/markers /ground_truth/ball /ground_truth/robots" output="screen" unless="$(eval '\'$(var record_sim_output)\'.strip() == \'\'')"/>
-  </group>
-
-  <group if="$(var fake_localization)">
-    <include file="$(find-pkg-share bitbots_mujoco_sim)/launch/fake_localization.launch"/>
-  </group>
-
-  <group if="$(eval '\'$(var vision)\'.strip().lower() == \'fake_3d\'')">
-    <include file="$(find-pkg-share bitbots_mujoco_sim)/launch/fake_perception.launch">
-      <arg name="fov_gated" value="$(var fake_perception_fov_gated)"/>
-      <arg name="max_range" value="$(var fake_perception_max_range)"/>
-      <arg name="noise_stddev" value="$(var fake_perception_noise_stddev)"/>
-    </include>
   </group>
 </launch>

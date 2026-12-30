@@ -88,37 +88,38 @@ def test_simulator_launch_preserves_existing_mujoco_gl(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "vision_mode,expected_camera,expected_seg,expected_execs",
+    "vision_mode,expected_camera,expected_seg,expected_fake_perc",
     [
-        ("real", True, False, ["sim"]),
-        ("fake_3d", False, False, ["sim", "perception_faker"]),
-        ("segmentation", False, True, ["sim"]),
-        ("none", False, False, ["sim"]),
+        ("real", True, False, False),
+        ("fake_3d", False, False, True),
+        ("segmentation", False, True, False),
+        ("none", False, False, False),
     ],
 )
-def test_simulator_launch_vision_enum_modes(vision_mode, expected_camera, expected_seg, expected_execs):
+def test_simulator_launch_vision_enum_modes(vision_mode, expected_camera, expected_seg, expected_fake_perc):
     pkg_sim = Path(get_package_share_directory("bitbots_mujoco_sim"))
     nodes, _ = _evaluate_launch(
         pkg_sim / "launch" / "simulator.launch",
         {"vision": vision_mode, "segmentation_scale": "1"},
     )
-    assert [exec_name for exec_name, _ in nodes] == expected_execs
+    assert [exec_name for exec_name, _ in nodes] == ["sim"]
     sim_params = nodes[0][1]
     assert sim_params["camera_active"] is expected_camera
     assert sim_params["segmentation_vision"] is expected_seg
+    assert sim_params["fake_perception"] is expected_fake_perc
     assert isinstance(sim_params["segmentation_scale"], float) and sim_params["segmentation_scale"] == 1.0
 
 
 @pytest.mark.parametrize(
-    "vision_mode,expected_fakers,expected_camera,expected_seg",
+    "vision_mode,expected_camera,expected_seg,expected_fake_perc",
     [
-        ("fake_3d", ["perception_faker"], False, False),
-        ("segmentation", [], False, True),
-        ("none", [], False, False),
+        ("fake_3d", False, False, True),
+        ("segmentation", False, True, False),
+        ("none", False, False, False),
     ],
 )
-def test_simulator_teamplayer_launch_vision_modes_start_no_duplicate_fakers(
-    vision_mode, expected_fakers, expected_camera, expected_seg
+def test_simulator_teamplayer_launch_vision_modes_run_in_process_without_standalone_fakers(
+    vision_mode, expected_camera, expected_seg, expected_fake_perc
 ):
     pkg_bringup = Path(get_package_share_directory("bitbots_bringup"))
     nodes, _ = _evaluate_launch(
@@ -130,16 +131,19 @@ def test_simulator_teamplayer_launch_vision_modes_start_no_duplicate_fakers(
             "path_planning": "false",
             "game_controller": "false",
             "world_model": "false",
-            "localization": "static",
+            "localization": "fake",
             "ipm": "false",
         },
     )
     execs = [exec_name for exec_name, _ in nodes]
-    fakers = [e for e in execs if e == "perception_faker"]
-    assert fakers == expected_fakers
+    assert "perception_faker" not in execs
+    assert "localization_faker" not in execs
+    assert "field_publisher" not in execs
     sim_params = next(params for exec_name, params in nodes if exec_name == "sim")
     assert sim_params["camera_active"] is expected_camera
     assert sim_params["segmentation_vision"] is expected_seg
+    assert sim_params["fake_perception"] is expected_fake_perc
+    assert sim_params["fake_localization"] is True
 
 
 @pytest.mark.parametrize("vision_mode", ["fake_3d", "none"])
@@ -211,11 +215,12 @@ def test_simulator_teamplayer_launch_kinematic_motion_and_model_selection(vision
         },
     )
     execs = [exec_name for exec_name, _ in nodes]
-    assert "motion_faker" in execs
+    assert "motion_faker" not in execs
     assert "robot_state_publisher" not in execs
     assert "walk_node" not in execs
     sim_params = next(params for exec_name, params in nodes if exec_name == "sim")
     assert sim_params["kinematic_motion"] is True
+    assert sim_params["fake_motion"] is True
     assert sim_params["kinematic_robot_model"] == expected_model
 
 
@@ -232,17 +237,67 @@ def test_simulator_teamplayer_launch_2d_backend():
             "path_planning": "false",
             "game_controller": "false",
             "world_model": "false",
-            "localization": "static",
+            "localization": "fake",
         },
     )
     execs = [exec_name for exec_name, _ in nodes]
     assert execs.count("sim_2d") == 1
-    assert execs.count("motion_faker") == 1
-    assert execs.count("perception_faker") == 1
+    assert "motion_faker" not in execs
+    assert "perception_faker" not in execs
+    assert "localization_faker" not in execs
+    assert "field_publisher" not in execs
     assert "sim" not in execs
     sim2d_params = next(params for exec_name, params in nodes if exec_name == "sim_2d")
     assert isinstance(sim2d_params["real_time_factor"], float) and sim2d_params["real_time_factor"] == 2.0
     assert sim2d_params["publish_markers"] is False
+    assert sim2d_params["fake_motion"] is True
+    assert sim2d_params["fake_perception"] is True
+    assert sim2d_params["fake_localization"] is True
+
+
+def test_mujoco_simulation_launch_in_process_fakers_and_bridge_rules(tmp_path):
+    import importlib.util
+
+    import yaml
+
+    pkg_bringup = Path(get_package_share_directory("bitbots_bringup"))
+    launch_path = pkg_bringup / "launch" / "mujoco_simulation.launch.py"
+    spec = importlib.util.spec_from_file_location("mujoco_sim_launch", launch_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    # Zenoh bridge config includes in-process faker topics/actions and drops raw ground_truth/fake_motion bridge traffic
+    cfg_path = mod.generate_zenoh_bridge_config(
+        [11, 12],
+        tmp_path,
+        camera_active=False,
+        kinematic_motion=True,
+        fake_motion=True,
+        fake_perception=True,
+        fake_localization=True,
+        use_autoref=True,
+    )
+    cfg = yaml.safe_load(cfg_path.read_text())
+    pairs = {(r["from_domain"], tuple(r["to_domains"]), r["from_topic"], r["to_topic"]) for r in cfg["rules"]}
+    assert (0, (11, 12), "/field/map", "/field/map") in pairs
+    assert (0, (11,), "/robot11/tf", "/tf") in pairs
+    assert (0, (11,), "/robot11/tf_static", "/tf_static") in pairs
+    assert (0, (11,), "/robot11/balls_relative", "/balls_relative") in pairs
+    assert (0, (11,), "/robot11/rl_kick/_action/*", "/rl_kick/_action/*") in pairs
+    assert (11, (0,), "/cmd_vel", "/robot11/cmd_vel") in pairs
+    assert (11, (0,), "/ball_position_relative_filtered", "/robot11/ball_position_relative_filtered") in pairs
+    assert not any("ground_truth" in r["from_topic"] or "fake_motion" in r["from_topic"] for r in cfg["rules"])
+
+    # ROS domain_bridge rejects in-process fake_motion loudly because it cannot bridge ROS 2 actions
+    with pytest.raises(ValueError, match="domain_bridge:=zenoh"):
+        mod.generate_domain_bridge_config(
+            11,
+            tmp_path,
+            camera_active=False,
+            kinematic_motion=True,
+            fake_motion=True,
+        )
 
 
 def test_sim_2d_launch_rviz_and_record_enable_markers():

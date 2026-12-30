@@ -38,34 +38,16 @@ TEAMPLAYER_ARGS = [
     ),
     (
         "motion",
-        "Select full motion stack (real), lightweight kinematic motion_faker with folded-in head control (fake), "
+        "Select full motion stack (real), in-process kinematic motion faker with folded-in head control (fake), "
         "or disable motion (none)",
         "",
     ),
-    ("fake_motion_odom_drift", "Random-walk odometry drift standard deviation when motion:=fake", ""),
-    ("fake_motion_kick_speed_noise", "Gaussian kick speed noise standard deviation when motion:=fake", ""),
-    ("fake_motion_kick_angle_noise", "Gaussian kick heading noise standard deviation when motion:=fake", ""),
     ("path_planning", "Whether the path planning should be started", ""),
     ("teamcom", "Whether the team communication system should be started", ""),
     (
         "vision",
         "Select camera-based vision (real), in-process MuJoCo segmentation 2D vision (segmentation), "
-        "fake 3D perception from simulator ground truth (fake_3d), or disable vision (none)",
-        "",
-    ),
-    (
-        "fake_perception_fov_gated",
-        "Gate fake 3D detections by the robot camera frustum instead of publishing omniscient ground truth",
-        "",
-    ),
-    (
-        "fake_perception_max_range",
-        "Maximum range for fake 3D detections (zero disables the range limit)",
-        "",
-    ),
-    (
-        "fake_perception_noise_stddev",
-        "Standard deviation of additive Gaussian XY noise on fake 3D detections",
+        "in-process fake 3D perception from simulator ground truth (fake_3d), or disable vision (none)",
         "",
     ),
     ("whistle_detector", "Whether the whistle detector should be started", "false"),
@@ -88,15 +70,23 @@ def generate_domain_bridge_config(
     output_dir: Path,
     *,
     camera_active: bool = True,
-    bridge_ground_truth: bool = False,
     bridge_segmentation_vision: bool = False,
     kinematic_motion: bool = False,
-    bridge_head_angles: bool = False,
+    fake_motion: bool = False,
+    fake_perception: bool = False,
+    fake_localization: bool = False,
+    use_autoref: bool = True,
 ) -> Path:
-    """Generate domain bridge config file for a single robot.
+    """Generate domain bridge config file for a single robot (ROS domain_bridge backend).
 
     Returns the config file path.
     """
+    if fake_motion:
+        raise ValueError(
+            "domain_bridge:=ros cannot bridge in-process fake_motion ROS 2 action servers "
+            "(rl_kick, animation, look_at_goal); use domain_bridge:=zenoh."
+        )
+
     main_domain = int(os.getenv("ROS_DOMAIN_ID", "0"))
     output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -118,19 +108,14 @@ def generate_domain_bridge_config(
         },
     }
 
-    # Global ground-truth world topics: main → robot domain
-    if bridge_ground_truth:
-        config["topics"]["ground_truth/ball"] = {
-            "type": "geometry_msgs/msg/PoseStamped",
-        }
-        config["topics"]["ground_truth/robots"] = {
-            "type": "geometry_msgs/msg/PoseArray",
+    if fake_localization:
+        config["topics"]["field/map"] = {
+            "type": "nav_msgs/msg/OccupancyGrid",
         }
 
-    # Sensor topics: main → robot domain (with remap to remove namespace)
-    sensor_topics = [
+    # Sensor and in-process faker outputs: main → robot domain (with remap to remove namespace)
+    sensor_topics: list[tuple[str, str]] = [
         ("zed/zed_node/rgb/camera_info", "sensor_msgs/msg/CameraInfo"),
-        ("ground_truth/pose", "geometry_msgs/msg/PoseStamped"),
     ]
     if not kinematic_motion:
         sensor_topics.extend(
@@ -149,6 +134,20 @@ def generate_domain_bridge_config(
                 ("line_mask_in_image", "sensor_msgs/msg/Image"),
             ]
         )
+    if fake_perception:
+        sensor_topics.extend(
+            [
+                ("balls_relative", "soccer_vision_3d_msgs/msg/BallArray"),
+                ("robots_relative", "soccer_vision_3d_msgs/msg/RobotArray"),
+            ]
+        )
+    if fake_localization:
+        sensor_topics.extend(
+            [
+                ("pose_with_covariance", "geometry_msgs/msg/PoseWithCovarianceStamped"),
+                ("tf", "tf2_msgs/msg/TFMessage"),
+            ]
+        )
 
     for topic_suffix, msg_type in sensor_topics:
         src_topic = f"{namespace}/{topic_suffix}"
@@ -157,27 +156,21 @@ def generate_domain_bridge_config(
             "remap": topic_suffix,
         }
 
-    # Command topics: robot domain → main (reversed direction)
-    if kinematic_motion:
-        command_topics = [
-            ("fake_motion/cmd_vel", "geometry_msgs/msg/Twist"),
-            ("fake_motion/kick_impulse", "geometry_msgs/msg/Vector3"),
-        ]
-        if bridge_head_angles:
-            command_topics.append(("fake_motion/head_angles", "geometry_msgs/msg/Vector3"))
-        for topic_suffix, msg_type in command_topics:
-            config["topics"][topic_suffix] = {
-                "type": msg_type,
-                "from_domain": robot_domain,
-                "to_domain": main_domain,
-                "remap": f"{namespace}/{topic_suffix}",
-            }
-    else:
-        config["topics"]["joint_command"] = {
-            "type": "bitbots_msgs/msg/JointCommand",
+    # Command and feedback topics: robot domain → main (reversed direction)
+    reverse_topics: list[tuple[str, str]] = []
+    if not kinematic_motion:
+        reverse_topics.append(("joint_command", "bitbots_msgs/msg/JointCommand"))
+    if fake_localization:
+        reverse_topics.append(("motion_odometry", "nav_msgs/msg/Odometry"))
+        if not use_autoref:
+            reverse_topics.append(("gamestate", "game_controller_hsl_interfaces/msg/GameState"))
+
+    for topic_suffix, msg_type in reverse_topics:
+        config["topics"][topic_suffix] = {
+            "type": msg_type,
             "from_domain": robot_domain,
             "to_domain": main_domain,
-            "remap": f"{namespace}/joint_command",
+            "remap": f"{namespace}/{topic_suffix}",
         }
 
     config_path = output_dir / f"robot{robot_domain}_bridge.yaml"
@@ -192,10 +185,12 @@ def generate_zenoh_bridge_config(
     output_dir: Path,
     *,
     camera_active: bool = True,
-    bridge_ground_truth: bool = False,
     bridge_segmentation_vision: bool = False,
     kinematic_motion: bool = False,
-    bridge_head_angles: bool = False,
+    fake_motion: bool = False,
+    fake_perception: bool = False,
+    fake_localization: bool = False,
+    use_autoref: bool = True,
 ) -> Path:
     """Generate a single Zenoh-level domain bridge config covering all robots."""
     main_domain = int(os.getenv("ROS_DOMAIN_ID", "0"))
@@ -211,45 +206,53 @@ def generate_zenoh_bridge_config(
             "to_topic": "/whistle_detected",
         },
     ]
-    if bridge_ground_truth:
+    if fake_localization:
         rules.append(
             {
                 "from_domain": main_domain,
                 "to_domains": robot_domains,
-                "from_topic": "/ground_truth/ball",
-                "to_topic": "/ground_truth/ball",
-            }
-        )
-        rules.append(
-            {
-                "from_domain": main_domain,
-                "to_domains": robot_domains,
-                "from_topic": "/ground_truth/robots",
-                "to_topic": "/ground_truth/robots",
+                "from_topic": "/field/map",
+                "to_topic": "/field/map",
             }
         )
 
-    sensor_topics = [
+    sim_to_robot: list[str] = [
         "zed/zed_node/rgb/camera_info",
-        "ground_truth/pose",
     ]
     if not kinematic_motion:
-        sensor_topics.extend(["joint_states", "imu/data"])
+        sim_to_robot.extend(["joint_states", "imu/data"])
     if camera_active:
-        sensor_topics.append("zed/zed_node/rgb/image_rect_color")
+        sim_to_robot.append("zed/zed_node/rgb/image_rect_color")
     if bridge_segmentation_vision:
-        sensor_topics.extend(["balls_in_image", "robots_in_image", "line_mask_in_image"])
+        sim_to_robot.extend(["balls_in_image", "robots_in_image", "line_mask_in_image"])
+    if fake_perception:
+        sim_to_robot.extend(["balls_relative", "robots_relative"])
+    if fake_localization:
+        sim_to_robot.append("pose_with_covariance")
+    if fake_motion:
+        sim_to_robot.extend(["robot_state", "imu/data", "tf_static"])
+    if fake_motion or fake_localization:
+        sim_to_robot.append("tf")
+    # Preserve order while deduplicating (e.g. imu/data if both paths ever overlap)
+    sim_to_robot = list(dict.fromkeys(sim_to_robot))
 
-    command_topics = (
-        ["fake_motion/cmd_vel", "fake_motion/kick_impulse"]
-        + (["fake_motion/head_angles"] if bridge_head_angles else [])
-        if kinematic_motion
-        else ["joint_command"]
+    sim_to_robot_actions: list[str] = (
+        ["rl_kick/_action/*", "animation/_action/*", "look_at_goal/_action/*"] if fake_motion else []
     )
+
+    robot_to_sim: list[str] = []
+    if fake_motion:
+        robot_to_sim.extend(["cmd_vel", "head_mode", "hcm_deactivate", "kick", "ball_position_relative_filtered"])
+    elif not kinematic_motion:
+        robot_to_sim.append("joint_command")
+    if fake_localization and not fake_motion:
+        robot_to_sim.append("motion_odometry")
+    if fake_localization and not use_autoref:
+        robot_to_sim.append("gamestate")
 
     for robot_domain in robot_domains:
         ns = f"robot{robot_domain}"
-        for topic_suffix in sensor_topics:
+        for topic_suffix in sim_to_robot:
             rules.append(
                 {
                     "from_domain": main_domain,
@@ -258,7 +261,16 @@ def generate_zenoh_bridge_config(
                     "to_topic": f"/{topic_suffix}",
                 }
             )
-        for topic_suffix in command_topics:
+        for action_pattern in sim_to_robot_actions:
+            rules.append(
+                {
+                    "from_domain": main_domain,
+                    "to_domains": [robot_domain],
+                    "from_topic": f"/{ns}/{action_pattern}",
+                    "to_topic": f"/{action_pattern}",
+                }
+            )
+        for topic_suffix in robot_to_sim:
             rules.append(
                 {
                     "from_domain": robot_domain,
@@ -362,11 +374,29 @@ def launch_setup(context):
 
     camera_active = vision_mode == "real"
     segmentation_vision = vision_mode == "segmentation"
-    bridge_ground_truth = vision_mode == "fake_3d"
-    kinematic_motion = motion_mode == "fake" or simulator_backend == "2d"
-    bridge_head_angles = kinematic_motion and (
-        camera_active or segmentation_vision or (simulator_backend == "2d" and publish_markers)
-    )
+    fake_perception = vision_mode == "fake_3d"
+    fake_motion = motion_mode == "fake"
+    fake_localization = localization_mode == "fake"
+    kinematic_motion = fake_motion or simulator_backend == "2d"
+
+    fake_motion_odom_drift = float(LaunchConfiguration("fake_motion_odom_drift").perform(context))
+    fake_motion_kick_speed_noise = float(LaunchConfiguration("fake_motion_kick_speed_noise").perform(context))
+    fake_motion_kick_angle_noise = float(LaunchConfiguration("fake_motion_kick_angle_noise").perform(context))
+    fake_perception_fov_gated = bool(get_flag(context, "fake_perception_fov_gated"))
+    fake_perception_max_range = float(LaunchConfiguration("fake_perception_max_range").perform(context))
+    fake_perception_noise_stddev = float(LaunchConfiguration("fake_perception_noise_stddev").perform(context))
+
+    faker_node_params = {
+        "fake_motion": fake_motion,
+        "fake_motion_odom_drift": fake_motion_odom_drift,
+        "fake_motion_kick_speed_noise": fake_motion_kick_speed_noise,
+        "fake_motion_kick_angle_noise": fake_motion_kick_angle_noise,
+        "fake_perception": fake_perception,
+        "fake_perception_fov_gated": fake_perception_fov_gated,
+        "fake_perception_max_range": fake_perception_max_range,
+        "fake_perception_noise_stddev": fake_perception_noise_stddev,
+        "fake_localization": fake_localization,
+    }
 
     # Get teamplayer argument values - only pass if explicitly set (not empty) or defaulted for 2D sim
     teamplayer_overrides = {
@@ -427,6 +457,7 @@ def launch_setup(context):
                         "autoref_auto_switch_half": autoref_auto_switch_half,
                         "autoref_wait_for_robots": autoref_wait_for_robots,
                         "autoref_competition": autoref_competition,
+                        **faker_node_params,
                     }
                 ],
             ),
@@ -505,6 +536,7 @@ def launch_setup(context):
                         "autoref_auto_switch_half": autoref_auto_switch_half,
                         "autoref_wait_for_robots": autoref_wait_for_robots,
                         "autoref_competition": autoref_competition,
+                        **faker_node_params,
                     }
                 ],
             ),
@@ -518,10 +550,12 @@ def launch_setup(context):
             robot_domains,
             bridge_config_dir,
             camera_active=camera_active,
-            bridge_ground_truth=bridge_ground_truth,
             bridge_segmentation_vision=segmentation_vision,
             kinematic_motion=kinematic_motion,
-            bridge_head_angles=bridge_head_angles,
+            fake_motion=fake_motion,
+            fake_perception=fake_perception,
+            fake_localization=fake_localization,
+            use_autoref=use_autoref,
         )
         actions.append(
             LogInfo(msg=f"Starting single Zenoh domain bridge for {num_robots} robot(s) ({zenoh_cfg})"),
@@ -543,10 +577,12 @@ def launch_setup(context):
                 robot_domain,
                 bridge_config_dir,
                 camera_active=camera_active,
-                bridge_ground_truth=bridge_ground_truth,
                 bridge_segmentation_vision=segmentation_vision,
                 kinematic_motion=kinematic_motion,
-                bridge_head_angles=bridge_head_angles,
+                fake_motion=fake_motion,
+                fake_perception=fake_perception,
+                fake_localization=fake_localization,
+                use_autoref=use_autoref,
             )
             actions.append(
                 LogInfo(msg=f"Starting domain bridge for robot{robot_domain} (domain {robot_domain})"),
@@ -644,8 +680,38 @@ def generate_launch_description():
         ),
         DeclareLaunchArgument(
             "domain_bridge",
-            default_value="ros",
-            description="Select domain bridge backend: ros (per-robot ROS domain_bridge) or zenoh (single Rust Zenoh-level bridge)",
+            default_value="zenoh",
+            description="Select domain bridge backend: zenoh (single Rust Zenoh-level bridge, supports actions) or ros (per-robot ROS domain_bridge, topics only)",
+        ),
+        DeclareLaunchArgument(
+            "fake_motion_odom_drift",
+            default_value="0.0",
+            description="Random-walk odometry drift standard deviation when motion:=fake",
+        ),
+        DeclareLaunchArgument(
+            "fake_motion_kick_speed_noise",
+            default_value="0.83",
+            description="Gaussian kick speed noise standard deviation when motion:=fake",
+        ),
+        DeclareLaunchArgument(
+            "fake_motion_kick_angle_noise",
+            default_value="0.118",
+            description="Gaussian kick heading noise standard deviation when motion:=fake",
+        ),
+        DeclareLaunchArgument(
+            "fake_perception_fov_gated",
+            default_value="true",
+            description="Gate fake 3D detections by the robot camera frustum instead of publishing omniscient ground truth",
+        ),
+        DeclareLaunchArgument(
+            "fake_perception_max_range",
+            default_value="0.0",
+            description="Maximum range for fake 3D detections (zero disables the range limit)",
+        ),
+        DeclareLaunchArgument(
+            "fake_perception_noise_stddev",
+            default_value="0.0",
+            description="Standard deviation of additive Gaussian XY noise on fake 3D detections",
         ),
         DeclareLaunchArgument(
             "kinematic_robot_model",
