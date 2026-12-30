@@ -69,6 +69,7 @@ class TeamDataCapsule(AbstractBlackboardCapsule):
 
         # Config
         self.data_timeout: float = float(self._node.get_parameter("team_data_timeout").value)
+        self._data_timeout_ns: int = Duration(seconds=self.data_timeout).nanoseconds
         self.ball_max_covariance: float = float(self._node.get_parameter("ball_max_covariance").value)
 
     @cached_capsule_function
@@ -76,16 +77,22 @@ class TeamDataCapsule(AbstractBlackboardCapsule):
         """Returns the current time of the node, this is its own function so it can be cached during the decision loop."""
         return self._node.get_clock().now()
 
+    @cached_capsule_function
+    def _time_ns(self) -> int:
+        return self.time().nanoseconds
+
     def is_valid(self, data: TeamData) -> bool:
         """
         Checks if a team data message from a given robot is valid.
         Meaning it is not too old and the robot is not penalized.
         """
-        return (
-            self.time() - Time.from_msg(data.header.stamp) < Duration(seconds=self.data_timeout)
-            and self.time().nanoseconds / 1e9 > self.data_timeout  # Handle edge case at simulation start
-            and data.state != TeamData.STATE_PENALIZED
-        )
+        if data.state == TeamData.STATE_PENALIZED:
+            return False
+        now_ns = self._time_ns()
+        if now_ns <= self._data_timeout_ns:  # Handle edge case at simulation start
+            return False
+        stamp = data.header.stamp
+        return now_ns - (stamp.sec * 1_000_000_000 + stamp.nanosec) < self._data_timeout_ns
 
     @cached_capsule_function
     def is_goalie_handling_ball(self) -> bool:

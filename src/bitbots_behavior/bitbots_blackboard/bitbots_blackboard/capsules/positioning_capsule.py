@@ -283,6 +283,7 @@ class PositioningCapsule(AbstractBlackboardCapsule):
             setattr(self._params, param.name, param.type(self.formation_config[param.name]))
 
         self._inner = InnerPositioningCapsule()
+        self._formation_cache: dict[bool, tuple[tuple[float, float, int], list[tuple[str, NDArray[np.float64]]]]] = {}
 
     # Cached capsule functions can not have parameters or side effects,
     # so we have two separate functions for normal and set play formation assignment,
@@ -314,7 +315,6 @@ class PositioningCapsule(AbstractBlackboardCapsule):
             return None
 
         own_id = self._blackboard.gamestate.get_own_id()
-        passive_ids = self._blackboard.team_data.get_id_of_passive_player()
         candidates = []
         for robot_id, pose in self._blackboard.team_data.get_robot_poses(include_own=False).items():
             if robot_id == own_id:
@@ -328,31 +328,38 @@ class PositioningCapsule(AbstractBlackboardCapsule):
             candidates.append((math.hypot(x - robot_x, y - robot_y), robot_id, x, y))
 
         if not candidates:
-            self._node.get_logger().warn(
-                "Waiting for a valid teammate position for passing", throttle_duration_sec=2.0
-            )
+            self._node.get_logger().warn("Waiting for a valid teammate position for passing", throttle_duration_sec=2.0)
             return None
         _, _, x, y = min(candidates)
         return x, y
 
-    def _get_formation_assignment(self, set_play=False) -> dict[int, RobotAssignment]:
+    def _get_formation_assignment(self, set_play: bool = False) -> dict[int, RobotAssignment]:
         ball_pose = self._blackboard.world_model.get_best_ball_point_stamped()
-        ball = np.array([ball_pose.point.x, ball_pose.point.y])
+        ball_x = float(ball_pose.point.x)
+        ball_y = float(ball_pose.point.y)
         robot_poses = self._blackboard.team_data.get_robot_poses()
         passive_robot_ids = self._blackboard.team_data.get_id_of_passive_player()
 
-        formation = self._inner._compute_formation(
-            ball, self._field, len(robot_poses), self._params, opp_set_play=set_play
-        )
-        new_items = list(formation.items())
+        n_players = len(robot_poses)
+        cache_key = (ball_x, ball_y, n_players)
+        cached = self._formation_cache.get(set_play)
+        if cached is not None and cached[0] == cache_key:
+            new_items = cached[1]
+        else:
+            formation = self._inner._compute_formation(
+                (ball_x, ball_y), self._field, n_players, self._params, opp_set_play=set_play
+            )
+            new_items = list(formation.items())
+            self._formation_cache[set_play] = (cache_key, new_items)
+
         ordered_jerseys = sorted(robot_poses.keys())
         old_poses = [robot_poses[j] for j in ordered_jerseys]
         # `_match_assignment` identifies robots by their index into `old_poses`, not by
         # jersey/robot id, so translate every passive robot id we know about into its index
         passive_indices = [ordered_jerseys.index(rid) for rid in passive_robot_ids if rid in ordered_jerseys]
-        pairs = self._inner._match_assignment(ordered_jerseys, old_poses, new_items, ball, passive_indices)
+        pairs = self._inner._match_assignment(ordered_jerseys, old_poses, new_items, (ball_x, ball_y), passive_indices)
         assignment: dict[int, RobotAssignment] = {
-            ordered_jerseys[old_idx]: {"role": role, "goal_pose": new_pose} for old_idx, new_pose, role in pairs
+            ordered_jerseys[old_idx]: {"role": role, "goal_pose": new_pose.copy()} for old_idx, new_pose, role in pairs
         }
         if self.formation_config["pass_test_mode"] and not set_play:
             self._node.get_logger().warn(
@@ -389,46 +396,75 @@ class InnerPositioningCapsule:
     # --------------------------------------------------------------------------- #
 
     @staticmethod
+    def _normalize_2d(vx: float, vy: float, fx: float = 1.0, fy: float = 0.0) -> tuple[float, float]:
+        n = math.hypot(vx, vy)
+        if n > 1e-9:
+            return vx / n, vy / n
+        return fx, fy
+
+    @staticmethod
     def _normalize(v: NDArray[np.float64], fallback: NDArray[np.float64] | None = None) -> NDArray[np.float64]:
+        vx, vy = float(v[0]), float(v[1])
+        n = math.hypot(vx, vy)
+        if n > 1e-9:
+            return np.array([vx / n, vy / n], dtype=np.float64)
         if fallback is None:
-            fallback = np.array([1.0, 0.0])
-        n = np.linalg.norm(v)
-        return v / n if n > 1e-9 else fallback.copy()
+            return np.array([1.0, 0.0], dtype=np.float64)
+        return fallback.copy()
+
+    @staticmethod
+    def _face_2d(fx: float, fy: float, tx: float, ty: float, fallback: float = 0.0) -> float:
+        dx = tx - fx
+        dy = ty - fy
+        return math.atan2(dy, dx) if math.hypot(dx, dy) > 1e-9 else fallback
 
     @staticmethod
     def _face(frm: NDArray[np.float64], to: NDArray[np.float64], fallback: float = 0.0) -> float:
         """Heading (rad) to look from `frm` toward `to`."""
-        d = np.asarray(to) - np.asarray(frm)
-        return float(np.arctan2(d[1], d[0])) if np.linalg.norm(d) > 1e-9 else fallback
+        return InnerPositioningCapsule._face_2d(float(frm[0]), float(frm[1]), float(to[0]), float(to[1]), fallback)
 
     @staticmethod
     def _smoothstep(x: float, lo: float, hi: float) -> float:
         """C1 ramp from 0 (x<=lo) to 1 (x>=hi)."""
         if hi <= lo:
             return float(x >= hi)
-        t = np.clip((x - lo) / (hi - lo), 0.0, 1.0)
-        return float(t * t * (3 - 2 * t))
+        t = (x - lo) / (hi - lo)
+        if t <= 0.0:
+            return 0.0
+        if t >= 1.0:
+            return 1.0
+        return t * t * (3.0 - 2.0 * t)
 
     @staticmethod
     def _wrap_to_pi(angle: float) -> float:
         """Wrap an angle (rad) into the signed range [-pi, pi)."""
-        return float(math.remainder(angle, 2 * math.pi))
+        return math.remainder(angle, math.tau)
 
     @staticmethod
     def _angle_diff(a: float, b: float) -> float:
         """Smallest absolute angle between two headings (rad), in [0, pi]."""
-        return abs(InnerPositioningCapsule._wrap_to_pi(a - b))
+        return abs(math.remainder(a - b, math.tau))
+
+    @staticmethod
+    def _clamp_2d(x: float, y: float, xmin: float, xmax: float, ymin: float, ymax: float) -> tuple[float, float]:
+        return (
+            xmin if x < xmin else (xmax if x > xmax else x),
+            ymin if y < ymin else (ymax if y > ymax else y),
+        )
 
     @staticmethod
     def _clamp_field(p: NDArray[np.float64], fld: Field, margin: float | None = None) -> NDArray[np.float64]:
         """Clamp a point to the playable rectangle (continuous / C0)."""
         m = fld.margin if margin is None else margin
-        return np.array(
-            [
-                np.clip(p[0], -fld.length / 2 + m, fld.length / 2 - m),
-                np.clip(p[1], -fld.width / 2 + m, fld.width / 2 - m),
-            ]
+        x, y = InnerPositioningCapsule._clamp_2d(
+            float(p[0]),
+            float(p[1]),
+            -fld.length / 2.0 + m,
+            fld.length / 2.0 - m,
+            -fld.width / 2.0 + m,
+            fld.width / 2.0 - m,
         )
+        return np.array([x, y], dtype=np.float64)
 
     # --------------------------------------------------------------------------- #
     #  Role allocation
@@ -437,7 +473,7 @@ class InnerPositioningCapsule:
     @staticmethod
     def _allocate_roles(
         n: int,
-        ball: NDArray[np.float64] | None = None,
+        ball: NDArray[np.float64] | tuple[float, float] | None = None,
         field: Field | None = None,
         include_supporter: bool = True,
     ) -> list[Role]:
@@ -462,7 +498,7 @@ class InnerPositioningCapsule:
         n_def += max(n - 4, 0)  # everyone past 4 is another defender
 
         if has_support and n < 5 and ball is not None and field is not None:
-            own_third = -field.length / 2 + field.length / 3.0
+            own_third = -field.length / 2.0 + field.length / 3.0
             if ball[0] < own_third:
                 has_support, n_def = False, n_def + 1
 
@@ -483,6 +519,149 @@ class InnerPositioningCapsule:
     # --------------------------------------------------------------------------- #
     #  Separation / kick-lane clearance
     # --------------------------------------------------------------------------- #
+
+    @staticmethod
+    def _clear_ball_xy(
+        xs: list[float],
+        ys: list[float],
+        bx: float,
+        by: float,
+        radius: float,
+        xmin: float,
+        xmax: float,
+        ymin: float,
+        ymax: float,
+    ) -> None:
+        radius_sq = radius * radius
+        for i in range(len(xs)):
+            dx = xs[i] - bx
+            dy = ys[i] - by
+            d2 = dx * dx + dy * dy
+            if d2 < radius_sq:
+                dist = math.sqrt(d2)
+                if dist > 1e-9:
+                    ux, uy = dx / dist, dy / dist
+                else:
+                    ux, uy = -1.0, 0.0
+                nx = bx + radius * ux
+                ny = by + radius * uy
+                xs[i] = xmin if nx < xmin else (xmax if nx > xmax else nx)
+                ys[i] = ymin if ny < ymin else (ymax if ny > ymax else ny)
+
+    def _separate_xy(
+        self,
+        names: list[Role],
+        xs: list[float],
+        ys: list[float],
+        field: Field,
+        params: Params,
+        ball_xy: tuple[float, float] | None = None,
+        aim_xy: tuple[float, float] | None = None,
+        clear_radius: float | None = None,
+    ) -> None:
+        k = len(names)
+        fixed = [r == Role.STRIKER for r in names]
+        sep = params.min_separation
+        sep_sq = sep * sep
+        xmin = -field.length / 2.0 + field.margin
+        xmax = field.length / 2.0 - field.margin
+        ymin = -field.width / 2.0 + field.margin
+        ymax = field.width / 2.0 - field.margin
+
+        # model the kick corridor as a row of fixed repulsors along the aim, each with
+        # keep-out radius kick_clearance: radial pushes are smooth (no side-flip teleport)
+        lane_pts: list[tuple[float, float]] = []
+        px = py = 0.0
+        kc = params.kick_clearance
+        kc_sq = kc * kc
+        if aim_xy is not None and ball_xy is not None:
+            ax, ay = aim_xy
+            bx, by = ball_xy
+            px, py = -ay, ax
+            step = max(kc * 0.7, 0.3)
+            limit = params.kick_range + 1e-9
+            m = 1
+            while True:
+                s = step * m
+                if s >= limit:
+                    break
+                lane_pts.append((bx + s * ax, by + s * ay))
+                m += 1
+
+        do_clear = clear_radius is not None and ball_xy is not None
+        for _ in range(params.separation_iterations):
+            # enforce set-play clearance first so this iteration's pairwise pass gets the
+            # last word - otherwise robots bunched by the clearance push in the final
+            # iteration would have no chance to be re-separated
+            if do_clear:
+                assert clear_radius is not None and ball_xy is not None
+                self._clear_ball_xy(xs, ys, ball_xy[0], ball_xy[1], clear_radius, xmin, xmax, ymin, ymax)
+            dx_acc = [0.0] * k
+            dy_acc = [0.0] * k
+            for i in range(k):
+                xi, yi = xs[i], ys[i]
+                fi = fixed[i]
+                for j in range(i + 1, k):
+                    dx = xi - xs[j]
+                    dy = yi - ys[j]
+                    d2 = dx * dx + dy * dy
+                    if d2 < sep_sq:
+                        dist = math.sqrt(d2)
+                        overlap = sep - dist
+                        if overlap <= 0.0:
+                            continue
+                        if dist > 1e-9:
+                            ux, uy = dx / dist, dy / dist
+                        else:
+                            ux, uy = 0.0, 1.0
+                        fj = fixed[j]
+                        if fi and fj:
+                            continue
+                        if fi:
+                            dx_acc[j] -= overlap * ux
+                            dy_acc[j] -= overlap * uy
+                        elif fj:
+                            dx_acc[i] += overlap * ux
+                            dy_acc[i] += overlap * uy
+                        else:
+                            half = 0.5 * overlap
+                            dx_acc[i] += half * ux
+                            dy_acc[i] += half * uy
+                            dx_acc[j] -= half * ux
+                            dy_acc[j] -= half * uy
+            # push teammates out of the kick corridor in front of the ball
+            if lane_pts:
+                for i in range(k):
+                    if fixed[i]:
+                        continue
+                    xi, yi = xs[i], ys[i]
+                    for lx, ly in lane_pts:
+                        dx = xi - lx
+                        dy = yi - ly
+                        d2 = dx * dx + dy * dy
+                        if d2 < kc_sq:
+                            dist = math.sqrt(d2)
+                            overlap = kc - dist
+                            if overlap <= 0.0:
+                                continue
+                            if dist > 1e-9:
+                                ux, uy = dx / dist, dy / dist
+                            else:
+                                ux, uy = px, py  # exactly on the line -> step sideways
+                            dx_acc[i] += overlap * ux
+                            dy_acc[i] += overlap * uy
+            for i in range(k):
+                if fixed[i]:
+                    continue
+                nx = xs[i] + dx_acc[i]
+                ny = ys[i] + dy_acc[i]
+                xs[i] = xmin if nx < xmin else (xmax if nx > xmax else nx)
+                ys[i] = ymin if ny < ymin else (ymax if ny > ymax else ny)
+        # hard guarantee: the set-play clearance is a referee-enforced rule, so it always
+        # wins in the end, even though separation gets the last word during the loop above
+        if do_clear:
+            assert clear_radius is not None and ball_xy is not None
+            self._clear_ball_xy(xs, ys, ball_xy[0], ball_xy[1], clear_radius, xmin, xmax, ymin, ymax)
 
     def _separate(
         self,
@@ -506,71 +685,29 @@ class InnerPositioningCapsule:
         can re-separate robots that the clearance push just bunched together. A
         final clearance pass after the loop is the hard guarantee (it's a
         referee-enforced rule), even though separation wins within the loop."""
-        fixed = {Role.STRIKER}
         names = list(positions.keys())
-        sep = params.min_separation
-        # model the kick corridor as a row of fixed repulsors along the aim, each with
-        # keep-out radius kick_clearance: radial pushes are smooth (no side-flip teleport)
-        lane_pts, perp = [], None
-        if aim is not None and ball is not None:
-            perp = np.array([-aim[1], aim[0]])
-            step = max(params.kick_clearance * 0.7, 0.3)
-            lane_pts = [np.asarray(ball) + s * aim for s in np.arange(step, params.kick_range + 1e-9, step)]
-        for _ in range(params.separation_iterations):
-            # enforce set-play clearance first so this iteration's pairwise pass gets the
-            # last word - otherwise robots bunched by the clearance push in the final
-            # iteration would have no chance to be re-separated
-            if clear_radius is not None and ball is not None:
-                self._clear_ball(positions, ball, clear_radius, field)
-            disp = {n: np.zeros(2) for n in names}
-            for i in range(len(names)):
-                for j in range(i + 1, len(names)):
-                    a, b = names[i], names[j]
-                    diff = positions[a] - positions[b]
-                    dist = np.linalg.norm(diff)
-                    if dist < sep:
-                        dirv = self._normalize(diff, np.array([0.0, 1.0]))
-                        overlap = sep - dist
-                        a_fixed, b_fixed = a in fixed, b in fixed
-                        if a_fixed and b_fixed:
-                            continue
-                        if a_fixed:
-                            disp[b] -= overlap * dirv
-                        elif b_fixed:
-                            disp[a] += overlap * dirv
-                        else:
-                            disp[a] += 0.5 * overlap * dirv
-                            disp[b] -= 0.5 * overlap * dirv
-            # push teammates out of the kick corridor in front of the ball
-            for n in names:
-                if n in fixed:
-                    continue
-                for lp in lane_pts:
-                    diff = positions[n] - lp
-                    dist = np.linalg.norm(diff)
-                    if dist < params.kick_clearance:
-                        dirv = self._normalize(diff, perp)  # exactly on the line -> step sideways
-                        disp[n] += (params.kick_clearance - dist) * dirv
-            for n in names:
-                if n in fixed:
-                    continue
-                positions[n] = self._clamp_field(positions[n] + disp[n], field)
-        # hard guarantee: the set-play clearance is a referee-enforced rule, so it always
-        # wins in the end, even though separation gets the last word during the loop above
-        if clear_radius is not None and ball is not None:
-            self._clear_ball(positions, ball, clear_radius, field)
+        xs = [float(positions[r][0]) for r in names]
+        ys = [float(positions[r][1]) for r in names]
+        ball_xy = (float(ball[0]), float(ball[1])) if ball is not None else None
+        aim_xy = (float(aim[0]), float(aim[1])) if aim is not None else None
+        self._separate_xy(names, xs, ys, field, params, ball_xy, aim_xy, clear_radius)
+        for i, r in enumerate(names):
+            positions[r] = np.array([xs[i], ys[i]], dtype=np.float64)
 
     def _clear_ball(
         self, positions: dict[Role, NDArray[np.float64]], ball: NDArray[np.float64], radius: float, field: Field
     ) -> None:
         """Push all robots to at least `radius` distance from `ball` (in-place)."""
-        ball = np.asarray(ball)
-        for name in positions:
-            diff = positions[name] - ball
-            dist = np.linalg.norm(diff)
-            if dist < radius:
-                dirv = self._normalize(diff, fallback=np.array([-1.0, 0.0]))
-                positions[name] = self._clamp_field(ball + radius * dirv, field)
+        names = list(positions.keys())
+        xs = [float(positions[r][0]) for r in names]
+        ys = [float(positions[r][1]) for r in names]
+        xmin = -field.length / 2.0 + field.margin
+        xmax = field.length / 2.0 - field.margin
+        ymin = -field.width / 2.0 + field.margin
+        ymax = field.width / 2.0 - field.margin
+        self._clear_ball_xy(xs, ys, float(ball[0]), float(ball[1]), radius, xmin, xmax, ymin, ymax)
+        for i, r in enumerate(names):
+            positions[r] = np.array([xs[i], ys[i]], dtype=np.float64)
 
     # --------------------------------------------------------------------------- #
     #  Assignment
@@ -604,30 +741,41 @@ class InnerPositioningCapsule:
         """
         assert len(passive_indices) <= len(new_items), "more passive robots reported than robots to assign"
         assert len(player_ids) == len(old_poses), "player_ids must be aligned with old_poses"
-        old_poses = [np.asarray(p) for p in old_poses]
-        ball = np.asarray(ball)
+        bx, by = float(ball[0]), float(ball[1])
         n = len(old_poses)
         # striker target -> chosen from the robots nearest the ball
         s_j = next(j for j, (r, _) in enumerate(new_items) if r == Role.STRIKER)
         # distance of every robot to the ball
-        ball_dists = [float(np.linalg.norm(old_poses[i][:2] - ball)) for i in range(n)]
+        ball_dists = [math.hypot(float(old_poses[i][0]) - bx, float(old_poses[i][1]) - by) for i in range(n)]
         # exclude passive robots from the striker choice, unless every robot is passive
-        eligible = [i for i in range(n) if i not in passive_indices] or list(range(n))
+        passive_set = set(passive_indices)
+        eligible = [i for i in range(n) if i not in passive_set] or list(range(n))
         # treat every eligible robot within the deadband of the closest one as equally
         # close to the ball, then take the lowest player number as a deterministic
         # tie-break so both robots agree on who becomes striker
         closest_dist = min(ball_dists[i] for i in eligible)
-        group = [i for i in eligible if ball_dists[i] <= closest_dist + striker_deadband]
+        threshold = closest_dist + striker_deadband
+        group = [i for i in eligible if ball_dists[i] <= threshold]
         s_i = min(group, key=lambda i: player_ids[i])
         pairs = [(s_i, new_items[s_j][1], new_items[s_j][0])]
         rem_i = [i for i in range(n) if i != s_i]
         rem_j = [j for j in range(len(new_items)) if j != s_j]
-        if rem_i:
-            cost = np.empty((len(rem_i), len(rem_j)))
-            for a, i in enumerate(rem_i):
-                for b, j in enumerate(rem_j):
-                    op, npose = old_poses[i], new_items[j][1]
-                    cost[a, b] = np.linalg.norm(op[:2] - npose[:2]) + angle_w * self._angle_diff(op[2], npose[2])
+        if len(rem_i) == 1 and len(rem_j) == 1:
+            pairs.append((rem_i[0], new_items[rem_j[0]][1], new_items[rem_j[0]][0]))
+        elif rem_i:
+            n_rem_i = len(rem_i)
+            n_rem_j = len(rem_j)
+            cost = np.empty((n_rem_i, n_rem_j))
+            old_xyth = [(float(old_poses[i][0]), float(old_poses[i][1]), float(old_poses[i][2])) for i in rem_i]
+            new_xyth = [
+                (float(new_items[j][1][0]), float(new_items[j][1][1]), float(new_items[j][1][2])) for j in rem_j
+            ]
+            tau = math.tau
+            for a in range(n_rem_i):
+                ox, oy, oth = old_xyth[a]
+                for b in range(n_rem_j):
+                    nx, ny, nth = new_xyth[b]
+                    cost[a, b] = math.hypot(ox - nx, oy - ny) + angle_w * abs(math.remainder(oth - nth, tau))
             ri, ci = linear_sum_assignment(cost)
             for a, b in zip(ri, ci):
                 i, j = rem_i[a], rem_j[b]
@@ -654,114 +802,155 @@ class InnerPositioningCapsule:
         xyzw order (ROS/tf convention). Internally, transforms3d uses wxyz order;
         `bitbots_utils.transforms` handles the conversion.
         """
-        b = np.asarray(ball)
-        goal = np.array([-field.length / 2.0, 0.0])
-        opp = np.array([+field.length / 2.0, 0.0])
+        bx, by = float(ball[0]), float(ball[1])
+        half_len = field.length / 2.0
+        half_wid = field.width / 2.0
+        xmin = -half_len + field.margin
+        xmax = half_len - field.margin
+        ymin = -half_wid + field.margin
+        ymax = half_wid - field.margin
 
-        d = float(np.linalg.norm(b - goal))
-        to_ball = self._normalize(b - goal)  # our-goal -> ball
-        perp = np.array([-to_ball[1], to_ball[0]])
+        gx = -half_len
+        ox = half_len
+
+        dx_gb = bx - gx
+        d = math.hypot(dx_gb, by)
+        to_ball_x, to_ball_y = (dx_gb / d, by / d) if d > 1e-9 else (1.0, 0.0)  # our-goal -> ball
+        perp_x, perp_y = -to_ball_y, to_ball_x
 
         roles = self._allocate_roles(
-            n_players, b, field, include_supporter=params.include_supporter and not opp_set_play
+            n_players, (bx, by), field, include_supporter=params.include_supporter and not opp_set_play
         )
-        out = {}
-        head = {}  # role -> heading (rad); filled lazily, completed after separation
-        kick_aim = None  # striker's kick direction; used to clear the kick lane
+        out_roles: list[Role] = []
+        xs: list[float] = []
+        ys: list[float] = []
+        head: dict[Role, float] = {}  # role -> heading (rad); filled lazily, completed after separation
+        kick_aim: tuple[float, float] | None = None  # striker's kick direction; used to clear the kick lane
 
         # --- striker: stands behind the ball opposite the smoothly-chosen kick aim --- #
         if Role.STRIKER in roles:
             if opp_set_play:
                 # park at the clearance boundary on the goal side, facing the ball
-                dir_to_goal = self._normalize(goal - b, fallback=np.array([-1.0, 0.0]))
-                out[Role.STRIKER] = self._clamp_field(b + params.opponent_set_play_clearance * dir_to_goal, field)
+                dgx, dgy = self._normalize_2d(gx - bx, -by, -1.0, 0.0)
+                sx, sy = self._clamp_2d(
+                    bx + params.opponent_set_play_clearance * dgx,
+                    by + params.opponent_set_play_clearance * dgy,
+                    xmin,
+                    xmax,
+                    ymin,
+                    ymax,
+                )
                 # heading will be computed in the orientation pass (face ball)
             else:
-                h = max(field.goal_width / 2 - params.striker_post_margin, 0.0)  # safe half-mouth
+                h = max(field.goal_width / 2.0 - params.striker_post_margin, 0.0)  # safe half-mouth
                 # aim at the goal, target clamped into the safe mouth: this gives a straight
                 # (+x) shot whenever the ball is aligned within the posts, angled otherwise
-                target = np.array([opp[0], np.clip(b[1], -h, h)])
-                aim_goal = self._normalize(target - b)
+                ty = -h if by < -h else (h if by > h else by)
+                agx, agy = self._normalize_2d(ox - bx, ty - by)
                 # fallback: play back toward our side (field centre)
-                aim_back = self._normalize(np.array([0.0, 0.0]) - b, fallback=np.array([-1.0, 0.0]))
+                abx, aby = self._normalize_2d(-bx, -by, -1.0, 0.0)
                 # blend to back-pass only when close to the opp goal AND not aligned
                 near_goal = self._smoothstep(
-                    b[0], opp[0] - params.striker_back_distance - 1.0, opp[0] - params.striker_back_distance
+                    bx, ox - params.striker_back_distance - 1.0, ox - params.striker_back_distance
                 )
-                not_aligned = self._smoothstep(abs(b[1]), h, h + 1.0)
+                not_aligned = self._smoothstep(abs(by), h, h + 1.0)
                 w_back = near_goal * not_aligned
                 # rotate the aim around the ball at constant angular rate (shortest path) so
                 # the striker swings smoothly rather than whipping when the two aims oppose
-                a0 = np.arctan2(aim_goal[1], aim_goal[0])
-                a1 = np.arctan2(aim_back[1], aim_back[0])
-                da = self._wrap_to_pi(a1 - a0)  # shortest signed turn
+                a0 = math.atan2(agy, agx)
+                a1 = math.atan2(aby, abx)
+                da = math.remainder(a1 - a0, math.tau)  # shortest signed turn
                 ang = a0 + w_back * da
-                aim = np.array([np.cos(ang), np.sin(ang)])
-                out[Role.STRIKER] = b - params.striker_kick_offset * aim
+                aim_x, aim_y = math.cos(ang), math.sin(ang)
+                sx = bx - params.striker_kick_offset * aim_x
+                sy = by - params.striker_kick_offset * aim_y
                 head[Role.STRIKER] = ang  # striker faces where it kicks
-                kick_aim = aim
+                kick_aim = (aim_x, aim_y)
+            out_roles.append(Role.STRIKER)
+            xs.append(sx)
+            ys.append(sy)
 
         # --- goalie: on the ball->goal axis, hugging the goal, clamped to the mouth -- #
         if Role.GOALIE in roles:
-            g = goal + params.goalie_forward_distance * to_ball
-            g = np.array(
-                [
-                    np.clip(g[0], -field.length / 2 + 0.05, -field.length / 2 + params.goalie_forward_distance),
-                    np.clip(g[1], -field.goal_width / 2, field.goal_width / 2),
-                ]
-            )
-            out[Role.GOALIE] = g
+            g_x = gx + params.goalie_forward_distance * to_ball_x
+            g_y = params.goalie_forward_distance * to_ball_y
+            g_xmin = -half_len + 0.05
+            g_xmax = -half_len + params.goalie_forward_distance
+            half_gw = field.goal_width / 2.0
+            g_x = g_xmin if g_x < g_xmin else (g_xmax if g_x > g_xmax else g_x)
+            g_y = -half_gw if g_y < -half_gw else (half_gw if g_y > half_gw else g_y)
+            out_roles.append(Role.GOALIE)
+            xs.append(g_x)
+            ys.append(g_y)
 
         # --- defenders: anchor on axis at push-up depth, spread along perp ---------- #
         defender_roles = [r for r in roles if r.startswith(Role.DEFENDER + "_")]
         m = len(defender_roles)
         if m > 0:
-            depth = np.clip(
-                params.relative_defender_depth * d + params.defender_depth_bias,  # push up + fwd/back bias
-                params.defender_min_depth,
-                params.defender_max_depth,
-            )
+            depth = params.relative_defender_depth * d + params.defender_depth_bias  # push up + fwd/back bias
+            if depth < params.defender_min_depth:
+                depth = params.defender_min_depth
+            elif depth > params.defender_max_depth:
+                depth = params.defender_max_depth
             depth = min(depth, max(d - params.standoff, 0.0))  # stay goal-side of the ball
             # Stay ahead of the goalie
             depth = max(depth, params.goalie_forward_distance + params.defender_to_goalie_depth)
-            anchor = goal + depth * to_ball
+            anchor_x = gx + depth * to_ball_x
+            anchor_y = depth * to_ball_y
             if m == 1:
                 # a single defender: shade to the centre side so it doesn't sit on the
                 # striker<->goalie line (otherwise all three are collinear)
-                side_dir = -1.0 if b[1] >= 0 else 1.0
+                side_dir = -1.0 if by >= 0.0 else 1.0
                 offsets = [params.solo_defender_side_gap * side_dir]
             else:
                 # tighten the defender line as the ball nears our goal: full `gap` at the
                 # centre circle (and beyond), shrinking smoothly to `gap_close` at the goal
-                t = self._smoothstep(d, 0.0, field.length / 2.0)
+                t = self._smoothstep(d, 0.0, half_len)
                 gap = params.defender_side_gap_close + t * (params.defender_side_gap - params.defender_side_gap_close)
                 offsets = [(k - (m - 1) / 2.0) * gap for k in range(m)]
             for r, off in zip(defender_roles, offsets, strict=True):
-                out[r] = self._clamp_field(anchor + off * perp, field)
+                rx, ry = self._clamp_2d(anchor_x + off * perp_x, anchor_y + off * perp_y, xmin, xmax, ymin, ymax)
+                out_roles.append(r)
+                xs.append(rx)
+                ys.append(ry)
 
         # --- supporter: slightly in front of the ball, kept inside the field -------- #
         if Role.SUPPORTER in roles:
             # always sit to the centre side of the ball; hard swap so it is never
             # directly in front of the striker, even when the ball is on the centre line
-            side_dir = -1.0 if b[1] >= 0 else 1.0  # points toward y=0 (default: centre-ward)
-            sup = b + np.array([params.supporter_forward_offset, params.supporter_side * side_dir])
-            sup[0] = min(sup[0], field.length * params.relative_supporter_max_x)  # don't drift into the opponent corner
-            out[Role.SUPPORTER] = self._clamp_field(sup, field)
+            side_dir = -1.0 if by >= 0.0 else 1.0  # points toward y=0 (default: centre-ward)
+            sup_x = min(bx + params.supporter_forward_offset, field.length * params.relative_supporter_max_x)
+            sup_y = by + params.supporter_side * side_dir
+            sup_x, sup_y = self._clamp_2d(sup_x, sup_y, xmin, xmax, ymin, ymax)
+            out_roles.append(Role.SUPPORTER)
+            xs.append(sup_x)
+            ys.append(sup_y)
 
         # --- min-separation repulsion + kick-lane clearance + set-play clearance -- #
-        self._separate(
-            out, field, params, b, kick_aim, clear_radius=params.opponent_set_play_clearance if opp_set_play else None
+        self._separate_xy(
+            out_roles,
+            xs,
+            ys,
+            field,
+            params,
+            (bx, by),
+            kick_aim,
+            clear_radius=params.opponent_set_play_clearance if opp_set_play else None,
         )
 
         # --- orientations (computed from the final positions) --------------------- #
-        for role, p in out.items():
-            if role in head:
-                continue  # striker already set (faces its kick aim)
-            if role == Role.SUPPORTER:
-                # face the bisector of (toward ball, toward opp goal): "watch both"
-                bis = self._normalize(b - p) + self._normalize(opp - p)
-                head[role] = self._face(np.zeros(2), bis, fallback=self._face(p, opp))
-            else:
-                head[role] = self._face(p, b)  # goalie, defenders (and the striker if opp_set_play) face the ball
+        result: dict[str, NDArray[np.float64]] = {}
+        for i, role in enumerate(out_roles):
+            px_i, py_i = xs[i], ys[i]
+            yaw = head.get(role)
+            if yaw is None:
+                if role == Role.SUPPORTER:
+                    # face the bisector of (toward ball, toward opp goal): "watch both"
+                    b1x, b1y = self._normalize_2d(bx - px_i, by - py_i)
+                    b2x, b2y = self._normalize_2d(ox - px_i, -py_i)
+                    yaw = self._face_2d(0.0, 0.0, b1x + b2x, b1y + b2y, fallback=self._face_2d(px_i, py_i, ox, 0.0))
+                else:
+                    yaw = self._face_2d(px_i, py_i, bx, by)  # goalie, defenders (and the striker if opp_set_play)
+            result[role] = np.array([px_i, py_i, yaw], dtype=np.float64)
 
-        return {role: np.array([p[0], p[1], head[role]]) for role, p in out.items()}
+        return result
