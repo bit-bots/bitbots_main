@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 use zenoh::liveliness::LivelinessToken;
@@ -41,6 +42,7 @@ struct ServiceKey {
 
 enum TopicForwarder {
     /// Direct callback-driven volatile subscriber (zero Tokio task hops or channels).
+    #[allow(dead_code)]
     VolatileCallback(Subscriber<()>),
     /// Async task for TRANSIENT_LOCAL advanced pub/sub with history recovery.
     TransientLocalTask(JoinHandle<()>),
@@ -153,11 +155,24 @@ impl ZenohDomainBridge {
     }
 
     pub async fn run(&mut self, dump_liveliness: bool) -> Result<()> {
-        let liveliness_sub = self
+        // Use a non-blocking callback into an unbounded Tokio channel instead of Zenoh's
+        // bounded default FifoChannel. Declaring mirrored tokens inside the consumer loop
+        // emits new `@ros2_lv/**` events back to our own subscriber; a bounded channel
+        // self-deadlocks once >256 tokens arrive in a startup burst (e.g. 7v7 in-process fakers).
+        let (lv_tx, mut lv_rx) = mpsc::unbounded_channel::<(SampleKind, String)>();
+        let own_zid_segment = format!("/{}/", self.zid);
+        let _liveliness_sub = self
             .session
             .liveliness()
             .declare_subscriber("@ros2_lv/**")
             .history(true)
+            .callback(move |sample| {
+                let ke = sample.key_expr().as_str();
+                if ke.contains(&own_zid_segment) {
+                    return;
+                }
+                let _ = lv_tx.send((sample.kind(), ke.to_string()));
+            })
             .await
             .map_err(|e| anyhow::anyhow!("Failed to subscribe to @ros2_lv/**: {e}"))?;
 
@@ -169,19 +184,18 @@ impl ZenohDomainBridge {
                     info!("Received Ctrl-C, shutting down Zenoh domain bridge");
                     break;
                 }
-                res = liveliness_sub.recv_async() => {
+                res = lv_rx.recv() => {
                     match res {
-                        Ok(sample) => {
-                            let ke = sample.key_expr().as_str().to_string();
+                        Some((kind, ke)) => {
                             if dump_liveliness {
-                                info!("[liveliness {:?}] {ke}", sample.kind());
+                                info!("[liveliness {:?}] {ke}", kind);
                             }
-                            if let Err(err) = self.handle_liveliness_sample(sample.kind(), &ke).await {
+                            if let Err(err) = self.handle_liveliness_sample(kind, &ke).await {
                                 warn!("Error handling liveliness token '{ke}': {err:#}");
                             }
                         }
-                        Err(err) => {
-                            warn!("Liveliness subscriber closed: {err}");
+                        None => {
+                            warn!("Liveliness channel closed");
                             break;
                         }
                     }
