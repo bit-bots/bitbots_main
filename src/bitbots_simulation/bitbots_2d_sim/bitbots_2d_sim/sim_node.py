@@ -578,12 +578,20 @@ class Sim2DNode(Node):
 
         if self.fakers is not None and self.fakers.motion_fakers:
             with self._lock:
-                motion_robot_poses = [_robot_to_pose(robot) for robot in self.world.robots]
-            self.fakers.step_motion(step_ns, self._time_msg, motion_robot_poses)
+                motion_poses_xyzyaw = [(r.x, r.y, r.z, r.yaw) for r in self.world.robots]
+            self.fakers.step_motion_planar(step_ns, self._time_msg, motion_poses_xyzyaw)
 
         if step_count % GROUND_TRUTH_DIVIDER == 0:
+            pub_gt_robots = self._gt_robots_pub.get_subscription_count() > 0
+            pub_gt_ball = self._gt_ball_pub.get_subscription_count() > 0
+            robot_gt_sub = [pub.get_subscription_count() > 0 for pub in self._robot_gt_pubs]
+            robot_cam_sub = [pub.get_subscription_count() > 0 for pub in self._robot_cam_info_pubs]
+            need_pose_msgs = pub_gt_robots or any(robot_gt_sub)
+            pub_markers = self._markers_pub is not None and self._markers_pub.get_subscription_count() > 0
+
             with self._lock:
-                robot_poses = [_robot_to_pose(robot) for robot in self.world.robots]
+                poses_xyzyaw = [(r.x, r.y, r.z, r.yaw) for r in self.world.robots]
+                robot_poses = [_robot_to_pose(robot) for robot in self.world.robots] if need_pose_msgs else []
                 ball_x, ball_y, ball_z = self.world.ball.x, self.world.ball.y, self.world.ball.z
                 ball_vx, ball_vy = self.world.ball.vx, self.world.ball.vy
                 if self._markers_pub is not None:
@@ -592,63 +600,72 @@ class Sim2DNode(Node):
                         or abs(self._ball_trail[-1][0] - ball_x) + abs(self._ball_trail[-1][1] - ball_y) > 0.01
                     ):
                         self._ball_trail.append((ball_x, ball_y))
-                    robots_snapshot = [
-                        Robot2D(
-                            index=r.index,
-                            x=r.x,
-                            y=r.y,
-                            yaw=r.yaw,
-                            z=r.z,
-                            head_yaw=r.head_yaw,
-                            head_pitch=r.head_pitch,
-                            team_color=r.team_color,
-                            bot_id=r.bot_id,
-                            is_goalie=r.is_goalie,
-                        )
-                        for r in self.world.robots
-                    ]
-                    trail_snapshot = list(self._ball_trail)
+                    robots_snapshot = (
+                        [
+                            Robot2D(
+                                index=r.index,
+                                x=r.x,
+                                y=r.y,
+                                yaw=r.yaw,
+                                z=r.z,
+                                head_yaw=r.head_yaw,
+                                head_pitch=r.head_pitch,
+                                team_color=r.team_color,
+                                bot_id=r.bot_id,
+                                is_goalie=r.is_goalie,
+                            )
+                            for r in self.world.robots
+                        ]
+                        if pub_markers
+                        else []
+                    )
+                    trail_snapshot = list(self._ball_trail) if pub_markers else []
                 else:
                     robots_snapshot = []
                     trail_snapshot = []
 
-            robots_msg = PoseArray()
-            robots_msg.header.stamp = self._time_msg
-            robots_msg.header.frame_id = "world"
-            robots_msg.poses = robot_poses
-            self._gt_robots_pub.publish(robots_msg)
+            if pub_gt_robots:
+                robots_msg = PoseArray()
+                robots_msg.header.stamp = self._time_msg
+                robots_msg.header.frame_id = "world"
+                robots_msg.poses = robot_poses
+                self._gt_robots_pub.publish(robots_msg)
 
-            ball_msg = PoseStamped()
-            ball_msg.header.stamp = self._time_msg
-            ball_msg.header.frame_id = "world"
-            ball_msg.pose.position.x = ball_x
-            ball_msg.pose.position.y = ball_y
-            ball_msg.pose.position.z = ball_z
-            ball_msg.pose.orientation.w = 1.0
-            self._gt_ball_pub.publish(ball_msg)
+            if pub_gt_ball:
+                ball_msg = PoseStamped()
+                ball_msg.header.stamp = self._time_msg
+                ball_msg.header.frame_id = "world"
+                ball_msg.pose.position.x = ball_x
+                ball_msg.pose.position.y = ball_y
+                ball_msg.pose.position.z = ball_z
+                ball_msg.pose.orientation.w = 1.0
+                self._gt_ball_pub.publish(ball_msg)
 
-            self._cam_info_template.header.stamp = self._time_msg
-            for idx, pose in enumerate(robot_poses):
-                gt_msg = PoseStamped()
-                gt_msg.header.stamp = self._time_msg
-                gt_msg.header.frame_id = "world"
-                gt_msg.pose = pose
-                self._robot_gt_pubs[idx].publish(gt_msg)
-                self._robot_cam_info_pubs[idx].publish(self._cam_info_template)
+            if any(robot_gt_sub) or any(robot_cam_sub):
+                self._cam_info_template.header.stamp = self._time_msg
+                for idx in range(len(poses_xyzyaw)):
+                    if robot_gt_sub[idx]:
+                        gt_msg = PoseStamped()
+                        gt_msg.header.stamp = self._time_msg
+                        gt_msg.header.frame_id = "world"
+                        gt_msg.pose = robot_poses[idx]
+                        self._robot_gt_pubs[idx].publish(gt_msg)
+                    if robot_cam_sub[idx]:
+                        self._robot_cam_info_pubs[idx].publish(self._cam_info_template)
 
             if self.fakers is not None:
                 first_half = (
                     bool(self._last_autoref_snapshot.first_half) if self._last_autoref_snapshot is not None else None
                 )
-                self.fakers.step_perception_and_localization(
+                self.fakers.step_perception_and_localization_planar(
                     step_ns,
                     self._time_msg,
-                    robot_poses,
-                    ball_msg.pose,
+                    poses_xyzyaw,
+                    (ball_x, ball_y, ball_z),
                     first_half=first_half,
                 )
 
-            if self._markers_pub is not None:
+            if pub_markers and self._markers_pub is not None:
                 markers = build_dynamic_markers(
                     robots_snapshot,
                     self.world.robot_radius,

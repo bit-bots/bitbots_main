@@ -17,7 +17,6 @@ from builtin_interfaces.msg import Time as TimeMsg
 from game_controller_hsl_interfaces.msg import GameState
 from geometry_msgs.msg import (
     Pose,
-    PoseStamped,
     PoseWithCovarianceStamped,
     TransformStamped,
     Twist,
@@ -33,12 +32,14 @@ from soccer_vision_3d_msgs.msg import BallArray, RobotArray
 from std_msgs.msg import Bool
 from tf2_msgs.msg import TFMessage
 from transforms3d.euler import euler2quat
-from transforms3d.quaternions import quat2mat
 
 from bitbots_msgs.action import Kick, LookAt, PlayAnimation
 from bitbots_msgs.msg import HeadMode, RobotControlState
 from bitbots_mujoco_sim.field_publisher import load_field_map_msg
-from bitbots_mujoco_sim.localization_faker import compute_map_to_odom, pose_with_covariance_msg
+from bitbots_mujoco_sim.localization_faker import (
+    compute_map_pose_from_xy_yaw,
+    compute_map_to_odom_from_tuples,
+)
 from bitbots_mujoco_sim.motion_faker import (
     DEFAULT_BASE_HEIGHT,
     DEFAULT_KICK_ANGLE_NOISE_STDDEV,
@@ -63,7 +64,7 @@ from bitbots_mujoco_sim.motion_faker import (
     _ActiveKick,
     _ActiveLookAt,
     clamp_cmd_vel,
-    compute_camera_optical_transform,
+    compute_camera_optical_transform_and_rot,
     compute_head_target_for_point,
     compute_kick_approach_and_impulse,
     compute_relative_odom_pose,
@@ -72,7 +73,11 @@ from bitbots_mujoco_sim.motion_faker import (
     wrap_angle,
     yaw_from_quaternion,
 )
-from bitbots_mujoco_sim.perception_faker import build_fake_balls_msg, build_fake_robots_msg
+from bitbots_mujoco_sim.perception_faker import (
+    PrecomputedRobotPoses,
+    build_fake_balls_msg_from_arrays,
+    build_fake_robots_msg_precomputed,
+)
 
 
 @dataclass(frozen=True)
@@ -225,8 +230,7 @@ def build_fakers_config_from_node(
 
 def optical_from_base_from_head_angles(head_yaw: float, head_pitch: float) -> tuple[np.ndarray, np.ndarray]:
     """Return (trans, rot_3x3) mapping points from base_link into camera optical frame."""
-    t_base_opt, q_base_opt = compute_camera_optical_transform(head_yaw, head_pitch)
-    r_base_opt = quat2mat(q_base_opt)
+    t_base_opt, _q_base_opt, r_base_opt = compute_camera_optical_transform_and_rot(head_yaw, head_pitch)
     r_opt_base = r_base_opt.T
     t_opt_base = -r_opt_base @ t_base_opt
     return t_opt_base, r_opt_base
@@ -388,6 +392,23 @@ class InProcessMotionFaker:
         self._active_animation: _ActiveAnimation | None = None
         self._active_look_at: _ActiveLookAt | None = None
 
+        # Pre-allocated reusable message templates (safe since rclpy.publish serializes synchronously)
+        self._robot_state_msg = RobotControlState()
+        self._imu_msg = Imu()
+        self._imu_msg.header.frame_id = self.imu_frame
+        self._imu_msg.orientation.w = 1.0
+        self._imu_msg.linear_acceleration.z = 9.81
+        self._tf_odom_msg = TransformStamped()
+        self._tf_odom_msg.header.frame_id = self.odom_frame
+        self._tf_odom_msg.child_frame_id = self.base_frame
+        self._tf_cam_msg = TransformStamped()
+        self._tf_cam_msg.header.frame_id = self.base_frame
+        self._tf_cam_msg.child_frame_id = self.camera_optical_frame
+        self._tf_msg_two = TFMessage(transforms=[self._tf_odom_msg, self._tf_cam_msg])
+        self._tf_msg_one = TFMessage(transforms=[self._tf_cam_msg])
+        self._cam_cache_angles: tuple[float, float] | None = None
+        self._cam_cache_values: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None = None
+
         # Publishers
         self._robot_state_pub = node.create_publisher(RobotControlState, f"{prefix}robot_state", 1)
         self._imu_pub = node.create_publisher(Imu, f"{prefix}imu/data", 1)
@@ -480,10 +501,25 @@ class InProcessMotionFaker:
         pose.orientation.z = float(q[3])
         return pose
 
+    def _get_camera_transforms(
+        self, head_yaw: float, head_pitch: float
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        angles = (head_yaw, head_pitch)
+        if self._cam_cache_angles == angles and self._cam_cache_values is not None:
+            return self._cam_cache_values
+        cam_trans, cam_quat, r_base_opt = compute_camera_optical_transform_and_rot(head_yaw, head_pitch)
+        r_opt_base = r_base_opt.T
+        t_opt_base = -r_opt_base @ cam_trans
+        vals = (cam_trans, cam_quat, t_opt_base, r_opt_base)
+        self._cam_cache_angles = angles
+        self._cam_cache_values = vals
+        return vals
+
     def get_camera_optical_from_base(self) -> tuple[np.ndarray, np.ndarray]:
         with self._lock:
             yaw, pitch = self._head_yaw, self._head_pitch
-        return optical_from_base_from_head_angles(yaw, pitch)
+        _, _, t_opt_base, r_opt_base = self._get_camera_transforms(yaw, pitch)
+        return t_opt_base, r_opt_base
 
     def _on_cmd_vel(self, msg: Twist) -> None:
         now_ns = self._get_sim_time_ns()
@@ -678,14 +714,11 @@ class InProcessMotionFaker:
             goal_handle.succeed()
         return result
 
-    def update_world_pose(self, world_pose: Pose, dt: float) -> None:
-        """Update tracked odom pose from the current ground-truth world pose."""
-        p = world_pose.position
-        o = world_pose.orientation
-        world_yaw = yaw_from_quaternion(o.w, o.x, o.y, o.z)
+    def update_world_pose_planar(self, x: float, y: float, z: float, world_yaw: float, dt: float) -> None:
+        """Update tracked odom pose directly from planar world coordinates (x, y, z, yaw)."""
         with self._lock:
             if self._spawn_pose is None:
-                self._spawn_pose = (float(p.x), float(p.y), world_yaw)
+                self._spawn_pose = (x, y, world_yaw)
             if self._cfg.odom_drift_stddev > 0.0 and any(abs(v) > 1e-3 for v in self._current_cmd_vel):
                 self._odom_drift += self._rng.normal(
                     scale=self._cfg.odom_drift_stddev * math.sqrt(max(dt, 1e-4)), size=3
@@ -694,9 +727,9 @@ class InProcessMotionFaker:
                 self._spawn_pose[0],
                 self._spawn_pose[1],
                 self._spawn_pose[2],
-                float(p.x),
-                float(p.y),
-                float(p.z),
+                x,
+                y,
+                z,
                 world_yaw,
             )
             ox += float(self._odom_drift[0])
@@ -704,20 +737,33 @@ class InProcessMotionFaker:
             oyaw = wrap_angle(oyaw + float(self._odom_drift[2]))
             self._current_odom_pose = (ox, oy, oz, oyaw)
 
+    def update_world_pose(self, world_pose: Pose, dt: float) -> None:
+        """Update tracked odom pose from the current ground-truth world pose."""
+        p = world_pose.position
+        o = world_pose.orientation
+        world_yaw = yaw_from_quaternion(o.w, o.x, o.y, o.z)
+        self.update_world_pose_planar(float(p.x), float(p.y), float(p.z), world_yaw, dt)
+
     def step(self, time_ns: int, stamp: TimeMsg, world_pose: Pose) -> None:
         """Advance motion, head control, actions, TF, and IMU if the rate period has elapsed."""
+        p = world_pose.position
+        o = world_pose.orientation
+        self.step_planar(time_ns, stamp, float(p.x), float(p.y), float(p.z), yaw_from_quaternion(o.w, o.x, o.y, o.z))
+
+    def step_planar(self, time_ns: int, stamp: TimeMsg, x: float, y: float, z: float, world_yaw: float) -> None:
+        """Advance motion, head control, actions, TF, and IMU from planar (x, y, z, yaw)."""
         if self._last_step_ns is not None and time_ns < self._last_step_ns:
             self._last_step_ns = None
         if self._last_step_ns is not None and (time_ns - self._last_step_ns) < self._step_period_ns:
             # Keep odom pose fresh for localization/perception even between motion control steps.
-            self.update_world_pose(world_pose, 0.0)
+            self.update_world_pose_planar(x, y, z, world_yaw, 0.0)
             return
 
         dt = (1.0 / self._cfg.rate) if self._last_step_ns is None else min((time_ns - self._last_step_ns) / 1e9, 0.25)
         self._last_step_ns = time_ns
         sim_time_s = time_ns / 1e9
 
-        self.update_world_pose(world_pose, dt)
+        self.update_world_pose_planar(x, y, z, world_yaw, dt)
 
         completions: list[tuple[Future, tuple[str, object]]] = []
         feedbacks: list[tuple[object, object]] = []
@@ -819,34 +865,42 @@ class InProcessMotionFaker:
                 fut.set_result(res)
 
         # Publish robot_state, TF (odom -> base_link, base_link -> camera_optical), and upright IMU
-        self._robot_state_pub.publish(RobotControlState(state=state))
+        self._robot_state_msg.state = state
+        self._robot_state_pub.publish(self._robot_state_msg)
 
-        transforms: list[TransformStamped] = []
+        cam_trans, cam_quat, _, _ = self._get_camera_transforms(head_yaw, head_pitch)
+        self._tf_cam_msg.header.stamp = stamp
+        ct = self._tf_cam_msg.transform.translation
+        ct.x = float(cam_trans[0])
+        ct.y = float(cam_trans[1])
+        ct.z = float(cam_trans[2])
+        cr = self._tf_cam_msg.transform.rotation
+        cr.w = float(cam_quat[0])
+        cr.x = float(cam_quat[1])
+        cr.y = float(cam_quat[2])
+        cr.z = float(cam_quat[3])
+
         if odom_pose is not None:
             ox, oy, oz, oyaw = odom_pose
             q_odom = euler2quat(0.0, 0.0, oyaw, axes="sxyz")
-            transforms.append(_make_transform_msg(stamp, self.odom_frame, self.base_frame, ox, oy, oz, q_odom))
-        cam_trans, cam_quat = compute_camera_optical_transform(head_yaw, head_pitch)
-        transforms.append(
-            _make_transform_msg(
-                stamp,
-                self.base_frame,
-                self.camera_optical_frame,
-                float(cam_trans[0]),
-                float(cam_trans[1]),
-                float(cam_trans[2]),
-                cam_quat,
-            )
-        )
-        self._tf_pub.publish(TFMessage(transforms=transforms))
+            self._tf_odom_msg.header.stamp = stamp
+            ot = self._tf_odom_msg.transform.translation
+            ot.x = ox
+            ot.y = oy
+            ot.z = oz
+            or_ = self._tf_odom_msg.transform.rotation
+            or_.w = float(q_odom[0])
+            or_.x = float(q_odom[1])
+            or_.y = float(q_odom[2])
+            or_.z = float(q_odom[3])
+            self._tf_pub.publish(self._tf_msg_two)
+        else:
+            self._tf_pub.publish(self._tf_msg_one)
 
-        imu = Imu()
-        imu.header.stamp = stamp
-        imu.header.frame_id = self.imu_frame
-        imu.orientation.w = 1.0
-        imu.angular_velocity.z = float(cmd_vel[2])
-        imu.linear_acceleration.z = 9.81
-        self._imu_pub.publish(imu)
+        if self._imu_pub.get_subscription_count() > 0:
+            self._imu_msg.header.stamp = stamp
+            self._imu_msg.angular_velocity.z = float(cmd_vel[2])
+            self._imu_pub.publish(self._imu_msg)
 
     def _step_kick_locked(
         self,
@@ -961,8 +1015,15 @@ class InProcessLocalizationFaker:
 
         self.flip_side: bool | None = None
         self._last_first_half: bool | None = None
-        self._latest_external_odom: Pose | None = None
+        self._latest_external_odom: tuple[float, float, float, float] | None = None
         self._map_to_odom: tuple[float, float, float, float] | None = None
+
+        self._pose_msg = PoseWithCovarianceStamped()
+        self._pose_msg.header.frame_id = self._cfg.map_frame
+        self._tf_map_odom_msg = TransformStamped()
+        self._tf_map_odom_msg.header.frame_id = self._cfg.map_frame
+        self._tf_map_odom_msg.child_frame_id = self._cfg.odom_frame
+        self._tf_msg = TFMessage(transforms=[self._tf_map_odom_msg])
 
         self._pose_pub = node.create_publisher(PoseWithCovarianceStamped, f"{prefix}pose_with_covariance", 1)
         self._subs = []
@@ -982,8 +1043,11 @@ class InProcessLocalizationFaker:
         )
 
     def _on_motion_odometry(self, msg: Odometry) -> None:
+        p = msg.pose.pose.position
+        o = msg.pose.pose.orientation
+        odom_tuple = (float(p.x), float(p.y), float(p.z), yaw_from_quaternion(o.w, o.x, o.y, o.z))
         with self._lock:
-            self._latest_external_odom = msg.pose.pose
+            self._latest_external_odom = odom_tuple
 
     def _on_gamestate(self, msg: GameState) -> None:
         self._update_first_half(bool(msg.first_half))
@@ -1004,26 +1068,52 @@ class InProcessLocalizationFaker:
             return self._map_to_odom
 
     def step(self, stamp: TimeMsg, world_pose: Pose, *, first_half: bool | None = None) -> None:
+        p = world_pose.position
+        o = world_pose.orientation
+        self.step_planar(
+            stamp,
+            float(p.x),
+            float(p.y),
+            float(p.z),
+            yaw_from_quaternion(o.w, o.x, o.y, o.z),
+            first_half=first_half,
+        )
+
+    def step_planar(
+        self,
+        stamp: TimeMsg,
+        wx: float,
+        wy: float,
+        wz: float,
+        wyaw: float,
+        *,
+        first_half: bool | None = None,
+    ) -> None:
         if first_half is not None:
             self._update_first_half(first_half)
 
         with self._lock:
             if self.flip_side is None:
-                self.flip_side = world_pose.position.x > 0.0
+                self.flip_side = wx > 0.0
                 self._node.get_logger().info(
                     f"[{self._namespace}] Robot started on the {'positive' if self.flip_side else 'negative'} x half"
                 )
             flip_side = self.flip_side
             ext_odom = self._latest_external_odom
 
-        gt_stamped = PoseStamped()
-        gt_stamped.header.stamp = stamp
-        gt_stamped.header.frame_id = "world"
-        gt_stamped.pose = world_pose
-        self._pose_pub.publish(pose_with_covariance_msg(gt_stamped, flip_side, self._cfg.map_frame))
+        mx, my, myaw = compute_map_pose_from_xy_yaw(wx, wy, wyaw, flip_side)
+        mq = euler2quat(0.0, 0.0, myaw, axes="sxyz")
+        self._pose_msg.header.stamp = stamp
+        self._pose_msg.pose.pose.position.x = mx
+        self._pose_msg.pose.pose.position.y = my
+        self._pose_msg.pose.pose.orientation.w = float(mq[0])
+        self._pose_msg.pose.pose.orientation.x = float(mq[1])
+        self._pose_msg.pose.pose.orientation.y = float(mq[2])
+        self._pose_msg.pose.pose.orientation.z = float(mq[3])
+        self._pose_pub.publish(self._pose_msg)
 
-        odom_pose = self._motion_faker.get_odom_pose_msg() if self._motion_faker is not None else ext_odom
-        if odom_pose is None:
+        odom_tuple = self._motion_faker.get_odom_pose_tuple() if self._motion_faker is not None else ext_odom
+        if odom_tuple is None:
             self._node.get_logger().warn(
                 f"[{self._namespace}] Waiting for odometry ({self._cfg.odom_frame} -> {self._cfg.base_frame}) "
                 "before publishing map -> odom transform.",
@@ -1031,13 +1121,22 @@ class InProcessLocalizationFaker:
             )
             return
 
-        x, y, z, yaw = compute_map_to_odom(world_pose, odom_pose, flip_side)
+        x, y, z, yaw = compute_map_to_odom_from_tuples((wx, wy, wz, wyaw), odom_tuple, flip_side)
         with self._lock:
             self._map_to_odom = (float(x), float(y), float(z), float(yaw))
 
         q = euler2quat(0.0, 0.0, yaw, axes="sxyz")
-        tf_msg = _make_transform_msg(stamp, self._cfg.map_frame, self._cfg.odom_frame, x, y, z, q)
-        self._tf_pub.publish(TFMessage(transforms=[tf_msg]))
+        self._tf_map_odom_msg.header.stamp = stamp
+        mt = self._tf_map_odom_msg.transform.translation
+        mt.x = float(x)
+        mt.y = float(y)
+        mt.z = float(z)
+        mr = self._tf_map_odom_msg.transform.rotation
+        mr.w = float(q[0])
+        mr.x = float(q[1])
+        mr.y = float(q[2])
+        mr.z = float(q[3])
+        self._tf_pub.publish(self._tf_msg)
 
 
 class InProcessPerceptionFaker:
@@ -1066,13 +1165,13 @@ class InProcessPerceptionFaker:
         self._balls_pub = node.create_publisher(BallArray, f"{prefix}balls_relative", 1)
         self._robots_pub = node.create_publisher(RobotArray, f"{prefix}robots_relative", 1)
 
-    def step(
+    def step_precomputed(
         self,
         time_ns: int,
         stamp: TimeMsg,
         observer_index: int,
-        robot_poses: list[Pose],
-        ball_pose: Pose | None,
+        precomputed: PrecomputedRobotPoses,
+        ball_world_pos: np.ndarray | None,
     ) -> None:
         if self._last_publish_ns is not None and time_ns < self._last_publish_ns:
             self._node.get_logger().warn(
@@ -1106,15 +1205,17 @@ class InProcessPerceptionFaker:
                 return
 
         self._last_publish_ns = time_ns
-        observer_pose = robot_poses[observer_index]
-        other_poses = [pose for idx, pose in enumerate(robot_poses) if idx != observer_index]
+        base_pos = precomputed.positions[observer_index]
+        base_quat = precomputed.quats[observer_index]
+        base_rot = precomputed.rots[observer_index]
         max_range = self._cfg.max_range or None
 
-        balls_msg = build_fake_balls_msg(
+        balls_msg = build_fake_balls_msg_from_arrays(
             stamp=stamp,
             frame_id=self._base_frame,
-            observer_pose=observer_pose,
-            ball_pose=ball_pose,
+            base_pos=base_pos,
+            base_rot=base_rot,
+            ball_world_pos=ball_world_pos,
             camera_info=self._adapter.camera_info,
             optical_from_base_trans=optical_trans,
             optical_from_base_rot=optical_rot,
@@ -1125,11 +1226,15 @@ class InProcessPerceptionFaker:
         )
         self._balls_pub.publish(balls_msg)
 
-        robots_msg = build_fake_robots_msg(
+        robots_msg = build_fake_robots_msg_precomputed(
             stamp=stamp,
             frame_id=self._base_frame,
-            observer_pose=observer_pose,
-            robot_poses=other_poses,
+            base_pos=base_pos,
+            base_quat=base_quat,
+            base_rot=base_rot,
+            other_positions=precomputed.positions,
+            other_quats=precomputed.quats,
+            other_torso_positions=precomputed.torso_positions,
             camera_info=self._adapter.camera_info,
             optical_from_base_trans=optical_trans,
             optical_from_base_rot=optical_rot,
@@ -1137,8 +1242,25 @@ class InProcessPerceptionFaker:
             max_range=max_range,
             noise_stddev=self._cfg.noise_stddev,
             rng=self._rng,
+            exclude_index=observer_index,
         )
         self._robots_pub.publish(robots_msg)
+
+    def step(
+        self,
+        time_ns: int,
+        stamp: TimeMsg,
+        observer_index: int,
+        robot_poses: list[Pose],
+        ball_pose: Pose | None,
+    ) -> None:
+        precomputed = PrecomputedRobotPoses.from_poses(robot_poses)
+        ball_world_pos = (
+            np.array([ball_pose.position.x, ball_pose.position.y, ball_pose.position.z], dtype=float)
+            if ball_pose is not None
+            else None
+        )
+        self.step_precomputed(time_ns, stamp, observer_index, precomputed, ball_world_pos)
 
 
 class SimFakerManager:
@@ -1240,6 +1362,14 @@ class SimFakerManager:
         for faker, pose in zip(self.motion_fakers, robot_poses, strict=True):
             faker.step(time_ns, stamp, pose)
 
+    def step_motion_planar(
+        self, time_ns: int, stamp: TimeMsg, poses_xyzyaw: list[tuple[float, float, float, float]]
+    ) -> None:
+        """Advance all in-process motion fakers directly from planar (x, y, z, yaw) tuples."""
+        self.set_sim_time_ns(time_ns)
+        for faker, (x, y, z, yaw) in zip(self.motion_fakers, poses_xyzyaw, strict=True):
+            faker.step_planar(time_ns, stamp, x, y, z, yaw)
+
     def step_perception_and_localization(
         self,
         time_ns: int,
@@ -1251,6 +1381,12 @@ class SimFakerManager:
     ) -> None:
         """Publish in-process fake localization and fake 3D perception for all robots."""
         self.set_sim_time_ns(time_ns)
+        precomputed = PrecomputedRobotPoses.from_poses(robot_poses) if self.perception_fakers else None
+        ball_world_pos = (
+            np.array([ball_pose.position.x, ball_pose.position.y, ball_pose.position.z], dtype=float)
+            if (self.perception_fakers and ball_pose is not None)
+            else None
+        )
         for idx, pose in enumerate(robot_poses):
             if self.motion_fakers:
                 # Keep motion_faker's odom pose aligned with the current pose snapshot.
@@ -1258,7 +1394,35 @@ class SimFakerManager:
             if self.localization_fakers:
                 self.localization_fakers[idx].step(stamp, pose, first_half=first_half)
             if self.perception_fakers:
-                self.perception_fakers[idx].step(time_ns, stamp, idx, robot_poses, ball_pose)
+                assert precomputed is not None
+                self.perception_fakers[idx].step_precomputed(time_ns, stamp, idx, precomputed, ball_world_pos)
+
+    def step_perception_and_localization_planar(
+        self,
+        time_ns: int,
+        stamp: TimeMsg,
+        poses_xyzyaw: list[tuple[float, float, float, float]],
+        ball_xyz: tuple[float, float, float] | None,
+        *,
+        first_half: bool | None = None,
+    ) -> None:
+        """Publish in-process fake localization and fake 3D perception from planar (x, y, z, yaw) tuples."""
+        self.set_sim_time_ns(time_ns)
+        precomputed = PrecomputedRobotPoses.from_planar(poses_xyzyaw) if self.perception_fakers else None
+        ball_world_pos = (
+            np.array([ball_xyz[0], ball_xyz[1], ball_xyz[2]], dtype=float)
+            if (self.perception_fakers and ball_xyz is not None)
+            else None
+        )
+        for idx, (x, y, z, yaw) in enumerate(poses_xyzyaw):
+            if self.motion_fakers:
+                # Keep motion_faker's odom pose aligned with the current pose snapshot.
+                self.motion_fakers[idx].update_world_pose_planar(x, y, z, yaw, 0.0)
+            if self.localization_fakers:
+                self.localization_fakers[idx].step_planar(stamp, x, y, z, yaw, first_half=first_half)
+            if self.perception_fakers:
+                assert precomputed is not None
+                self.perception_fakers[idx].step_precomputed(time_ns, stamp, idx, precomputed, ball_world_pos)
 
     def destroy(self) -> None:
         for faker in self.motion_fakers:

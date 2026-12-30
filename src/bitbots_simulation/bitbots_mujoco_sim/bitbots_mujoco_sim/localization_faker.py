@@ -1,3 +1,5 @@
+import math
+
 import numpy as np
 import rclpy
 import tf2_ros
@@ -13,10 +15,12 @@ from transforms3d.euler import euler2quat, quat2euler
 
 def planar_transform(x: float, y: float, yaw: float) -> np.ndarray:
     """Build a homogeneous 2D transformation matrix."""
+    c = math.cos(yaw)
+    s = math.sin(yaw)
     return np.array(
         [
-            [np.cos(yaw), -np.sin(yaw), x],
-            [np.sin(yaw), np.cos(yaw), y],
+            [c, -s, x],
+            [s, c, y],
             [0.0, 0.0, 1.0],
         ]
     )
@@ -24,7 +28,14 @@ def planar_transform(x: float, y: float, yaw: float) -> np.ndarray:
 
 def yaw_from_quaternion(w: float, x: float, y: float, z: float) -> float:
     """Extract the rotation around the z-axis, dropping roll and pitch."""
-    return quat2euler([w, x, y, z], axes="sxyz")[2]
+    return float(quat2euler([w, x, y, z], axes="sxyz")[2])
+
+
+def compute_map_pose_from_xy_yaw(x: float, y: float, yaw: float, flip_side: bool) -> tuple[float, float, float]:
+    """Compute the planar pose (x, y, yaw) in the map frame from world planar coordinates."""
+    if flip_side:
+        return -x, -y, math.atan2(-math.sin(yaw), -math.cos(yaw))
+    return float(x), float(y), math.atan2(math.sin(yaw), math.cos(yaw))
 
 
 def compute_map_pose(world_pose: Pose, flip_side: bool) -> tuple[float, float, float]:
@@ -36,16 +47,23 @@ def compute_map_pose(world_pose: Pose, flip_side: bool) -> tuple[float, float, f
     :returns: Planar position (x, y) and yaw of the robot in the map frame
     """
     o = world_pose.orientation
-    map_to_base = planar_transform(
-        world_pose.position.x, world_pose.position.y, yaw_from_quaternion(o.w, o.x, o.y, o.z)
-    )
-    if flip_side:
-        map_to_base = planar_transform(0.0, 0.0, np.pi) @ map_to_base
-    return (
-        float(map_to_base[0, 2]),
-        float(map_to_base[1, 2]),
-        float(np.arctan2(map_to_base[1, 0], map_to_base[0, 0])),
-    )
+    yaw = yaw_from_quaternion(o.w, o.x, o.y, o.z)
+    return compute_map_pose_from_xy_yaw(world_pose.position.x, world_pose.position.y, yaw, flip_side)
+
+
+def compute_map_to_odom_from_tuples(
+    world_xyz_yaw: tuple[float, float, float, float],
+    odom_xyz_yaw: tuple[float, float, float, float],
+    flip_side: bool,
+) -> tuple[float, float, float, float]:
+    """Compute planar map -> odom (x, y, z, yaw) directly from (x, y, z, yaw) tuples."""
+    wx, wy, wz, wyaw = world_xyz_yaw
+    ox, oy, oz, oyaw = odom_xyz_yaw
+    mx, my, myaw = compute_map_pose_from_xy_yaw(wx, wy, wyaw, flip_side)
+    dyaw = math.atan2(math.sin(myaw - oyaw), math.cos(myaw - oyaw))
+    c = math.cos(dyaw)
+    s = math.sin(dyaw)
+    return mx - (c * ox - s * oy), my - (s * ox + c * oy), wz - oz, dyaw
 
 
 def compute_map_to_odom(world_pose: Pose, odom_pose: Pose, flip_side: bool) -> tuple[float, float, float, float]:
@@ -57,17 +75,17 @@ def compute_map_to_odom(world_pose: Pose, odom_pose: Pose, flip_side: bool) -> t
     :param flip_side: Whether the map frame is rotated by half a turn relative to the world frame
     :returns: Translation (x, y, z) and yaw of the odom frame in the map frame
     """
-    map_to_base = planar_transform(*compute_map_pose(world_pose, flip_side))
-
-    o = odom_pose.orientation
-    odom_to_base = planar_transform(odom_pose.position.x, odom_pose.position.y, yaw_from_quaternion(o.w, o.x, o.y, o.z))
-
-    map_to_odom = map_to_base @ np.linalg.inv(odom_to_base)
-    return (
-        map_to_odom[0, 2],
-        map_to_odom[1, 2],
-        world_pose.position.z - odom_pose.position.z,
-        np.arctan2(map_to_odom[1, 0], map_to_odom[0, 0]),
+    wo = world_pose.orientation
+    oo = odom_pose.orientation
+    return compute_map_to_odom_from_tuples(
+        (
+            world_pose.position.x,
+            world_pose.position.y,
+            world_pose.position.z,
+            yaw_from_quaternion(wo.w, wo.x, wo.y, wo.z),
+        ),
+        (odom_pose.position.x, odom_pose.position.y, odom_pose.position.z, yaw_from_quaternion(oo.w, oo.x, oo.y, oo.z)),
+        flip_side,
     )
 
 

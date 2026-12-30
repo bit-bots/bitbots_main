@@ -24,8 +24,8 @@ from rclpy.task import Future
 from rclpy.time import Time
 from sensor_msgs.msg import Imu
 from std_msgs.msg import Bool
-from transforms3d.euler import euler2mat, euler2quat, quat2euler
-from transforms3d.quaternions import mat2quat
+from transforms3d.euler import euler2quat, quat2euler
+from transforms3d.quaternions import mat2quat, qmult
 
 from bitbots_msgs.action import Kick, LookAt, PlayAnimation
 from bitbots_msgs.msg import HeadMode, RobotControlState
@@ -44,6 +44,19 @@ OPTICAL_FROM_CAMERA_LINK = np.array(
         [0.0, -1.0, 0.0],
     ],
     dtype=float,
+)
+OPTICAL_FROM_CAMERA_QUAT = np.asarray(mat2quat(OPTICAL_FROM_CAMERA_LINK), dtype=float)
+_HEAD_YAW_OFFSET_TUPLE = (float(HEAD_YAW_OFFSET[0]), float(HEAD_YAW_OFFSET[1]), float(HEAD_YAW_OFFSET[2]))
+_HEAD_PITCH_OFFSET_TUPLE = (float(HEAD_PITCH_OFFSET[0]), float(HEAD_PITCH_OFFSET[1]), float(HEAD_PITCH_OFFSET[2]))
+_CAMERA_IN_HEAD_PITCH_TUPLE = (
+    float(CAMERA_IN_HEAD_PITCH[0]),
+    float(CAMERA_IN_HEAD_PITCH[1]),
+    float(CAMERA_IN_HEAD_PITCH[2]),
+)
+_HEAD_ORIGIN_TUPLE = (
+    _HEAD_YAW_OFFSET_TUPLE[0] + _HEAD_PITCH_OFFSET_TUPLE[0],
+    _HEAD_YAW_OFFSET_TUPLE[1] + _HEAD_PITCH_OFFSET_TUPLE[1],
+    _HEAD_YAW_OFFSET_TUPLE[2] + _HEAD_PITCH_OFFSET_TUPLE[2],
 )
 
 # Joint limits (radians) matching pi_plus.xml.
@@ -91,6 +104,10 @@ DEFAULT_MOVING_BALL_ANGLE_STD_SLOPE = 0.24
 DEFAULT_MOVING_BALL_MAX_EXTRA_ANGLE_STD = 0.65
 
 
+def _clamp(value: float, lo: float, hi: float) -> float:
+    return lo if value < lo else (hi if value > hi else value)
+
+
 def wrap_angle(angle: float) -> float:
     """Wrap an angle in radians to (-pi, pi]."""
     return math.atan2(math.sin(angle), math.cos(angle))
@@ -115,13 +132,11 @@ def clamp_cmd_vel(
     yaw_rolloff_min_gain: float = DEFAULT_YAW_ROLLOFF_MIN_GAIN,
 ) -> tuple[float, float, float]:
     """Clamp planar velocity commands to the walking envelope and apply high-speed yaw attenuation."""
-    vx_c = float(np.clip(vx, min_vel_x, max_vel_x))
-    vy_c = float(np.clip(vy, -max_vel_y, max_vel_y))
-    wz_c = float(np.clip(wz, -max_vel_yaw, max_vel_yaw))
+    vx_c = _clamp(float(vx), min_vel_x, max_vel_x)
+    vy_c = _clamp(float(vy), -max_vel_y, max_vel_y)
+    wz_c = _clamp(float(wz), -max_vel_yaw, max_vel_yaw)
     if yaw_rolloff_end_vx > yaw_rolloff_start_vx and yaw_rolloff_min_gain < 1.0:
-        frac = float(
-            np.clip((abs(vx_c) - yaw_rolloff_start_vx) / (yaw_rolloff_end_vx - yaw_rolloff_start_vx), 0.0, 1.0)
-        )
+        frac = _clamp((abs(vx_c) - yaw_rolloff_start_vx) / (yaw_rolloff_end_vx - yaw_rolloff_start_vx), 0.0, 1.0)
         wz_c *= 1.0 - frac * (1.0 - yaw_rolloff_min_gain)
     return vx_c, vy_c, wz_c
 
@@ -166,30 +181,62 @@ def compute_kick_launch_speed(
     v_cap: float = DEFAULT_KICK_SPEED_CAP,
 ) -> float:
     """Map an rl_kick strength command to nominal stationary ball launch speed."""
-    return float(np.clip(slope * float(strength) + intercept, v_min, v_cap))
+    return _clamp(slope * float(strength) + intercept, v_min, v_cap)
+
+
+def compute_camera_optical_transform_and_rot(
+    head_yaw: float, head_pitch: float
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Compute (translation, quat_wxyz, rot_3x3) from base_link to zed_left_camera_optical_frame."""
+    cy = math.cos(head_yaw)
+    sy = math.sin(head_yaw)
+    cp = math.cos(head_pitch)
+    sp = math.sin(head_pitch)
+
+    cx, cy_off, cz = _CAMERA_IN_HEAD_PITCH_TUPLE
+    # p_pitch = HEAD_PITCH_OFFSET + R_y(head_pitch) @ CAMERA_IN_HEAD_PITCH
+    px = cp * cx + sp * cz + _HEAD_PITCH_OFFSET_TUPLE[0]
+    py = cy_off + _HEAD_PITCH_OFFSET_TUPLE[1]
+    pz = -sp * cx + cp * cz + _HEAD_PITCH_OFFSET_TUPLE[2]
+
+    # translation = HEAD_YAW_OFFSET + R_z(head_yaw) @ p_pitch
+    tx = _HEAD_YAW_OFFSET_TUPLE[0] + cy * px - sy * py
+    ty = _HEAD_YAW_OFFSET_TUPLE[1] + sy * px + cy * py
+    tz = _HEAD_YAW_OFFSET_TUPLE[2] + pz
+    translation = np.array([tx, ty, tz], dtype=float)
+
+    # R_z(head_yaw) @ R_y(head_pitch) @ OPTICAL_FROM_CAMERA_LINK
+    rot = np.array(
+        [
+            [sy, -cy * sp, cy * cp],
+            [-cy, -sy * sp, sy * cp],
+            [0.0, -cp, -sp],
+        ],
+        dtype=float,
+    )
+    q_head = euler2quat(0.0, head_pitch, head_yaw, axes="sxyz")
+    quat_wxyz = np.asarray(qmult(q_head, OPTICAL_FROM_CAMERA_QUAT), dtype=float)
+    return translation, quat_wxyz, rot
 
 
 def compute_camera_optical_transform(head_yaw: float, head_pitch: float) -> tuple[np.ndarray, np.ndarray]:
     """Compute translation and (w, x, y, z) quaternion from base_link to zed_left_camera_optical_frame."""
-    r_yaw = euler2mat(0.0, 0.0, head_yaw, axes="sxyz")
-    r_pitch = euler2mat(0.0, head_pitch, 0.0, axes="sxyz")
-    translation = HEAD_YAW_OFFSET + r_yaw @ (HEAD_PITCH_OFFSET + r_pitch @ CAMERA_IN_HEAD_PITCH)
-    rotation = r_yaw @ r_pitch @ OPTICAL_FROM_CAMERA_LINK
-    quat_wxyz = np.asarray(mat2quat(rotation), dtype=float)
+    translation, quat_wxyz, _ = compute_camera_optical_transform_and_rot(head_yaw, head_pitch)
     return translation, quat_wxyz
 
 
 def compute_head_target_for_point(point_in_base: np.ndarray) -> tuple[float, float]:
     """Compute clamped (head_yaw, head_pitch) in radians to look at a 3D point in base_link."""
-    head_origin = HEAD_YAW_OFFSET + HEAD_PITCH_OFFSET
-    delta = np.asarray(point_in_base, dtype=float) - head_origin
-    horiz_dist = math.hypot(float(delta[0]), float(delta[1]))
-    yaw = math.atan2(float(delta[1]), float(delta[0]))
+    dx = float(point_in_base[0]) - _HEAD_ORIGIN_TUPLE[0]
+    dy = float(point_in_base[1]) - _HEAD_ORIGIN_TUPLE[1]
+    dz = float(point_in_base[2]) - _HEAD_ORIGIN_TUPLE[2]
+    horiz_dist = math.hypot(dx, dy)
+    yaw = math.atan2(dy, dx)
     # Positive head_pitch rotates around +y in base_link, pitching the camera downward toward -z.
-    pitch = math.atan2(-float(delta[2]), max(horiz_dist, 1e-4))
+    pitch = math.atan2(-dz, max(horiz_dist, 1e-4))
     return (
-        float(np.clip(yaw, HEAD_YAW_LIMITS[0], HEAD_YAW_LIMITS[1])),
-        float(np.clip(pitch, HEAD_PITCH_LIMITS[0], HEAD_PITCH_LIMITS[1])),
+        _clamp(yaw, HEAD_YAW_LIMITS[0], HEAD_YAW_LIMITS[1]),
+        _clamp(pitch, HEAD_PITCH_LIMITS[0], HEAD_PITCH_LIMITS[1]),
     )
 
 
@@ -221,12 +268,12 @@ def step_head_controller(
         target_yaw = 1.15 * math.sin(1.1 * sim_time_s)
         target_pitch = 0.42 + 0.25 * math.sin(0.55 * sim_time_s)
 
-    target_yaw = float(np.clip(target_yaw, HEAD_YAW_LIMITS[0], HEAD_YAW_LIMITS[1]))
-    target_pitch = float(np.clip(target_pitch, HEAD_PITCH_LIMITS[0], HEAD_PITCH_LIMITS[1]))
+    target_yaw = _clamp(target_yaw, HEAD_YAW_LIMITS[0], HEAD_YAW_LIMITS[1])
+    target_pitch = _clamp(target_pitch, HEAD_PITCH_LIMITS[0], HEAD_PITCH_LIMITS[1])
 
     max_step = max(0.0, max_speed * max(0.0, dt))
-    new_yaw = current_yaw + float(np.clip(target_yaw - current_yaw, -max_step, max_step))
-    new_pitch = current_pitch + float(np.clip(target_pitch - current_pitch, -max_step, max_step))
+    new_yaw = current_yaw + _clamp(target_yaw - current_yaw, -max_step, max_step)
+    new_pitch = current_pitch + _clamp(target_pitch - current_pitch, -max_step, max_step)
     return new_yaw, new_pitch
 
 
