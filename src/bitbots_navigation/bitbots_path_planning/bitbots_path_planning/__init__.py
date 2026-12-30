@@ -1,10 +1,10 @@
 # Setting up runtime type checking for this package
-from beartype.claw import beartype_this_package
+# from beartype.claw import beartype_this_package
 from rclpy.node import Node
 
 from bitbots_path_planning.path_planning_parameters import bitbots_path_planning as parameters
 
-beartype_this_package()
+# beartype_this_package()
 
 
 class NodeWithConfig(Node):
