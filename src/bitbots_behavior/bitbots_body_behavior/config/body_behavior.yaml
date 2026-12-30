@@ -290,7 +290,7 @@ body_behavior:
 
       # Supporter
       # If False, no supporter is assigned; its slot becomes an extra defender
-      include_supporter: False
+      include_supporter: True
       # How far in front of the ball (toward opp goal) the supporter sits
       supporter_forward_offset: 1.6
       # Supporter lateral offset magnitude (auto-leans toward centre)
