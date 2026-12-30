@@ -1,72 +1,129 @@
-use std::{
-    cmp::Reverse,
-    collections::{HashMap, HashSet},
-};
+use std::cmp::Reverse;
 
-use geo::{Contains, Coord, Distance, Euclidean, Intersects, Line, MultiPolygon};
+use geo::{Coord, Line, Point};
 use keyed_priority_queue::{Entry, KeyedPriorityQueue};
 use ordered_float::OrderedFloat;
 
-use crate::map::ObstacleMap;
+use crate::map::{BoundedPolygon, ObstacleMap};
 
 #[derive(Debug, Clone)]
 pub struct PathPlanner {
     vertices: Vec<Coord>,
-    obstacle_critical: MultiPolygon,
-    obstacle_with_margin: MultiPolygon,
+    obstacle_critical: Vec<BoundedPolygon>,
+    obstacle_with_margin: Vec<BoundedPolygon>,
     start: usize,
     goal: usize,
+    goal_coord: Coord,
+    start_in_margin: bool,
+    goal_in_margin: bool,
+    direct_clear: bool,
     open: KeyedPriorityQueue<usize, Reverse<OrderedFloat<f64>>>,
-    g_score: HashMap<usize, OrderedFloat<f64>>,
-    successors: HashSet<usize>,
-    from: HashMap<usize, usize>,
+    g_score: Vec<f64>,
+    remaining: Vec<usize>,
+    from: Vec<usize>,
 }
 
 const MULTIPLIER: f64 = 10.0;
+const NO_PREDECESSOR: usize = usize::MAX;
+
+#[inline]
+fn line_intersects_any(polys: &[BoundedPolygon], line: &Line) -> bool {
+    let (l_min_x, l_max_x) = if line.start.x <= line.end.x {
+        (line.start.x, line.end.x)
+    } else {
+        (line.end.x, line.start.x)
+    };
+    let (l_min_y, l_max_y) = if line.start.y <= line.end.y {
+        (line.start.y, line.end.y)
+    } else {
+        (line.end.y, line.start.y)
+    };
+    polys
+        .iter()
+        .any(|p| p.intersects_line(line, l_min_x, l_max_x, l_min_y, l_max_y))
+}
+
+#[inline]
+fn point_contained_in_any(polys: &[BoundedPolygon], pt: &Point) -> bool {
+    polys.iter().any(|p| p.contains_point(pt))
+}
+
+#[inline]
+fn euclid(a: Coord, b: Coord) -> f64 {
+    (a.x - b.x).hypot(a.y - b.y)
+}
 
 impl PathPlanner {
     /// Create a new path planner planning task with the given map, start and goal
     pub fn new(map: &ObstacleMap, start: (f64, f64), goal: (f64, f64)) -> Self {
-        let mut vertices = map.as_vertices();
-        vertices.append(&mut vec![start.into(), goal.into()]);
-        let start: usize = vertices.len() - 2;
-        let goal = vertices.len() - 1;
-        let obstacle_critical = map.as_multipolygon(false);
-        let obstacle_with_margin = map.as_multipolygon(true);
+        let start_coord: Coord = start.into();
+        let goal_coord: Coord = goal.into();
+        let obstacle_with_margin = map.as_bounded_polygons(true);
+
+        // If the direct segment from start to goal does not intersect any margin-inflated obstacle,
+        // the straight line is guaranteed optimal by the triangle inequality.
+        let direct_line = Line::new(start_coord, goal_coord);
+        if !line_intersects_any(&obstacle_with_margin, &direct_line) {
+            return Self {
+                vertices: vec![start_coord, goal_coord],
+                obstacle_critical: Vec::new(),
+                obstacle_with_margin,
+                start: 0,
+                goal: 1,
+                goal_coord,
+                start_in_margin: false,
+                goal_in_margin: false,
+                direct_clear: true,
+                open: KeyedPriorityQueue::new(),
+                g_score: Vec::new(),
+                remaining: Vec::new(),
+                from: Vec::new(),
+            };
+        }
+
+        let obstacle_critical = map.as_bounded_polygons(false);
+        let start_in_margin = point_contained_in_any(&obstacle_with_margin, &Point(start_coord));
+        let goal_in_margin = point_contained_in_any(&obstacle_with_margin, &Point(goal_coord));
+
+        // Filter out obstacle vertices strictly inside another obstacle's margin, since no
+        // unobstructed visibility-graph edge can enter or leave them.
+        let mut vertices: Vec<Coord> = map
+            .as_vertices()
+            .into_iter()
+            .filter(|&v| !point_contained_in_any(&obstacle_with_margin, &Point(v)))
+            .collect();
+        vertices.push(start_coord);
+        vertices.push(goal_coord);
+        let n = vertices.len();
+        let start_idx = n - 2;
+        let goal_idx = n - 1;
+
         let mut open = KeyedPriorityQueue::<usize, Reverse<OrderedFloat<f64>>>::new();
         open.push(
-            start,
-            Reverse(OrderedFloat(Euclidean::distance(
-                vertices[start],
-                vertices[goal],
-            ))),
+            start_idx,
+            Reverse(OrderedFloat(euclid(start_coord, goal_coord))),
         );
-        let from = HashMap::<usize, usize>::new();
-        let successors = HashSet::<usize>::from_iter(0..vertices.len());
-        let mut g_score = HashMap::<usize, OrderedFloat<f64>>::new();
-        g_score.insert(start, OrderedFloat(0.0));
+        let mut g_score = vec![f64::INFINITY; n];
+        g_score[start_idx] = 0.0;
+        let from = vec![NO_PREDECESSOR; n];
+        // Exclude start_idx since it is popped first
+        let remaining: Vec<usize> = (0..n).collect();
+
         Self {
             vertices,
             obstacle_critical,
             obstacle_with_margin,
-            start,
-            goal,
+            start: start_idx,
+            goal: goal_idx,
+            goal_coord,
+            start_in_margin,
+            goal_in_margin,
+            direct_clear: false,
             open,
             g_score,
-            successors,
+            remaining,
             from,
         }
-    }
-
-    /// Part of A* algorithm, calculates the heuristic for the given node.
-    /// Often the heuristic is the euclidean distance to the goal.
-    fn heuristic(&self, node: usize) -> OrderedFloat<f64> {
-        self.distance(node, self.goal)
-    }
-
-    /// Calculates the euclidean distance between two vertices
-    fn distance(&self, from: usize, to: usize) -> OrderedFloat<f64> {
-        OrderedFloat(Euclidean::distance(self.vertices[from], self.vertices[to]))
     }
 
     /// Part of A* algorithm, reconstructs the path from the start to the goal vertex
@@ -74,9 +131,9 @@ impl PathPlanner {
     fn reconstruct_path(&self, vertex: usize) -> Vec<(f64, f64)> {
         let mut path = vec![vertex];
         let mut current = vertex;
-        while let Some(previous) = self.from.get(&current) {
-            current = *previous;
-            path.push(*previous);
+        while self.from[current] != NO_PREDECESSOR {
+            current = self.from[current];
+            path.push(current);
         }
         path.reverse();
         path.into_iter()
@@ -86,40 +143,40 @@ impl PathPlanner {
 
     // Calculates and rates the connections of the vertex
     fn expand_node(&mut self, vertex: usize) {
-        let g_vertex = *self
-            .g_score
-            .get(&vertex)
-            .unwrap_or(&OrderedFloat(f64::INFINITY));
-        for successor in self.successors.iter().cloned() {
-            let connection = Line::new(self.vertices[vertex], self.vertices[successor]);
+        let g_vertex = self.g_score[vertex];
+        let v_coord = self.vertices[vertex];
+        let is_start = vertex == self.start;
+
+        for &successor in &self.remaining {
+            let s_coord = self.vertices[successor];
+            let dist = euclid(v_coord, s_coord);
+            let g_successor = self.g_score[successor];
+            // Since multiplier >= 1.0, g_vertex + dist is a strict lower bound on g_tentative.
+            // Prune before running expensive polygon intersection checks.
+            if g_vertex + dist >= g_successor {
+                continue;
+            }
+
+            let connection = Line::new(v_coord, s_coord);
             // Check if the connection intersects with anything
-            let multiplier = if self.obstacle_with_margin.intersects(&connection) {
+            let multiplier = if line_intersects_any(&self.obstacle_with_margin, &connection) {
+                let is_goal = successor == self.goal;
                 // Check if we are at the start or goal
                 // We want to always allow connections to the start and goal,
                 // but we want to penalize connections that intersect with an obstacles critical area
                 // So we don't want to connect the visibility graph through an obstacle except for the start and goal
-                if (self.start == vertex && self.goal == successor) // Best effort backup solution, so we allow the direct connection at high cost
+                if (is_start && is_goal) // Best effort backup solution, so we allow the direct connection at high cost
                     // Also consider start and goal as inside the obstacle (at high cost if we are inside the critical area, and at low cost if we are inside the margin)
-                    || (self.goal == successor && self.obstacle_with_margin.contains(&connection.end_point()))
-                    || (self.start == vertex && self.obstacle_with_margin.contains(&connection.start_point())
-                ) {
+                    || (is_goal && self.goal_in_margin)
+                    || (is_start && self.start_in_margin)
+                {
                     // Use high cost for connections that intersect with the critical area of an obstacle
-                    if self.obstacle_critical.intersects(&connection) {
-                        OrderedFloat(MULTIPLIER)
+                    if line_intersects_any(&self.obstacle_critical, &connection) {
+                        MULTIPLIER
                     } else {
                         // When we are at the start or goal and the connection is inside the obstacle margin,
                         // but not critical we want to allow this connection without penalty.
-                        // This way we avoid situations where the robot gets stuck.
-                        // Image a situation where the robot follows the normal path around an obstacle.
-                        // Due to the nature of things it's start point is not exactly on the edge.
-                        // We therefore are inside the obstacle and get a high cost roughly 50 percent of the time.
-                        // This leads to us going back to the vertex we came from
-                        // (it has the shortest path though the high cost region) and trying again.
-                        // Immediately after departing from the vertex we are inside the obstacle again (~50 percent of the time).
-                        // This can lead to the robot getting stuck in a loop.
-                        // We therefore add a margin around the obstacle where we don't penalize start and end connections,
-                        // while prohibiting normal connections of the visibility graph (to avoid getting too close to the obstacle again).
-                        OrderedFloat(1.0)
+                        1.0
                     }
                 } else {
                     // Ignore connections that intersect with obstacles
@@ -128,19 +185,16 @@ impl PathPlanner {
                 }
             } else {
                 // Don't penalize connections that don't intersect with anything
-                OrderedFloat(1.0)
+                1.0
             };
 
             // Part of A* algorithm
-            let g_successor = *self
-                .g_score
-                .get(&successor)
-                .unwrap_or(&OrderedFloat(f64::INFINITY));
-            let g_tentative = g_vertex + multiplier * self.distance(vertex, successor);
+            let g_tentative = g_vertex + multiplier * dist;
             if g_tentative < g_successor {
-                self.from.insert(successor, vertex);
-                self.g_score.insert(successor, g_tentative);
-                let new_f_score = Reverse(g_tentative + self.heuristic(successor));
+                self.from[successor] = vertex;
+                self.g_score[successor] = g_tentative;
+                let new_f_score =
+                    Reverse(OrderedFloat(g_tentative + euclid(s_coord, self.goal_coord)));
                 match self.open.entry(successor) {
                     Entry::Occupied(entry) => {
                         entry.set_priority(new_f_score);
@@ -155,11 +209,19 @@ impl PathPlanner {
 
     /// Find the shortest path from the start to the goal considering the obstacles
     pub fn shortest_path(mut self) -> Vec<(f64, f64)> {
+        if self.direct_clear {
+            return vec![
+                self.vertices[self.start].x_y(),
+                self.vertices[self.goal].x_y(),
+            ];
+        }
         while let Some((vertex, _)) = self.open.pop() {
             if vertex == self.goal {
                 return self.reconstruct_path(vertex);
             }
-            self.successors.remove(&vertex);
+            if let Some(pos) = self.remaining.iter().position(|&v| v == vertex) {
+                self.remaining.swap_remove(pos);
+            }
             self.expand_node(vertex);
         }
         unreachable!()

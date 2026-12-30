@@ -58,15 +58,17 @@ class PathPlanning(NodeWithConfig):
         try:
             if self.planner.active():
                 # Calculate the path to the goal pose considering the current map
-                path = self.planner.step()
-                # Publish the path for visualization
-                self.path_pub.publish(path)
+                path, current_pose = self.planner.step_with_pose()
+                # Publish the path for visualization if subscribed
+                if self.path_pub.get_subscription_count() > 0:
+                    self.path_pub.publish(path)
                 # Calculate the command velocity to follow the given path
-                cmd_vel, carrot_point = self.controller.step(path)
+                cmd_vel, carrot_point = self.controller.step(path, current_pose=current_pose)
                 # Publish the walk command to control the robot
                 self.cmd_vel_pub.publish(cmd_vel)
-                # Publish the carrot point for visualization
-                self.carrot_pub.publish(carrot_point)
+                # Publish the carrot point for visualization if subscribed
+                if self.carrot_pub.get_subscription_count() > 0:
+                    self.carrot_pub.publish(carrot_point)
         except Exception as e:
             self.get_logger().error(f"Caught exception during calculation of path planning step: {e}")
 
