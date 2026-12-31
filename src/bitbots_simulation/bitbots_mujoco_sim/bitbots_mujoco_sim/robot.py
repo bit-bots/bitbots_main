@@ -59,30 +59,78 @@ class Robot:
         self.head_pitch_qpos_adr: int = int(model.jnt_qposadr[pitch_jnt_id]) if pitch_jnt_id >= 0 else -1
         self.head_pitch_dof_adr: int = int(model.jnt_dofadr[pitch_jnt_id]) if pitch_jnt_id >= 0 else -1
 
-        # Collect any non-head, non-free joints belonging to this robot so pi_plus stays
-        # pinned in its upright neutral pose during kinematic motion.
+        # Collect kinematic foot/leg joints (actively driven during walking) and pin any
+        # remaining non-head, non-free joints in neutral pose during kinematic motion.
         prefix = f"robot_{self.index}_"
-        head_ids = {yaw_jnt_id, pitch_jnt_id, free_jnt_id}
+        driven_ids = {yaw_jnt_id, pitch_jnt_id, free_jnt_id}
+        kin_foot_slide_qpos: list[int] = []
+        kin_foot_slide_dof: list[int] = []
+        kin_leg_qpos: list[int] = []
+        kin_leg_dof: list[int] = []
         pinned_qpos: list[int] = []
         pinned_dof: list[int] = []
         if kinematic:
+            slide_names = ("l_foot_x_joint", "l_foot_y_joint", "r_foot_x_joint", "r_foot_y_joint")
+            slide_ids = [mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, self._get_name(n)) for n in slide_names]
+            if all(jid >= 0 for jid in slide_ids):
+                kin_foot_slide_qpos = [int(model.jnt_qposadr[jid]) for jid in slide_ids]
+                kin_foot_slide_dof = [int(model.jnt_dofadr[jid]) for jid in slide_ids]
+                driven_ids.update(slide_ids)
+
+            leg_names = (
+                "l_hip_pitch_joint",
+                "l_calf_joint",
+                "l_ankle_pitch_joint",
+                "l_hip_roll_joint",
+                "l_ankle_roll_joint",
+                "r_hip_pitch_joint",
+                "r_calf_joint",
+                "r_ankle_pitch_joint",
+                "r_hip_roll_joint",
+                "r_ankle_roll_joint",
+            )
+            leg_ids = [mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, self._get_name(n)) for n in leg_names]
+            if all(jid >= 0 for jid in leg_ids):
+                kin_leg_qpos = [int(model.jnt_qposadr[jid]) for jid in leg_ids]
+                kin_leg_dof = [int(model.jnt_dofadr[jid]) for jid in leg_ids]
+                driven_ids.update(leg_ids)
+
             for jid in range(model.njnt):
-                if jid in head_ids:
+                if jid in driven_ids:
                     continue
                 jname = mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_JOINT, jid) or ""
                 if jname.startswith(prefix):
                     pinned_qpos.append(int(model.jnt_qposadr[jid]))
                     pinned_dof.append(int(model.jnt_dofadr[jid]))
-            # Disable leg/arm collision geoms in kinematic mode (keeping torso/body collider)
-            # so MuJoCo does not spend solver iterations on pinned foot-ground contacts.
-            keep_colliders = {self._get_name("body_collider"), self._get_name("torso_link_collision0")}
+
+            # Keep only foot colliders active in kinematic mode, masked (contype=0, conaffinity=2)
+            # to collide exclusively with the ball (contype=3) and never with the floor or other
+            # robots. Set slightly elastic solref + higher priority than ball so swinging foot taps
+            # transfer realistic impulse while ball-floor contact remains critically damped.
+            foot_collider_names = {
+                self._get_name("l_foot_collider"),
+                self._get_name("r_foot_collider"),
+                self._get_name("l_ankle_roll_link_collision0"),
+                self._get_name("r_ankle_roll_link_collision0"),
+            }
             for gid in range(model.ngeom):
                 gname = mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_GEOM, gid) or ""
                 body_name = mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_BODY, int(model.geom_bodyid[gid])) or ""
-                if body_name.startswith(prefix) and gname not in keep_colliders:
+                if not body_name.startswith(prefix):
+                    continue
+                if gname in foot_collider_names:
+                    model.geom_contype[gid] = 0
+                    model.geom_conaffinity[gid] = 2
+                    model.geom_priority[gid] = 2
+                    model.geom_solref[gid] = [0.025, 0.45]
+                else:
                     model.geom_contype[gid] = 0
                     model.geom_conaffinity[gid] = 0
 
+        self.kin_foot_slide_qpos = np.array(kin_foot_slide_qpos, dtype=np.intp)
+        self.kin_foot_slide_dof = np.array(kin_foot_slide_dof, dtype=np.intp)
+        self.kin_leg_qpos = np.array(kin_leg_qpos, dtype=np.intp)
+        self.kin_leg_dof = np.array(kin_leg_dof, dtype=np.intp)
         self.pinned_qpos_indices = np.array(pinned_qpos, dtype=np.intp)
         self.pinned_dof_indices = np.array(pinned_dof, dtype=np.intp)
         self.collision_geom_ids: tuple[int, ...] = self._collect_collision_geom_ids(model)

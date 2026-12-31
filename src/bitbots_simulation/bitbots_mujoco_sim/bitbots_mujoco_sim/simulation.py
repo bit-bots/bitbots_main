@@ -73,8 +73,132 @@ AUTOREF_STEP_FREQUENCY = 10
 # Kinematic simulation defaults (50 Hz physics step aligned with 16.67 Hz camera / ground truth).
 KINEMATIC_TIMESTEP = 0.02
 KINEMATIC_BALL_SOLREF = (0.04, 1.0)
-KINEMATIC_ROBOT_RADIUS = 0.18
+KINEMATIC_ROBOT_RADIUS = 0.15
 KINEMATIC_KICK_REACH = 0.55
+KINEMATIC_GAIT_CADENCE_HZ = 2.0
+
+
+def compute_kinematic_foot_slides(
+    gait_phase: float,
+    cmd_vx: float,
+    cmd_vy: float,
+    *,
+    walking: bool,
+) -> tuple[tuple[float, float, float, float], tuple[float, float, float, float]]:
+    """Compute (qpos, qvel) for kinematic_capsule's 4 foot slide joints (lx, ly, rx, ry)."""
+    if not walking:
+        return (0.0, 0.0, 0.0, 0.0), (0.0, 0.0, 0.0, 0.0)
+    omega = math.tau * KINEMATIC_GAIT_CADENCE_HZ
+    ax = max(-0.08, min(0.12, 0.10 * (cmd_vx / 0.6)))
+    if abs(ax) < 0.03:
+        ax = 0.03 if cmd_vx >= 0.0 else -0.03
+    ay = max(-0.07, min(0.07, 0.07 * (cmd_vy / 0.5)))
+
+    s_l = math.sin(gait_phase)
+    c_l = math.cos(gait_phase)
+    # Right foot is pi out of phase -> sin(ph+pi) = -s_l, cos(ph+pi) = -c_l
+    qpos = (ax * s_l, ay * s_l, -ax * s_l, -ay * s_l)
+    qvel = (ax * omega * c_l, ay * omega * c_l, -ax * omega * c_l, -ay * omega * c_l)
+    return qpos, qvel
+
+
+def compute_kinematic_piplus_legs(
+    gait_phase: float,
+    cmd_vx: float,
+    cmd_vy: float,
+    *,
+    walking: bool,
+) -> tuple[tuple[float, ...], tuple[float, ...]]:
+    """Compute (qpos, qvel) for pi_plus's 10 kinematic leg joints.
+
+    Joint order matches Robot.kin_leg_qpos:
+      (l_hip_pitch, l_calf, l_ankle_pitch, l_hip_roll, l_ankle_roll,
+       r_hip_pitch, r_calf, r_ankle_pitch, r_hip_roll, r_ankle_roll)
+    """
+    if not walking:
+        zeros = (0.0,) * 10
+        return zeros, zeros
+
+    omega = math.tau * KINEMATIC_GAIT_CADENCE_HZ
+    ax = max(-0.08, min(0.12, 0.10 * (cmd_vx / 0.6)))
+    if abs(ax) < 0.03:
+        ax = 0.03 if cmd_vx >= 0.0 else -0.03
+    ay = max(-0.07, min(0.07, 0.07 * (cmd_vy / 0.5)))
+
+    # 1 rad hip pitch shifts the foot ~0.28 m in x; 1 rad hip roll shifts ~0.28 m in y.
+    hip_amp = ax / 0.28
+    roll_amp = ay / 0.28
+    base_knee = 0.15
+    swing_knee_half = 0.38  # knee flexes smoothly between 0.15 and 0.91 rad (~3.2 cm foot lift on forward swing)
+
+    # Left leg (phase = gait_phase, axes: hip_pitch=+y, calf=-y, ankle_pitch=+y)
+    s_l = math.sin(gait_phase)
+    c_l = math.cos(gait_phase)
+    l_knee = base_knee + swing_knee_half * (1.0 + c_l)
+    l_knee_dot = -swing_knee_half * omega * s_l
+    l_hip_fwd = hip_amp * s_l + 0.40 * l_knee - 0.15
+    l_hip_fwd_dot = hip_amp * omega * c_l + 0.40 * l_knee_dot
+    l_hip_pitch = -l_hip_fwd
+    l_hip_pitch_dot = -l_hip_fwd_dot
+    l_calf = -l_knee
+    l_calf_dot = -l_knee_dot
+    l_ank_raw = -(l_knee - l_hip_fwd)
+    l_ankle_pitch = max(-0.80, min(0.80, l_ank_raw))
+    l_ankle_pitch_dot = -(l_knee_dot - l_hip_fwd_dot) if -0.80 < l_ank_raw < 0.80 else 0.0
+    # Clamp hip_roll to safe joint range (l_hip_roll range is [-0.15, 3.1])
+    l_roll_raw = roll_amp * s_l
+    l_hip_roll = max(-0.12, min(0.35, l_roll_raw))
+    l_hip_roll_dot = roll_amp * omega * c_l if -0.12 < l_roll_raw < 0.35 else 0.0
+    l_ankle_roll = -l_hip_roll
+    l_ankle_roll_dot = -l_hip_roll_dot
+
+    # Right leg (phase = gait_phase + pi, axes: hip_pitch=-y, calf=+y, ankle_pitch=-y)
+    s_r = -s_l
+    c_r = -c_l
+    r_knee = base_knee + swing_knee_half * (1.0 + c_r)
+    r_knee_dot = -swing_knee_half * omega * s_r
+    r_hip_fwd = hip_amp * s_r + 0.40 * r_knee - 0.15
+    r_hip_fwd_dot = hip_amp * omega * c_r + 0.40 * r_knee_dot
+    r_hip_pitch = r_hip_fwd
+    r_hip_pitch_dot = r_hip_fwd_dot
+    r_calf = r_knee
+    r_calf_dot = r_knee_dot
+    r_ank_raw = r_knee - r_hip_fwd
+    r_ankle_pitch = max(-0.80, min(0.80, r_ank_raw))
+    r_ankle_pitch_dot = (r_knee_dot - r_hip_fwd_dot) if -0.80 < r_ank_raw < 0.80 else 0.0
+    # r_hip_roll range is [-3.1, 0.15]
+    r_roll_raw = roll_amp * s_r
+    r_hip_roll = max(-0.35, min(0.12, r_roll_raw))
+    r_hip_roll_dot = roll_amp * omega * c_r if -0.35 < r_roll_raw < 0.12 else 0.0
+    r_ankle_roll = -r_hip_roll
+    r_ankle_roll_dot = -r_hip_roll_dot
+
+    qpos = (
+        l_hip_pitch,
+        l_calf,
+        l_ankle_pitch,
+        l_hip_roll,
+        l_ankle_roll,
+        r_hip_pitch,
+        r_calf,
+        r_ankle_pitch,
+        r_hip_roll,
+        r_ankle_roll,
+    )
+    qvel = (
+        l_hip_pitch_dot,
+        l_calf_dot,
+        l_ankle_pitch_dot,
+        l_hip_roll_dot,
+        l_ankle_roll_dot,
+        r_hip_pitch_dot,
+        r_calf_dot,
+        r_ankle_pitch_dot,
+        r_hip_roll_dot,
+        r_ankle_roll_dot,
+    )
+    return qpos, qvel
+
 
 # Vertical distance (meters) of web viewer plane images from their plane, to avoid z-fighting
 # with the geometry that mjviser draws at the plane's height.
@@ -169,6 +293,9 @@ class Simulation(Node):
             ball_geom_id = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_GEOM, BALL_GEOM_NAME)
             if ball_geom_id >= 0:
                 self.model.geom_solref[ball_geom_id] = KINEMATIC_BALL_SOLREF
+                # Bit 0 collides with floor/goals; bit 1 collides with kinematic robot feet (contype=0, conaffinity=2).
+                self.model.geom_contype[ball_geom_id] = 3
+                self.model.geom_conaffinity[ball_geom_id] = 1
         self._apply_jersey_overrides()
         self.data: mujoco.MjData = mujoco.MjData(self.model)
         self.field_dimensions = load_field_dimensions(self.field_name, self.model)
@@ -451,7 +578,13 @@ class Simulation(Node):
         mujoco.mj_forward(self.model, self.data)
 
     def _write_kinematic_robot_state(
-        self, robot_sim: "RobotSimulation", *, vx_world: float, vy_world: float, wz: float
+        self,
+        robot_sim: "RobotSimulation",
+        *,
+        vx_world: float,
+        vy_world: float,
+        wz: float,
+        include_gait_vel: bool = True,
     ) -> None:
         rob = robot_sim.robot
         if rob.freejoint_qpos_adr >= 0:
@@ -475,13 +608,24 @@ class Simulation(Node):
         if rob.head_pitch_qpos_adr >= 0:
             self.data.qpos[rob.head_pitch_qpos_adr] = robot_sim.kin_head_pitch
             self.data.qvel[rob.head_pitch_dof_adr] = 0.0
+        if len(rob.kin_foot_slide_qpos) > 0:
+            vx, vy, _ = robot_sim.kin_cmd_vel
+            qpos, qvel = compute_kinematic_foot_slides(robot_sim.kin_gait_phase, vx, vy, walking=robot_sim.kin_walking)
+            self.data.qpos[rob.kin_foot_slide_qpos] = qpos
+            self.data.qvel[rob.kin_foot_slide_dof] = qvel if include_gait_vel else 0.0
+        if len(rob.kin_leg_qpos) > 0:
+            vx, vy, _ = robot_sim.kin_cmd_vel
+            qpos, qvel = compute_kinematic_piplus_legs(robot_sim.kin_gait_phase, vx, vy, walking=robot_sim.kin_walking)
+            self.data.qpos[rob.kin_leg_qpos] = qpos
+            self.data.qvel[rob.kin_leg_dof] = qvel if include_gait_vel else 0.0
         if len(rob.pinned_qpos_indices) > 0:
             self.data.qpos[rob.pinned_qpos_indices] = 0.0
             self.data.qvel[rob.pinned_dof_indices] = 0.0
 
     def _step_kinematic_motion(self) -> None:
-        """Integrate planar robot poses, resolve overlaps, and apply pending ball kicks."""
+        """Integrate planar robot poses, advance leg gait, resolve overlaps, and apply kicks."""
         dt = self.timestep
+        omega = math.tau * KINEMATIC_GAIT_CADENCE_HZ
         world_vels: list[tuple[float, float, float]] = []
 
         for robot_sim in self.robots:
@@ -490,10 +634,15 @@ class Simulation(Node):
             if hasattr(self, "_drag_targets") and adr in self._drag_targets:
                 robot_sim.kin_x = float(self._drag_targets[adr][0])
                 robot_sim.kin_y = float(self._drag_targets[adr][1])
+                robot_sim.kin_walking = False
                 world_vels.append((0.0, 0.0, 0.0))
                 continue
 
             vx, vy, wz = robot_sim.kin_cmd_vel
+            move_mag = math.hypot(vx, vy) + 0.2 * abs(wz)
+            robot_sim.kin_walking = move_mag > 0.05
+            if robot_sim.kin_walking:
+                robot_sim.kin_gait_phase = (robot_sim.kin_gait_phase + omega * dt) % math.tau
             cos_y = math.cos(robot_sim.kin_yaw)
             sin_y = math.sin(robot_sim.kin_yaw)
             vx_w = cos_y * vx - sin_y * vy
@@ -546,7 +695,7 @@ class Simulation(Node):
     def _repin_kinematic_robots(self) -> None:
         """Re-pin kinematic robot poses after mj_step so ball contacts never tip robots over."""
         for robot_sim in self.robots:
-            self._write_kinematic_robot_state(robot_sim, vx_world=0.0, vy_world=0.0, wz=0.0)
+            self._write_kinematic_robot_state(robot_sim, vx_world=0.0, vy_world=0.0, wz=0.0, include_gait_vel=False)
         mujoco.mj_kinematics(self.model, self.data)
 
     def _find_robot_indices(self) -> list[int]:
@@ -1590,6 +1739,8 @@ class RobotSimulation:
         self.kin_z = DEFAULT_BASE_HEIGHT
         self.kin_yaw = 0.0
         self.kin_cmd_vel: tuple[float, float, float] = (0.0, 0.0, 0.0)
+        self.kin_gait_phase = 0.0
+        self.kin_walking = False
         self.kin_head_yaw = 0.0
         self.kin_head_pitch = 0.25
         self._pending_kick: tuple[float, float, float] | None = None
