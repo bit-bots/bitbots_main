@@ -22,7 +22,8 @@
     <arg name="rl_motion" default="true" description="Whether to use the RL motion system instead of the regular one" />
     <arg name="web" default="true" description="Use web-based mjviser viewer instead of the native MuJoCo viewer"/>
     <arg name="simulator" default="mujoco" description="Select simulator backend: mujoco (3D MuJoCo physics/kinematics) or 2d (pure-Python 2D kinematic simulator)"/>
-    <arg name="kinematic_robot_model" default="auto" description="Robot model for MuJoCo kinematic mode: auto (capsule for fake_3d/none, piplus for real/segmentation), capsule, or piplus"/>
+    <arg name="robot_type" default="piplus" description="MuJoCo robot model to attach: piplus (full-poly) or piplus_simple (decimated visual meshes)"/>
+    <arg name="kinematic_robot_model" default="auto" description="Robot model for MuJoCo kinematic mode: auto (capsule for fake_3d/none, robot_type for real/segmentation), capsule, piplus, or piplus_simple"/>
     <arg name="real_time_factor" default="1.0" description="Target real-time factor for the 2D simulator (zero or negative runs uncapped)"/>
     <arg name="publish_markers" default="false" description="Publish RViz2 markers for simulator:=2d"/>
     <arg name="rviz" default="false" description="Launch RViz2 with the bitbots_2d_sim view when simulator:=2d"/>
@@ -44,7 +45,8 @@
             <arg name="fake_perception_noise_stddev" value="$(var fake_perception_noise_stddev)" />
             <arg name="segmentation_scale" value="$(var segmentation_scale)" />
             <arg name="kinematic_motion" value="$(eval '\'true\' if \'$(var motion)\'.strip().lower() == \'fake\' else \'false\'')" />
-            <arg name="kinematic_robot_model" value="$(eval '\'piplus\' if (\'$(var kinematic_robot_model)\'.strip().lower() == \'piplus\' or (\'$(var kinematic_robot_model)\'.strip().lower() == \'auto\' and \'$(var vision)\'.strip().lower() in (\'real\', \'segmentation\'))) else \'capsule\'')" />
+            <arg name="robot_type" value="$(var robot_type)" />
+            <arg name="kinematic_robot_model" value="$(eval '\'capsule\' if (\'$(var kinematic_robot_model)\'.strip().lower() == \'capsule\' or (\'$(var kinematic_robot_model)\'.strip().lower() == \'auto\' and \'$(var vision)\'.strip().lower() not in (\'real\', \'segmentation\'))) else (\'$(var robot_type)\' if \'$(var kinematic_robot_model)\'.strip().lower() == \'auto\' else \'$(var kinematic_robot_model)\'.strip().lower())')" />
             <arg name="fake_motion" value="$(eval '\'true\' if \'$(var motion)\'.strip().lower() == \'fake\' else \'false\'')" />
             <arg name="fake_motion_odom_drift" value="$(var fake_motion_odom_drift)" />
             <arg name="fake_motion_kick_speed_noise" value="$(var fake_motion_kick_speed_noise)" />

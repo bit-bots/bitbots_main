@@ -40,39 +40,31 @@
     <mesh name="jersey_mesh" file="jersey.OBJ"/>
     <mesh name="base_link" file="base_link.STL"/>
     <mesh name="torso_link" file="torso_link.STL"/>
-    <mesh name="torso_link_simplify" file="torso_link_simplify.STL"/>
     <mesh name="r_shoulder_pitch_link" file="r_shoulder_pitch_link.STL"/>
-    <mesh name="r_shoulder_pitch_link_simplify" file="r_shoulder_pitch_link_simplify.STL"/>
     <mesh name="r_shoulder_roll_link" file="r_shoulder_roll_link.STL"/>
     <mesh name="r_upper_arm_link" file="r_upper_arm_link.STL"/>
     <mesh name="r_elbow_link" file="r_elbow_link.STL"/>
     <mesh name="r_wrist_link" file="r_wrist_link.STL"/>
     <mesh name="l_shoulder_pitch_link" file="l_shoulder_pitch_link.STL"/>
-    <mesh name="l_shoulder_pitch_link_simplify" file="l_shoulder_pitch_link_simplify.STL"/>
     <mesh name="l_shoulder_roll_link" file="l_shoulder_roll_link.STL"/>
     <mesh name="l_upper_arm_link" file="l_upper_arm_link.STL"/>
     <mesh name="l_elbow_link" file="l_elbow_link.STL"/>
     <mesh name="l_wrist_link" file="l_wrist_link.STL"/>
     <mesh name="head_yaw_link" file="head_yaw_link.STL"/>
-    <mesh name="head_yaw_link_simplify" file="head_yaw_link_simplify.STL"/>
     <mesh name="head_pitch_link" file="head_pitch_link.STL"/>
     <mesh name="camera_link" file="camera_link.STL"/>
     <mesh name="r_hip_pitch_link" file="r_hip_pitch_link.STL"/>
     <mesh name="r_hip_roll_link" file="r_hip_roll_link.STL"/>
     <mesh name="r_thigh_link" file="r_thigh_link.STL"/>
     <mesh name="r_calf_link" file="r_calf_link.STL"/>
-    <mesh name="r_calf_link_simplify" file="r_calf_link_simplify.STL"/>
     <mesh name="r_ankle_pitch_link" file="r_ankle_pitch_link.STL"/>
     <mesh name="r_ankle_roll_link" file="r_ankle_roll_link.STL"/>
-    <mesh name="r_ankle_roll_link_simplify" file="r_ankle_roll_link_simplify.STL"/>
     <mesh name="l_hip_pitch_link" file="l_hip_pitch_link.STL"/>
     <mesh name="l_hip_roll_link" file="l_hip_roll_link.STL"/>
     <mesh name="l_thigh_link" file="l_thigh_link.STL"/>
     <mesh name="l_calf_link" file="l_calf_link.STL"/>
-    <mesh name="l_calf_link_simplify" file="l_calf_link_simplify.STL"/>
     <mesh name="l_ankle_pitch_link" file="l_ankle_pitch_link.STL"/>
     <mesh name="l_ankle_roll_link" file="l_ankle_roll_link.STL"/>
-    <mesh name="l_ankle_roll_link_simplify" file="l_ankle_roll_link_simplify.STL"/>
   </asset>
 
   <worldbody>

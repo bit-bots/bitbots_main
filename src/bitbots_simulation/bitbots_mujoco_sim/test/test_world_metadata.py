@@ -1,9 +1,16 @@
+from pathlib import Path
+
 import mujoco
+import numpy as np
 import pytest
 from ament_index_python.packages import get_package_share_directory
 from bitbots_mujoco_sim.game_setup import compute_robot_metadata, load_field_dimensions
 from bitbots_mujoco_sim.world import (
     BASE_TEAM_ID,
+    PIPLUS_MODEL,
+    PIPLUS_SIMPLE_MODEL,
+    PIPLUS_SIMPLE_XML,
+    PIPLUS_XML,
     compute_robot_poses,
     generate_world_xml,
 )
@@ -110,3 +117,40 @@ def test_load_field_dimensions_rejects_missing_ball_or_goal():
     )
     with pytest.raises(ValueError, match="goal_frame"):
         load_field_dimensions("hsl_kid", model_no_goal)
+
+
+def test_piplus_simple_matches_default_physics_with_reduced_meshes():
+    sim_share = Path(get_package_share_directory("bitbots_mujoco_sim"))
+    full_model = mujoco.MjModel.from_xml_path(str(sim_share / "xml" / PIPLUS_XML))
+    simple_model = mujoco.MjModel.from_xml_path(str(sim_share / "xml" / PIPLUS_SIMPLE_XML))
+
+    assert (
+        simple_model.nq,
+        simple_model.nv,
+        simple_model.nu,
+        simple_model.nbody,
+        simple_model.njnt,
+        simple_model.ngeom,
+        simple_model.nsensor,
+    ) == (
+        full_model.nq,
+        full_model.nv,
+        full_model.nu,
+        full_model.nbody,
+        full_model.njnt,
+        full_model.ngeom,
+        full_model.nsensor,
+    )
+    assert np.allclose(simple_model.key_qpos, full_model.key_qpos)
+    assert np.allclose(simple_model.key_ctrl, full_model.key_ctrl)
+    assert int(simple_model.mesh_facenum.sum()) * 20 < int(full_model.mesh_facenum.sum())
+
+    world_simple = generate_world_xml((2, 2), str(sim_share), PIPLUS_SIMPLE_MODEL, field_name="hsl_kid")
+    world_simple_text = world_simple.read_text(encoding="utf-8")
+    assert PIPLUS_SIMPLE_XML in world_simple_text
+    assert PIPLUS_XML not in world_simple_text
+    compiled = mujoco.MjModel.from_xml_path(str(world_simple))
+    assert compiled.nq > 0
+
+    world_default = generate_world_xml((1, 0), str(sim_share), PIPLUS_MODEL, field_name="hsl_kid")
+    assert PIPLUS_XML in world_default.read_text(encoding="utf-8")

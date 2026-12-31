@@ -61,7 +61,7 @@ TEAMPLAYER_ARGS = [
 VALID_VISION_MODES = ("real", "fake_3d", "segmentation", "none")
 VALID_MOTION_MODES = ("real", "fake", "none")
 VALID_SIMULATORS = ("mujoco", "2d")
-VALID_KINEMATIC_MODELS = ("auto", "capsule", "piplus")
+VALID_KINEMATIC_MODELS = ("auto", "capsule", "piplus", "piplus_simple")
 VALID_DOMAIN_BRIDGES = ("ros", "zenoh")
 
 
@@ -486,8 +486,15 @@ def launch_setup(context):
         use_capsule = kinematic_motion and (
             kinematic_model == "capsule" or (kinematic_model == "auto" and not (camera_active or segmentation_vision))
         )
-        resolved_robot_type = KINEMATIC_CAPSULE_MODEL if use_capsule else robot_type
-        resolved_kin_model = "capsule" if use_capsule else "piplus"
+        if use_capsule:
+            resolved_robot_type = KINEMATIC_CAPSULE_MODEL
+            resolved_kin_model = "capsule"
+        elif kinematic_motion and kinematic_model != "auto":
+            resolved_robot_type = kinematic_model
+            resolved_kin_model = kinematic_model
+        else:
+            resolved_robot_type = robot_type
+            resolved_kin_model = robot_type
 
         world_file = generate_world_xml(
             teams,
@@ -528,6 +535,7 @@ def launch_setup(context):
                         "segmentation_scale": segmentation_scale,
                         "kinematic_motion": kinematic_motion,
                         "kinematic_robot_model": resolved_kin_model,
+                        "robot_type": resolved_robot_type,
                         "fieldname": field_name,
                         "num_robots": num_robots_spec,
                         "autoref": use_autoref,
@@ -656,7 +664,7 @@ def generate_launch_description():
         DeclareLaunchArgument(
             "robot_type",
             default_value="piplus",
-            description="Set the type of robot used (piplus, x02)",
+            description="Set the type of robot used (piplus, piplus_simple, x02)",
         ),
         DeclareLaunchArgument(
             "fieldname",
@@ -716,7 +724,7 @@ def generate_launch_description():
         DeclareLaunchArgument(
             "kinematic_robot_model",
             default_value="auto",
-            description="Robot model in MuJoCo kinematic mode: auto (capsule for fake_3d/none, piplus for real/segmentation), capsule, or piplus",
+            description="Robot model in MuJoCo kinematic mode: auto (capsule for fake_3d/none, robot_type for real/segmentation), capsule, piplus, or piplus_simple",
         ),
         DeclareLaunchArgument(
             "real_time_factor",

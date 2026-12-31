@@ -70,9 +70,19 @@ GOAL_POST_RADIUS = 0.05
 # other geoms, so that renderers which ignore transparency can hide the nets.
 GOAL_NET_GEOM_GROUP = 1
 
+# Robot model names and their corresponding MuJoCo XML files under xml/.
+PIPLUS_MODEL = "piplus"
+PIPLUS_XML = "pi_plus.xml"
+PIPLUS_SIMPLE_MODEL = "piplus_simple"
+PIPLUS_SIMPLE_XML = "pi_plus_simple.xml"
 # Lightweight capsule robot model name used in kinematic MuJoCo mode when full meshes are not needed.
 KINEMATIC_CAPSULE_MODEL = "kinematic_capsule"
 KINEMATIC_CAPSULE_XML = "kinematic_robot.xml"
+ROBOT_MODEL_XMLS: dict[str, str] = {
+    PIPLUS_MODEL: PIPLUS_XML,
+    PIPLUS_SIMPLE_MODEL: PIPLUS_SIMPLE_XML,
+    KINEMATIC_CAPSULE_MODEL: KINEMATIC_CAPSULE_XML,
+}
 
 
 @dataclass(frozen=True)
@@ -595,15 +605,16 @@ def generate_world_xml(
     if asset is None:
         asset = ET.SubElement(root, "asset")
 
-    # Swap the attached robot model XML to the lightweight capsule model when requested so
-    # MuJoCo never loads full STL meshes in kinematic mode.
-    if robot_type == KINEMATIC_CAPSULE_MODEL:
+    # Swap the attached robot model XML when a non-default model (e.g. piplus_simple or
+    # kinematic_capsule) is requested so MuJoCo only loads the selected model's meshes.
+    target_xml = ROBOT_MODEL_XMLS.get(robot_type)
+    if target_xml is not None and target_xml != PIPLUS_XML:
         for model_elem in asset.findall("model"):
-            if model_elem.get("file") == "pi_plus.xml":
-                model_elem.set("file", KINEMATIC_CAPSULE_XML)
+            if model_elem.get("file") == PIPLUS_XML:
+                model_elem.set("file", target_xml)
                 break
         else:
-            ET.SubElement(asset, "model", {"file": KINEMATIC_CAPSULE_XML})
+            ET.SubElement(asset, "model", {"file": target_xml})
 
     worldbody = root.find("worldbody")
     if worldbody is None:

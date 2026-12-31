@@ -318,3 +318,25 @@ def test_sim_2d_launch_rviz_and_record_enable_markers():
     )
     sim2d_rec = next(params for exec_name, params in nodes_rec if exec_name == "sim_2d")
     assert sim2d_rec["publish_markers"] is True
+
+
+def test_simulator_teamplayer_launch_accepts_piplus_simple():
+    pkg_bringup = Path(get_package_share_directory("bitbots_bringup"))
+    nodes, _ = _evaluate_launch(
+        pkg_bringup / "launch" / "simulator_teamplayer.launch",
+        {
+            "robot_type": "piplus_simple",
+            "vision": "real",
+            "motion": "fake",
+            "kinematic_robot_model": "auto",
+            "behavior": "false",
+            "path_planning": "false",
+            "game_controller": "false",
+            "world_model": "false",
+            "localization": "static",
+            "ipm": "false",
+        },
+    )
+    sim_params = next(params for exec_name, params in nodes if exec_name == "sim")
+    assert sim_params["robot_type"] == "piplus_simple"
+    assert sim_params["kinematic_robot_model"] == "piplus_simple"

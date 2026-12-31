@@ -58,7 +58,14 @@ from bitbots_mujoco_sim.sim_fakers import (
     build_fakers_config_from_node,
     declare_faker_parameters,
 )
-from bitbots_mujoco_sim.world import KINEMATIC_CAPSULE_MODEL, generate_world_xml, parse_num_robots
+from bitbots_mujoco_sim.world import (
+    KINEMATIC_CAPSULE_MODEL,
+    PIPLUS_MODEL,
+    PIPLUS_XML,
+    ROBOT_MODEL_XMLS,
+    generate_world_xml,
+    parse_num_robots,
+)
 
 # Converts MuJoCo camera frame (+x right, +y up, -z forward) to ROS optical frame (+x right, +y down, +z forward).
 _MUJOCO_CAM_TO_ROS_OPTICAL = np.diag([1.0, -1.0, -1.0])
@@ -251,6 +258,7 @@ class Simulation(Node):
         self.declare_parameter("segmentation_scale", 0.5)
         self.declare_parameter("kinematic_motion", False)
         self.declare_parameter("kinematic_robot_model", "capsule")
+        self.declare_parameter("robot_type", PIPLUS_MODEL)
         declare_faker_parameters(self)
 
         self.package_path = get_package_share_directory("bitbots_mujoco_sim")
@@ -259,6 +267,7 @@ class Simulation(Node):
             self.get_parameter("kinematic_motion").get_parameter_value().bool_value or self.fake_motion_active
         )
         self.kinematic_robot_model: str = self.get_parameter("kinematic_robot_model").get_parameter_value().string_value
+        self.robot_type: str = self.get_parameter("robot_type").get_parameter_value().string_value
         self.field_name: str = self.get_parameter("fieldname").get_parameter_value().string_value
         self.teams: tuple[int, int] = parse_num_robots(
             self.get_parameter("num_robots").get_parameter_value().string_value
@@ -527,10 +536,11 @@ class Simulation(Node):
     def _apply_home_keyframe(self) -> None:
         """Apply the 'home' keyframe joint values to all robots, leaving freejoints untouched.
 
-        The keyframe is defined in pi_plus.xml. Since attached sub-model keyframes are not
-        merged into the compiled world model, we load the robot model separately to read them.
+        Since attached sub-model keyframes are not merged into the compiled world model, we load
+        the active robot model XML separately to read its home keyframe.
         """
-        robot_model_path = str(Path(self.package_path) / "xml" / "pi_plus.xml")
+        robot_xml = ROBOT_MODEL_XMLS.get(self.robot_type, PIPLUS_XML)
+        robot_model_path = str(Path(self.package_path) / "xml" / robot_xml)
         robot_model = mujoco.MjModel.from_xml_path(robot_model_path)
         key_id = mujoco.mj_name2id(robot_model, mujoco.mjtObj.mjOBJ_KEY, "home")
         if key_id < 0:
@@ -566,9 +576,15 @@ class Simulation(Node):
         mujoco.mj_forward(self.model, self.data)
 
     def _generate_default_world(self) -> str:
-        robot_type = (
-            KINEMATIC_CAPSULE_MODEL if (self.kinematic_motion and self.kinematic_robot_model == "capsule") else "piplus"
-        )
+        if self.kinematic_motion:
+            if self.kinematic_robot_model == "capsule":
+                robot_type = KINEMATIC_CAPSULE_MODEL
+            elif self.kinematic_robot_model in ROBOT_MODEL_XMLS:
+                robot_type = self.kinematic_robot_model
+            else:
+                robot_type = self.robot_type
+        else:
+            robot_type = self.robot_type
         return str(generate_world_xml(self.teams, self.package_path, robot_type, field_name=self.field_name))
 
     def _init_kinematic_poses(self) -> None:
