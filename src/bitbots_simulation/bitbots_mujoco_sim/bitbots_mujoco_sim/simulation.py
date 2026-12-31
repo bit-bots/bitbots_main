@@ -67,8 +67,12 @@ BALL_BODY_NAME = "ball"
 BALL_JOINT_NAME = "ball-root"
 BALL_GEOM_NAME = "ball"
 
-# Run autoref every N physics steps (10 steps at 0.002 s = 50 Hz).
-AUTOREF_STEP_FREQUENCY = 10
+# Target publishing / update periods (seconds) for physics-step event scheduling.
+AUTOREF_TARGET_PERIOD = 0.02
+CLOCK_TARGET_PERIOD = 0.01
+CAMERA_TARGET_PERIOD = 0.06
+# Default autoref step divisor for the standard physics timestep.
+AUTOREF_STEP_FREQUENCY = 4
 
 # Kinematic simulation defaults (50 Hz physics step aligned with 16.67 Hz camera / ground truth).
 KINEMATIC_TIMESTEP = 0.02
@@ -476,25 +480,31 @@ class Simulation(Node):
             self._register_autoref_services()
             self._update_autoref_snapshot()
         self.early_events = []
-        self._autoref_step_frequency = 1 if self.kinematic_motion else AUTOREF_STEP_FREQUENCY
+        self._autoref_step_frequency = max(1, round(AUTOREF_TARGET_PERIOD / self.timestep))
         if self.kinematic_motion:
             self.penalty_detectors = None
             self.early_events.append({"frequency": 1, "handler": self._step_kinematic_motion})
+            camera_step_freq = max(1, round(CAMERA_TARGET_PERIOD / self.timestep))
             self.events = [
-                # At 50 Hz kinematic timestep: /clock at 50 Hz, cameras & ground truth at 16.67 Hz.
+                # Keep /clock at the kinematic step rate and cameras & ground truth aligned to it.
                 {"frequency": 1, "handler": self.publish_clock_event},
-                {"frequency": 3, "handler": self._publish_cameras},
-                {"frequency": 3, "handler": self._publish_ground_truth},
+                {"frequency": camera_step_freq, "handler": self._publish_cameras},
+                {"frequency": camera_step_freq, "handler": self._publish_ground_truth},
             ]
         else:
+            clock_step_freq = max(1, round(CLOCK_TARGET_PERIOD / self.timestep))
+            camera_step_freq = max(
+                clock_step_freq,
+                round(CAMERA_TARGET_PERIOD / (self.timestep * clock_step_freq)) * clock_step_freq,
+            )
             self.events = [
                 # Publish /clock, sensors, cameras, and ground truth on aligned step multiples so
                 # every message stamp matches a /clock tick and periodic/sleep-based control loops
                 # divide cleanly without aliasing.
-                {"frequency": 5, "handler": self.publish_clock_event},
-                {"frequency": 5, "handler": self._publish_robot_states},
-                {"frequency": 30, "handler": self._publish_cameras},
-                {"frequency": 30, "handler": self._publish_ground_truth},
+                {"frequency": clock_step_freq, "handler": self.publish_clock_event},
+                {"frequency": clock_step_freq, "handler": self._publish_robot_states},
+                {"frequency": camera_step_freq, "handler": self._publish_cameras},
+                {"frequency": camera_step_freq, "handler": self._publish_ground_truth},
             ]
         if self.autoref is not None:
             self.early_events.append({"frequency": 1, "handler": self._drain_autoref_actions})
@@ -728,11 +738,12 @@ class Simulation(Node):
             view.cam.distance = 12.0
             view.cam.azimuth = 135.0
             view.cam.elevation = -30.0
+            hud_step_freq = max(1, round(1.0 / (30.0 * self.timestep)))
             while view.is_running():
                 if not self.paused:
                     start_time = time.perf_counter()
                     self.step()
-                    if self.step_number % 16 == 0:  # approx 30 fps
+                    if self.step_number % hud_step_freq == 0:  # approx 30 fps
                         texts = [(None, mujoco.mjtGridPos.mjGRID_TOPLEFT, f"RTF: {self.measured_rtf:.2f}x", "")]
                         if self._last_autoref_snapshot is not None:
                             texts.append(

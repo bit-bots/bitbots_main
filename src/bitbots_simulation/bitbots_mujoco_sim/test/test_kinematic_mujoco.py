@@ -180,7 +180,7 @@ def test_kinematic_moving_feet_head_on_duel_breaks_away(robot_type):
     data.qvel[ball_dadr : ball_dadr + 6] = 0.0
 
     # Two robots walking head-on into the ball with slightly different phases
-    poses = [[-0.20, 0.0, 0.0, 0.0], [0.20, 0.0, math.pi, 1.1]]  # [x, y, yaw, phase]
+    poses = [[-0.20, 0.0, 0.0, 0.0], [0.20, 0.0, math.pi, 0.6]]  # [x, y, yaw, phase]
     omega = math.tau * KINEMATIC_GAIT_CADENCE_HZ
     max_ball_escape = 0.0
 

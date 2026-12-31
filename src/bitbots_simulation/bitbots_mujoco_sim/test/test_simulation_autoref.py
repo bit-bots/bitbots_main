@@ -497,3 +497,17 @@ def test_simulation_extracts_robot_physical_state_and_contact_maps(sim_1v1: Simu
     assert not state.is_fallen
     assert state.shoulder_width == pytest.approx(0.2168, abs=1e-3)
     assert len(state.footprint_xy) > 0
+
+
+def test_simulation_200hz_timestep_and_aligned_event_rates(sim_1v1: Simulation):
+    assert sim_1v1.timestep == pytest.approx(0.005)
+    assert sim_1v1.model.opt.iterations == 5
+    assert sim_1v1.model.opt.ls_iterations == 8
+    assert sim_1v1._autoref_step_frequency == AUTOREF_STEP_FREQUENCY == 4
+
+    freqs = {ev["handler"].__name__: ev["frequency"] for ev in sim_1v1.events}
+    assert freqs["publish_clock_event"] == 2
+    assert freqs["_publish_robot_states"] == 2
+    assert freqs["_publish_cameras"] == 12
+    assert freqs["_publish_ground_truth"] == 12
+    assert freqs["step_autoref_event"] == 4
