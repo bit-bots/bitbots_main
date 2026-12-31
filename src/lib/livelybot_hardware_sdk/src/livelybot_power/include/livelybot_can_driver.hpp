@@ -1,38 +1,43 @@
-#include <stdio.h>
-#include <stdlib.h>
-#include <unistd.h>
-#include <string.h>
-#include <net/if.h>
-#include <sys/ioctl.h>
-#include <sys/socket.h>
-#include <linux/can.h>
-#include <linux/can/raw.h>
-#include <thread>
+#pragma once
 
-typedef void (*callback_func)(int, unsigned char*,unsigned char);
+#include <linux/can.h>
+
+#include <atomic>
+#include <functional>
+#include <string>
+#include <thread>
 
 namespace livelybot_can
 {
-    class CAN_Driver
-    {
-    public:
-        CAN_Driver(const char* can_dev);
-        ~CAN_Driver(void);
-        void start(void);
-        void start_callback(callback_func func);
-        void send(unsigned int can_id, unsigned char* data, unsigned char len);
-        bool run_flag;
-    private:
-        const char* can_dev;
-        int can_socket;
-        struct can_frame frame_tx;
-        struct can_frame frame_rx;        
-        struct sockaddr_can addr;
-        struct ifreq ifr;
-        std::thread receive_thread;
-        int exit_flag = 0;
-        void init(void);
-        void receive(void);
-        void receive_callback(callback_func func);
-    };
-}
+/**
+ * Minimal SocketCAN (raw, classic CAN) driver.
+ *
+ * The constructor throws std::system_error if the interface does not exist or
+ * the socket cannot be bound, so callers never end up holding a closed fd.
+ */
+class CAN_Driver
+{
+public:
+    using Callback = std::function<void(const can_frame &)>;
+
+    explicit CAN_Driver(const std::string &can_dev);
+    ~CAN_Driver();
+
+    CAN_Driver(const CAN_Driver &) = delete;
+    CAN_Driver &operator=(const CAN_Driver &) = delete;
+
+    /** Start the receive thread. The callback runs on that thread. */
+    void start_callback(Callback callback);
+
+    /** Send one classic CAN frame. Returns false (and logs) on failure. */
+    bool send(canid_t can_id, const unsigned char *data, unsigned char len);
+
+private:
+    void receive_loop(Callback callback);
+
+    std::string can_dev_;
+    int can_socket_ = -1;
+    std::atomic<bool> run_flag_{false};
+    std::thread receive_thread_;
+};
+}  // namespace livelybot_can

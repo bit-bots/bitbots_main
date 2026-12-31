@@ -14,6 +14,7 @@
   <depend>std_msgs</depend>
   <depend>livelybot_serial</depend>
   <depend>livelybot_power</depend>
+  <exec_depend>livelybot_oled</exec_depend>
   <depend>yesense_imu</depend>
 
   <export>

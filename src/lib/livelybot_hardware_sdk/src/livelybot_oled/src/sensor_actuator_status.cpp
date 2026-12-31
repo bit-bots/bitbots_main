@@ -37,7 +37,8 @@ bool Sensor_actuator_status::read_usb_vid_pid(const std::string &port_path, int 
     return false;
 }
 
-Sensor_actuator_status::Sensor_actuator_status(int can1_num, int can2_num, int can3_num, int can4_num)
+Sensor_actuator_status::Sensor_actuator_status(int can1_num, int can2_num, int can3_num, int can4_num,
+                                               const std::string &port_name)
 {
     this->motor_status.can1_num = can1_num;
     this->motor_status.can2_num = can2_num;
@@ -45,11 +46,11 @@ Sensor_actuator_status::Sensor_actuator_status(int can1_num, int can2_num, int c
     this->motor_status.can4_num = can4_num;
     this->suc_flag = 0;
 
-    if (std::string(OLED_UART_DEV_NAME).find("/dev/ttyACM") == 0) {
+    if (port_name.find("/dev/ttyACM") == 0) {
         // Dynamic USB serial device: scan ports and check VID/PID
         const int target_vid = 0x0483;  // STMicroelectronics
         const int target_pid = 0x5740;  // Virtual COM Port
-        std::vector<std::string> ports = this->list_serial_ports(OLED_UART_DEV_NAME);
+        std::vector<std::string> ports = this->list_serial_ports(port_name);
         for (const std::string &port : ports) {
             int vid = 0, pid = 0;
             if (read_usb_vid_pid(port, vid, pid) && vid == target_vid && pid == target_pid) {
@@ -59,7 +60,7 @@ Sensor_actuator_status::Sensor_actuator_status(int can1_num, int can2_num, int c
             }
         }
     } else {
-        this->_ser.setPort(OLED_UART_DEV_NAME);
+        this->_ser.setPort(port_name);
     }
 
     this->_ser.setBaudrate(115200);
@@ -68,12 +69,25 @@ Sensor_actuator_status::Sensor_actuator_status(int can1_num, int can2_num, int c
 
     try {
         this->_ser.open();
-    } catch (const std::exception &) {
+    } catch (const std::exception &e) {
         // Serial port may not be connected during development; continue without it.
+        fprintf(stderr, "OLED: cannot open %s (%s), display updates disabled\n", port_name.c_str(), e.what());
     }
 
     if (this->_ser.isOpen()) {
         this->suc_flag = 1;
+    }
+}
+
+void Sensor_actuator_status::write_frame()
+{
+    if (!this->_ser.isOpen()) {
+        return;
+    }
+    try {
+        this->_ser.write(this->send_buff, this->send_buff[2] + 6);
+    } catch (const std::exception &e) {
+        fprintf(stderr, "OLED: write failed (%s)\n", e.what());
     }
 }
 
@@ -96,7 +110,7 @@ void Sensor_actuator_status::send_imu_status(bool imu_exist, float *rpy)
     this->send_buff[18] = 0x47;
     this->send_buff[19] = 0x74;
 
-    this->_ser.write(this->send_buff, this->send_buff[2] + 6);
+    write_frame();
 }
 
 void Sensor_actuator_status::send_motor_status(unsigned char *motor_status_data)
@@ -118,7 +132,7 @@ void Sensor_actuator_status::send_motor_status(unsigned char *motor_status_data)
     this->send_buff[this->send_buff[2] + 3] = 0x66;
     this->send_buff[this->send_buff[2] + 4] = 0x47;
     this->send_buff[this->send_buff[2] + 5] = 0x74;
-    this->_ser.write(this->send_buff, this->send_buff[2] + 6);
+    write_frame();
 }
 
 void Sensor_actuator_status::send_ip_addr(unsigned int *ip_data, unsigned char len)
@@ -131,7 +145,7 @@ void Sensor_actuator_status::send_ip_addr(unsigned int *ip_data, unsigned char l
     this->send_buff[this->send_buff[2] + 3] = 0x66;
     this->send_buff[this->send_buff[2] + 4] = 0x47;
     this->send_buff[this->send_buff[2] + 5] = 0x74;
-    this->_ser.write(this->send_buff, this->send_buff[2] + 6);
+    write_frame();
 }
 
 void Sensor_actuator_status::send_battery_volt(float volt)
@@ -144,7 +158,7 @@ void Sensor_actuator_status::send_battery_volt(float volt)
     this->send_buff[this->send_buff[2] + 3] = 0x66;
     this->send_buff[this->send_buff[2] + 4] = 0x47;
     this->send_buff[this->send_buff[2] + 5] = 0x74;
-    this->_ser.write(this->send_buff, this->send_buff[2] + 6);
+    write_frame();
 }
 
 void Sensor_actuator_status::send_fsm_state(int32_t fsm_state)
@@ -157,7 +171,7 @@ void Sensor_actuator_status::send_fsm_state(int32_t fsm_state)
     this->send_buff[this->send_buff[2] + 3] = 0x66;
     this->send_buff[this->send_buff[2] + 4] = 0x47;
     this->send_buff[this->send_buff[2] + 5] = 0x74;
-    this->_ser.write(this->send_buff, this->send_buff[2] + 6);
+    write_frame();
 }
 
 void Sensor_actuator_status::send_imu_actuator_status(bool imu_exist, float *rpy, unsigned char *m_status)

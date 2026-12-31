@@ -155,7 +155,46 @@ robot::robot(rclcpp::Node::SharedPtr node)
 
 robot::~robot()
 {
+    // Stop the error/reconnect thread first: it creates and deletes the objects below.
+    running_ = false;
+    if (error_check_thread_.joinable())
+        error_check_thread_.join();
+
     set_stop();
+
+    // Joinable std::threads abort on destruction, and leaked motors keep ROS
+    // publishers (and the node) alive past main(), where rmw_zenoh aborts.
+    release_hardware();
+}
+
+
+void robot::release_hardware()
+{
+    for (lively_serial *s : ser)
+        s->set_run_flag(false);
+    // Receive threads dispatch into the motors, so join before deleting them.
+    for (auto &t : ser_recv_threads)
+        if (t.joinable())
+            t.join();
+    ser_recv_threads.clear();
+
+    for (motor *m : Motors)
+        delete m;
+    for (motor *m : retired_motors_)
+        delete m;
+    Motors.clear();
+    retired_motors_.clear();
+    for (canport *cp : CANPorts)
+        delete cp;
+    for (canport *cp : retired_canports_)
+        delete cp;
+    CANPorts.clear();
+    retired_canports_.clear();
+    CANboards.clear();
+
+    for (lively_serial *s : ser)
+        delete s;
+    ser.clear();
 }
 
 
@@ -549,7 +588,7 @@ typedef enum
 
 void robot::check_error()
 {
-    while (true)
+    while (running_)
     {
         static error_run_state_e last_state = error_reconnect;
         static error_run_state_e state = error_check;
@@ -589,6 +628,10 @@ void robot::check_error()
                 }
             }
 
+            // Not deleted yet: the diagnostic tasks registered in the constructor still
+            // hold raw motor pointers. Freed in ~robot.
+            retired_motors_.insert(retired_motors_.end(), Motors.begin(), Motors.end());
+            retired_canports_.insert(retired_canports_.end(), CANPorts.begin(), CANPorts.end());
             CANboards.clear();
             CANPorts.clear();
             Motors.clear();

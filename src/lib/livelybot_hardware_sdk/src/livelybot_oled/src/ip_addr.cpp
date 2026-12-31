@@ -1,41 +1,57 @@
-#include <stdio.h>
-#include <unistd.h>
-#include <string.h> /* for strncpy */
-#include <sys/types.h>
-#include <sys/socket.h>
-#include <sys/ioctl.h>
-#include <netinet/in.h>
+#include <ifaddrs.h>
 #include <net/if.h>
-#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <string>
+
 #include "ip_addr.hpp"
 
+// Slots sent to the OLED: [0] loopback, [1] wired, [2] wireless (network byte order, 0 = none).
+// Interface names differ per robot (usbeth, eth0, wlan0, wlx...), so pick by type, not by name.
 uint32_t ip_array[5];
+
+static bool is_wireless(const char *ifname)
+{
+    return access(("/sys/class/net/" + std::string(ifname) + "/wireless").c_str(), F_OK) == 0;
+}
+
+static bool is_physical(const char *ifname)
+{
+    // Virtual interfaces (docker0, l4tbr0, bridges, tun, ...) have no backing device.
+    return access(("/sys/class/net/" + std::string(ifname) + "/device").c_str(), F_OK) == 0;
+}
 
 void update_ip_addr(void)
 {
-    int fd;
-    struct ifreq ifr;
-    const char* net_adapter[3] = {LO_NET, ETHERNET, WLAN};
-
-    fd = socket(AF_INET, SOCK_DGRAM, 0);
-
-    /*get an IPv4 IP address */
-    ifr.ifr_addr.sa_family = AF_INET;
-
-    for(int i = 0; i < 3; i ++)
+    uint32_t lo = 0, wired = 0, wireless = 0;
+    ifaddrs *ifs = nullptr;
+    if (getifaddrs(&ifs) == 0)
     {
-        strncpy(ifr.ifr_name, net_adapter[i], IFNAMSIZ-1);
-        if(ioctl(fd, SIOCGIFADDR, &ifr) != -1)
+        for (ifaddrs *i = ifs; i; i = i->ifa_next)
         {
-            ip_array[i] = ((struct sockaddr_in *)&ifr.ifr_addr)->sin_addr.s_addr;
+            if (!i->ifa_addr || i->ifa_addr->sa_family != AF_INET || !(i->ifa_flags & IFF_UP))
+                continue;
+            const uint32_t addr = reinterpret_cast<sockaddr_in *>(i->ifa_addr)->sin_addr.s_addr;
+            if (i->ifa_flags & IFF_LOOPBACK)
+            {
+                if (!lo) lo = addr;
+            }
+            else if (is_wireless(i->ifa_name))
+            {
+                if (!wireless) wireless = addr;
+            }
+            else if (is_physical(i->ifa_name))
+            {
+                if (!wired) wired = addr;
+            }
         }
-        else
-        {
-            ip_array[i] = 0;
-        }
+        freeifaddrs(ifs);
     }
-
-    close(fd);
+    ip_array[0] = lo;
+    ip_array[1] = wired;
+    ip_array[2] = wireless;
 }
 
 uint32_t get_ip_data_u32(uint8_t i)
@@ -45,8 +61,5 @@ uint32_t get_ip_data_u32(uint8_t i)
 
 uint32_t* get_ip_data_u32_all(void)
 {
-    // printf("ip:\n%d:%d.%d.%d.%d\n%d:%d.%d.%d.%d\n%d:%d.%d.%d.%d\n",ip_array[0], ip_array[0]&0xff, (ip_array[0]&0xFF00)>>8, (ip_array[0]&0xFF0000)>>16, ip_array[0]>>24,
-    //             ip_array[1], ip_array[1]&0xff, (ip_array[1]&0xFF00)>>8, (ip_array[1]&0xFF0000)>>16, ip_array[1]>>24,
-    //             ip_array[2], ip_array[2]&0xff, (ip_array[2]&0xFF00)>>8, (ip_array[2]&0xFF0000)>>16, ip_array[2]>>24);
     return ip_array;
 }
