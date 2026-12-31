@@ -1,7 +1,7 @@
 <launch>
   <arg name="sim" default="true" description="true: activates simulation time"/>
 
-  <!-- publish map -> odom from the ground truth pose of the simulator -->
+  <!-- publish map -> odom and pose_with_covariance from the ground truth pose of the simulator -->
   <node pkg="bitbots_mujoco_sim" exec="localization_faker" name="localization_faker" output="screen">
     <param name="use_sim_time" value="$(var sim)"/>
   </node>
