@@ -12,7 +12,7 @@ from bitbots_mujoco_sim.world import (
 
 # Default physical parameters matching the MuJoCo kinematic simulator.
 DEFAULT_TIMESTEP = 0.02
-DEFAULT_ROBOT_RADIUS = 0.18
+DEFAULT_ROBOT_RADIUS = 0.15
 DEFAULT_ROBOT_BASE_HEIGHT = 0.385
 DEFAULT_BALL_RADIUS = 0.07
 DEFAULT_BALL_FRICTION_DECEL = 1.020
@@ -21,9 +21,6 @@ DEFAULT_KICK_REACH = 0.55
 DEFAULT_WALL_RESTITUTION = 0.35
 DEFAULT_NET_RESTITUTION = 0.2
 DEFAULT_POST_RESTITUTION = 0.6
-DEFAULT_ROBOT_BALL_RESTITUTION = 0.45
-VALID_CONTACT_MODELS = ("cylinder", "dribble_impulse", "dual_foot", "hybrid")
-DEFAULT_CONTACT_MODEL = "cylinder"
 
 # Dual-foot kinematic parameters matching pi_plus.xml hip spacing and AMP walk cadence.
 DUAL_FOOT_Y_OFFSET = 0.085
@@ -31,9 +28,6 @@ DUAL_FOOT_X_BIAS = 0.02
 DUAL_FOOT_RADIUS = 0.065
 DUAL_FOOT_CADENCE_HZ = 2.0
 DUAL_FOOT_RESTITUTION = 0.35
-HYBRID_FOOT_RESTITUTION = 0.45
-DRIBBLE_IMPULSE_COOLDOWN_S = 0.32
-DRIBBLE_IMPULSE_BALL_RADIUS = 0.11
 
 
 def _wrap_angle(angle: float) -> float:
@@ -58,7 +52,6 @@ class Robot2D:
     bot_id: int = 1
     is_goalie: bool = False
     gait_phase: float = 0.0
-    dribble_cooldown: float = 0.0
 
     @property
     def domain(self) -> int:
@@ -94,15 +87,11 @@ class World2D:
         ball_friction_decel: float = DEFAULT_BALL_FRICTION_DECEL,
         ball_linear_drag: float = DEFAULT_BALL_LINEAR_DRAG,
         kick_reach: float = DEFAULT_KICK_REACH,
-        contact_model: str = DEFAULT_CONTACT_MODEL,
-        rng: np.random.Generator | None = None,
     ) -> None:
         if timestep <= 0.0:
             raise ValueError(f"timestep must be strictly positive, got {timestep}")
         if ball_friction_decel < 0.0 or ball_linear_drag < 0.0:
             raise ValueError("ball friction and linear drag coefficients must be non-negative")
-        if contact_model not in VALID_CONTACT_MODELS:
-            raise ValueError(f"contact_model must be one of {VALID_CONTACT_MODELS}, got {contact_model!r}")
         self.field_config = field_config
         self.teams = parse_num_robots(num_robots)
         self.timestep = float(timestep)
@@ -110,8 +99,6 @@ class World2D:
         self.ball_friction_decel = float(ball_friction_decel)
         self.ball_linear_drag = float(ball_linear_drag)
         self.kick_reach = float(kick_reach)
-        self.contact_model = contact_model
-        self._rng = rng if rng is not None else np.random.default_rng(42)
 
         self.outer_half_x = field_config.length / 2.0 + field_config.padding
         self.outer_half_y = field_config.width / 2.0 + field_config.padding
@@ -242,14 +229,8 @@ class World2D:
                     robot.x = px + nx * post_min_dist
                     robot.y = py + ny * post_min_dist
 
-        # 3. Separate overlapping robots.
-        if self.contact_model == "cylinder":
-            eff_robot_radius = self.robot_radius
-        elif self.contact_model == "dual_foot":
-            eff_robot_radius = min(self.robot_radius, 0.15)
-        else:
-            eff_robot_radius = min(self.robot_radius, 0.14)
-        min_robot_dist = 2.0 * eff_robot_radius
+        # 3. Separate overlapping robots (torso-to-torso clearance; ball passes between feet at ground height).
+        min_robot_dist = 2.0 * self.robot_radius
         n_robots = len(self.robots)
         for i in range(n_robots):
             for j in range(i + 1, n_robots):
@@ -264,26 +245,6 @@ class World2D:
                     ri.y -= ny * push
                     rj.x += nx * push
                     rj.y += ny * push
-                    if self.contact_model in ("dribble_impulse", "hybrid"):
-                        # Glancing tangential slip when two robots push head-on so symmetric
-                        # disc/torso contact pivots instead of deadlocking dead-center.
-                        tx, ty = -ny, nx
-                        vix, viy = robot_world_vels[i]
-                        vjx, vjy = robot_world_vels[j]
-                        rel_vt = (vjx - vix) * tx + (vjy - viy) * ty
-                        if abs(rel_vt) > 1e-3:
-                            slip_sign = 1.0 if rel_vt > 0.0 else -1.0
-                        else:
-                            slip_sign = 1.0 if ((i + j + self.step_count // 25) % 2 == 0) else -1.0
-                        slip_frac = 0.20 if self.contact_model == "hybrid" else 0.15
-                        slip = slip_sign * slip_frac * push
-                        ri.x -= tx * slip
-                        ri.y -= ty * slip
-                        rj.x += tx * slip
-                        rj.y += ty * slip
-                        if self.contact_model == "hybrid":
-                            ri.yaw = _wrap_angle(ri.yaw - slip_sign * 0.4 * push)
-                            rj.yaw = _wrap_angle(rj.yaw + slip_sign * 0.4 * push)
 
         # 4. Integrate ball with rolling friction + linear drag: dv/dt = -(a0 + c1 * v).
         prev_vx = self.ball.vx
@@ -311,90 +272,22 @@ class World2D:
         self.ball.x += 0.5 * (prev_vx + self.ball.vx) * dt
         self.ball.y += 0.5 * (prev_vy + self.ball.vy) * dt
 
-        # 5. Resolve robot-ball collisions and track ball contacts.
+        # 5. Resolve robot-ball collisions via dual swinging feet and track ball contacts.
         step_contacts: list[int] = list(self._pending_kick_contacts)
         self._pending_kick_contacts.clear()
-        if self.contact_model == "cylinder":
-            self._resolve_robot_ball_cylinder(robot_world_vels, step_contacts)
-        elif self.contact_model == "dribble_impulse":
-            self._resolve_robot_ball_dribble_impulse(robot_world_vels, dt, step_contacts)
-        else:
-            self._resolve_robot_ball_dual_foot(
-                robot_world_vels,
-                dt,
-                step_contacts,
-                restitution=(HYBRID_FOOT_RESTITUTION if self.contact_model == "hybrid" else DUAL_FOOT_RESTITUTION),
-                angle_jitter_rad=(math.radians(12.0) if self.contact_model == "hybrid" else 0.0),
-            )
+        self._resolve_robot_ball_dual_foot(robot_world_vels, dt, step_contacts)
         self.last_step_ball_contacts = step_contacts
 
         # 6. Resolve ball-goalpost and ball-net collisions.
         self._resolve_ball_goal_and_bounds(prev_bx, prev_by)
-
-    def _resolve_robot_ball_cylinder(
-        self, robot_world_vels: list[tuple[float, float]], step_contacts: list[int]
-    ) -> None:
-        rb_min_dist = self.robot_radius + self.ball.radius
-        for robot, (rvx, rvy) in zip(self.robots, robot_world_vels, strict=True):
-            dx = self.ball.x - robot.x
-            dy = self.ball.y - robot.y
-            dist = math.hypot(dx, dy)
-            if dist < rb_min_dist:
-                if robot.index not in step_contacts:
-                    step_contacts.append(robot.index)
-                nx, ny = (1.0, 0.0) if dist < 1e-6 else (dx / dist, dy / dist)
-                self.ball.x = robot.x + nx * rb_min_dist
-                self.ball.y = robot.y + ny * rb_min_dist
-                rel_vn = (self.ball.vx - rvx) * nx + (self.ball.vy - rvy) * ny
-                if rel_vn < 0.0:
-                    impulse = -(1.0 + DEFAULT_ROBOT_BALL_RESTITUTION) * rel_vn
-                    self.ball.vx += impulse * nx
-                    self.ball.vy += impulse * ny
-
-    def _resolve_robot_ball_dribble_impulse(
-        self, robot_world_vels: list[tuple[float, float]], dt: float, step_contacts: list[int]
-    ) -> None:
-        rb_min_dist = DRIBBLE_IMPULSE_BALL_RADIUS + self.ball.radius
-        for robot, (rvx, rvy) in zip(self.robots, robot_world_vels, strict=True):
-            if robot.dribble_cooldown > 0.0:
-                robot.dribble_cooldown = max(0.0, robot.dribble_cooldown - dt)
-            dx = self.ball.x - robot.x
-            dy = self.ball.y - robot.y
-            dist = math.hypot(dx, dy)
-            if dist < rb_min_dist:
-                if robot.index not in step_contacts:
-                    step_contacts.append(robot.index)
-                nx, ny = (1.0, 0.0) if dist < 1e-6 else (dx / dist, dy / dist)
-                self.ball.x = robot.x + nx * rb_min_dist
-                self.ball.y = robot.y + ny * rb_min_dist
-                r_speed = math.hypot(rvx, rvy)
-                if r_speed >= 0.10 and robot.dribble_cooldown <= 0.0:
-                    robot.dribble_cooldown = DRIBBLE_IMPULSE_COOLDOWN_S
-                    # Calibrated to MuJoCo duel/dribble foot-strike speeds (med ~1.19 m/s, p75 ~1.88 m/s)
-                    # and deflection angles (med ~34 deg).
-                    scale = float(self._rng.normal(1.0, 0.25))
-                    scale = 0.5 if scale < 0.5 else (1.8 if scale > 1.8 else scale)
-                    tap_speed = max(1.15, 1.8 * r_speed) * scale
-                    base_ang = math.atan2(ny, nx)
-                    ang = base_ang + float(self._rng.normal(0.0, math.radians(28.0)))
-                    self.ball.vx = tap_speed * math.cos(ang)
-                    self.ball.vy = tap_speed * math.sin(ang)
-                else:
-                    rel_vn = (self.ball.vx - rvx) * nx + (self.ball.vy - rvy) * ny
-                    if rel_vn < 0.0:
-                        impulse = -(1.0 + DEFAULT_ROBOT_BALL_RESTITUTION) * rel_vn
-                        self.ball.vx += impulse * nx
-                        self.ball.vy += impulse * ny
 
     def _resolve_robot_ball_dual_foot(
         self,
         robot_world_vels: list[tuple[float, float]],
         dt: float,
         step_contacts: list[int],
-        *,
-        restitution: float,
-        angle_jitter_rad: float,
     ) -> None:
+        """Resolve ball contacts against two alternating swinging feet per robot."""
         omega = math.tau * DUAL_FOOT_CADENCE_HZ
         fb_min_dist = DUAL_FOOT_RADIUS + self.ball.radius
         for robot, (rvx, rvy) in zip(self.robots, robot_world_vels, strict=True):
@@ -445,14 +338,9 @@ class World2D:
                     else:
                         fvx_w, fvy_w = rvx, rvy
 
-                    if angle_jitter_rad > 0.0:
-                        j_ang = float(self._rng.normal(0.0, angle_jitter_rad))
-                        cj, sj = math.cos(j_ang), math.sin(j_ang)
-                        nx, ny = cj * nx - sj * ny, sj * nx + cj * ny
-
                     rel_vn = (self.ball.vx - fvx_w) * nx + (self.ball.vy - fvy_w) * ny
                     if rel_vn < 0.0:
-                        impulse = -(1.0 + restitution) * rel_vn
+                        impulse = -(1.0 + DUAL_FOOT_RESTITUTION) * rel_vn
                         self.ball.vx += impulse * nx
                         self.ball.vy += impulse * ny
 

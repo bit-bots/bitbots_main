@@ -108,3 +108,26 @@ def test_ball_caught_by_goal_back_net_and_reset():
     assert world.ball.vx == 0.0
     world.reset_ball()
     assert (world.ball.x, world.ball.y, world.ball.vx, world.ball.vy) == (0.0, 0.0, 0.0, 0.0)
+
+
+def test_dual_foot_dribble_tap_and_head_on_duel_breakaway():
+    world = World2D(_kid_field(), "1:1", timestep=0.02)
+    world.place_robot(0, -0.5, 0.0, 0.0)
+    world.place_robot(1, 0.5, 0.0, math.pi)
+    world.place_ball(0.0, 0.0)
+    world.set_robot_cmd_vel(0, 0.45, 0.0, 0.0)
+    world.set_robot_cmd_vel(1, 0.45, 0.0, 0.0)
+
+    max_ball_speed = 0.0
+    broke_away = False
+    for _ in range(150):  # 3.0 s
+        world.step()
+        max_ball_speed = max(max_ball_speed, math.hypot(world.ball.vx, world.ball.vy))
+        d0 = math.hypot(world.robots[0].x - world.ball.x, world.robots[0].y - world.ball.y)
+        d1 = math.hypot(world.robots[1].x - world.ball.x, world.robots[1].y - world.ball.y)
+        if max(d0, d1) > 0.85:
+            broke_away = True
+            break
+
+    assert max_ball_speed > 0.9
+    assert broke_away
