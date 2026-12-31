@@ -258,6 +258,10 @@ class SegmentationVision:
 
         self._geom_to_label, self._robot_index_to_label = build_geom_label_lut(model)
 
+        # Disable offscreen MSAA before creating the segmentation renderer: MSAA blends
+        # RGB-encoded integer geom IDs across silhouette edges, corrupting labels and
+        # producing out-of-range segids when scene.ngeom exceeds 255 (e.g. 4v4+).
+        model.vis.quality.offsamples = 0
         self._renderer: mujoco.Renderer | None = mujoco.Renderer(
             model, height=self._render_height, width=self._render_width
         )
