@@ -38,6 +38,7 @@
     <exec_depend>tf2</exec_depend>
     <test_depend>ament_mypy</test_depend>
     <test_depend>ament_cmake_mypy</test_depend>
+    <test_depend>ament_cmake_pytest</test_depend>
 
     <buildtool_depend>ament_cmake</buildtool_depend>
 

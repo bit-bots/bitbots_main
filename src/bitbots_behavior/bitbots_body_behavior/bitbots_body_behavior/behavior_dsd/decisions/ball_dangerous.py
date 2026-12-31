@@ -15,6 +15,10 @@ class BallDangerous(AbstractDecisionElement):
         """ "
         Determines whether the position is in the dangerous area (in a radius close to the goal)
         """
+        # This is evaluated before we check if the ball has been seen, so there might not be a ball yet
+        if not self.blackboard.world_model.is_ball_position_known():
+            self.publish_debug_data("Reason", "Ball position unknown")
+            return "NO"
         ball_position = self.blackboard.world_model.get_ball_position_xy()
         if self._in_dangerous_area(ball_position):
             self.decided = True

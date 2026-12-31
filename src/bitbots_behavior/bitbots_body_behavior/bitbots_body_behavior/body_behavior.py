@@ -90,20 +90,22 @@ class BodyDSD:
         )
 
     def loop(self):
+        blackboard: BodyBlackboard = self.dsd.blackboard
         try:
             self.dsd.update()
-            blackboard: BodyBlackboard = self.dsd.blackboard
             blackboard.team_data.publish_strategy()
             blackboard.team_data.publish_time_to_ball()
             self.counter = (self.counter + 1) % blackboard.config["time_to_ball_divider"]
             if self.counter == 0:
                 blackboard.pathfinding.calculate_time_to_ball()
-            blackboard.clear_cache()
         except Exception as e:
             import traceback
 
             traceback.print_exc()
             self.node.get_logger().error(str(e))
+        finally:
+            # Also clear the cache after an error, otherwise the next step would work with outdated values
+            blackboard.clear_cache()
 
 
 def main(args=None):

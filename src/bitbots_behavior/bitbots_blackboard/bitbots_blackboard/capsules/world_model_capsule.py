@@ -1,4 +1,5 @@
 import math
+from typing import Optional
 
 import numpy as np
 import tf2_ros as tf2
@@ -56,14 +57,15 @@ class WorldModelCapsule(AbstractBlackboardCapsule):
 
         # Get body parameters
         self.ball_max_covariance = self._node.get_parameter("ball_max_covariance").value
+        self.ball_message_timeout: float = self._node.get_parameter("ball_message_timeout").value
         self.map_margin: float = self._node.get_parameter("map_margin").value
 
         # Ball state
-        # The ball in the map frame (default to the center of the field if ball is not seen yet)
-        self._ball: PointStamped = PointStamped(
-            header=Header(stamp=Time(clock_type=ClockType.ROS_TIME).to_msg(), frame_id=self.map_frame)
-        )
-        self._ball_covariance: np.ndarray = np.zeros((2, 2))  # Covariance of the ball
+        # The ball in the map frame and its covariance. Both are None until the ball filter provided a usable estimate.
+        self._ball: Optional[PointStamped] = None
+        self._ball_covariance: Optional[np.ndarray] = None
+        # Time at which we received the last usable estimate from the ball filter
+        self._ball_update_time: Optional[Time] = None
 
         # Distance to other robots
         # upfield is towards the opponent goal, downfield is towards our own goal
@@ -83,7 +85,22 @@ class WorldModelCapsule(AbstractBlackboardCapsule):
 
     @cached_capsule_function
     def ball_seen_self(self) -> bool:
-        """Returns true we are reasonably sure that we have seen the ball"""
+        """Returns true if we are reasonably sure that we have seen the ball"""
+        if self._ball_covariance is None or self._ball_update_time is None:
+            self._node.get_logger().warn(
+                "Waiting for the first usable ball filter message, the ball position is unknown",
+                throttle_duration_sec=5.0,
+            )
+            return False
+        # The filter publishes continuously, even if the ball is not visible.
+        # If it stops, the covariance does not grow anymore and we would trust the last estimate forever.
+        age = (self._node.get_clock().now() - self._ball_update_time).nanoseconds / 1e9
+        if age > self.ball_message_timeout:
+            self._node.get_logger().error(
+                f"No usable ball filter message for {age:.1f}s, treating the ball as not seen. Is the filter running?",
+                throttle_duration_sec=5.0,
+            )
+            return False
         return all(np.diag(self._ball_covariance) < self.ball_max_covariance)
 
     @cached_capsule_function
@@ -91,16 +108,29 @@ class WorldModelCapsule(AbstractBlackboardCapsule):
         """Returns true if we or a teammate are reasonably sure that we have seen the ball"""
         return self.ball_seen_self() or self._blackboard.team_data.teammate_ball_is_valid()
 
+    def is_ball_position_known(self) -> bool:
+        """
+        Returns true if there is any ball position, even if it is uncertain or outdated.
+        This is implied by `ball_has_been_seen`. Everything that runs without checking that the ball has been seen
+        needs to check this before accessing the ball position.
+        """
+        return self.get_best_ball_point_stamped() is not None
+
     def get_ball_position_xy(self) -> tuple[float, float]:
-        """Return the ball saved in the map frame, meaning the absolute position of the ball on the field"""
+        """
+        Return the ball saved in the map frame, meaning the absolute position of the ball on the field.
+        The ball position needs to be known, see `is_ball_position_known`.
+        """
         ball = self.get_best_ball_point_stamped()
+        assert ball is not None, "Ball position was requested, but no ball is known yet"
         return ball.point.x, ball.point.y
 
     @cached_capsule_function
-    def get_best_ball_point_stamped(self) -> PointStamped:
+    def get_best_ball_point_stamped(self) -> Optional[PointStamped]:
         """
-        Returns the best ball, either its own ball has been in the ball_lost_lost time
-        or from teammate if the robot itself has lost it and teamcomm is available
+        Returns the best ball, either our own ball if we have seen it
+        or from teammate if the robot itself has lost it and teamcomm is available.
+        Returns None if neither we nor a teammate ever had a ball estimate.
         """
         # Get balls
         own_ball = self._ball
@@ -111,6 +141,9 @@ class WorldModelCapsule(AbstractBlackboardCapsule):
             self.debug_publisher_used_ball.publish(teammate_ball)
             self.debug_publisher_which_ball.publish(Header(stamp=teammate_ball.header.stamp, frame_id="teammate_ball"))
             return teammate_ball
+
+        if own_ball is None:
+            return None
 
         # Otherwise, use the own ball even if it is bad
         if not self.ball_seen_self():
@@ -124,8 +157,10 @@ class WorldModelCapsule(AbstractBlackboardCapsule):
         """
         Returns the ball position relative to the robot in the base_footprint frame.
         U and V are returned, where positive U is forward, positive V is to the left.
+        The ball position needs to be known, see `is_ball_position_known`.
         """
         ball = self.get_best_ball_point_stamped()
+        assert ball is not None, "Ball position was requested, but no ball is known yet"
         assert ball.header.frame_id == self.map_frame, "Ball needs to be in the map frame"
         our_pose = self.get_current_position_transform()
         assert our_pose.header.frame_id == self.map_frame, "Our pose needs to be in the map frame"
@@ -179,6 +214,7 @@ class WorldModelCapsule(AbstractBlackboardCapsule):
 
         # Save covariance (only x and y parts)
         self._ball_covariance = msg.pose.covariance.reshape((6, 6))[:2, :2]
+        self._ball_update_time = self._node.get_clock().now()
 
     def forget_ball(self) -> None:
         """

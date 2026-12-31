@@ -10,6 +10,9 @@ enable_bitbots_docs()
 if(BUILD_TESTING)
   find_package(ament_cmake_mypy REQUIRED)
   ament_mypy(CONFIG_FILE "${CMAKE_CURRENT_LIST_DIR}/mypy.ini")
+
+  find_package(ament_cmake_pytest REQUIRED)
+  ament_add_pytest_test(world_model_ball test/test_world_model_ball.py)
 endif()
 
 install(DIRECTORY scripts/ USE_SOURCE_PERMISSIONS

@@ -20,7 +20,12 @@ class SecondBallTouchAllowed(AbstractDecisionElement):
         :param reevaluate:
         :return:
         """
-        ball_pos = self.blackboard.world_model.get_ball_position_xy()
+        # This is evaluated before we check if the ball has been seen, so there might not be a ball yet
+        ball_pos = (
+            self.blackboard.world_model.get_ball_position_xy()
+            if self.blackboard.world_model.is_ball_position_known()
+            else None
+        )
         no_second_ball_contact = (
             self.blackboard.misc.no_second_ball_contact is None or self.blackboard.misc.no_second_ball_contact
         )
@@ -60,7 +65,8 @@ class SecondBallTouchAllowed(AbstractDecisionElement):
             return "YES"
         else:
             if (
-                ball_start_position is not None
+                ball_pos is not None
+                and ball_start_position is not None
                 and math.hypot(ball_pos[0] - ball_start_position[0], ball_pos[1] - ball_start_position[1])
                 > self.after_kick_min_ball_movement
             ):

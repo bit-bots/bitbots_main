@@ -86,8 +86,12 @@ class Turn(AbstractActionElement):
 class TurnLastSeenBallSide(Turn):
     """
     Turns to the side where the ball was last seen for a given duration.
+    If there never was a ball, it turns in the direction given by the sign of max speed.
     """
 
     def __init__(self, blackboard, dsd, parameters):
         super().__init__(blackboard, dsd, parameters)
-        self.max_speed = math.copysign(abs(self.max_speed), self.blackboard.world_model.get_ball_position_uv()[1])
+        if self.blackboard.world_model.is_ball_position_known():
+            self.max_speed = math.copysign(abs(self.max_speed), self.blackboard.world_model.get_ball_position_uv()[1])
+        else:
+            self.blackboard.node.get_logger().info("No last ball position to turn to, using the default direction")

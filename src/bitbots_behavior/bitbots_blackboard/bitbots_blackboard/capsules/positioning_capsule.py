@@ -302,8 +302,7 @@ class PositioningCapsule(AbstractBlackboardCapsule):
         return Role(assignment[own_id]["role"])
 
     def _get_formation_assignment(self, set_play=False) -> dict[int, RobotAssignment]:
-        ball_pose = self._blackboard.world_model.get_best_ball_point_stamped()
-        ball = np.array([ball_pose.point.x, ball_pose.point.y])
+        ball = np.array(self._blackboard.world_model.get_ball_position_xy())
         robot_poses = self._blackboard.team_data.get_robot_poses()
         passive_robot_ids = self._blackboard.team_data.get_id_of_passive_player()
 
