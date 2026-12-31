@@ -24,6 +24,7 @@
   <depend>bitbots_msgs</depend>
   <depend>bitbots_parameter_blackboard</depend>
   <depend>bitbots_utils</depend>
+  <depend>soccer_field_map_generator</depend>
   <depend>geometry_msgs</depend>
   <depend>nav_msgs</depend>
   <depend>tf2_ros</depend>

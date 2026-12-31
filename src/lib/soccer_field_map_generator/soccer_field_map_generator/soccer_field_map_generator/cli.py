@@ -23,12 +23,19 @@ from soccer_field_map_generator.generator import (
     generate_metadata,
     load_config_file,
 )
+from soccer_field_map_generator.mesh import (
+    DEFAULT_CIRCLE_SEGMENTS,
+    write_line_mesh_obj,
+)
 import yaml
 
 
-def main():
-    parser = argparse.ArgumentParser(description='Generate maps for localization')
-    parser.add_argument('output', help='Output file name')
+def main(argv=None):
+    parser = argparse.ArgumentParser(description='Generate maps or OBJ meshes for soccer fields')
+    parser.add_argument(
+        'output',
+        help='Output file path (.obj writes a 3D line mesh; image extensions write a 2D map)',
+    )
     parser.add_argument(
         'config',
         help='Config file for the generator that specifies the parameters for the map generation',
@@ -38,7 +45,24 @@ def main():
         help="Also generates a 'map_server.yaml' file with the metadata for the map",
         action='store_true',
     )
-    args = parser.parse_args()
+    parser.add_argument(
+        '--mesh-z-offset',
+        type=float,
+        default=0.0,
+        help='Vertical offset in meters for OBJ mesh vertices (only used for .obj outputs)',
+    )
+    parser.add_argument(
+        '--circle-segments',
+        type=int,
+        default=DEFAULT_CIRCLE_SEGMENTS,
+        help='Number of angular segments for the center circle (only used for .obj outputs)',
+    )
+    parser.add_argument(
+        '--no-goal-back',
+        action='store_true',
+        help='Omit lines behind the goal when exporting an .obj mesh',
+    )
+    args = parser.parse_args(argv)
 
     # Check if the config file exists
     if not os.path.isfile(args.config):
@@ -54,9 +78,6 @@ def main():
         print('Invalid config file')
         sys.exit(1)
 
-    # Generate the map image
-    image = generate_map_image(parameters)
-
     # Make output folder full path
     output_path = os.path.abspath(args.output)
 
@@ -64,6 +85,22 @@ def main():
     if not os.path.isdir(os.path.dirname(output_path)):
         print('Output folder does not exist')
         sys.exit(1)
+
+    if output_path.lower().endswith('.obj'):
+        if args.metadata:
+            print('Metadata export is only supported for raster image outputs')
+            sys.exit(1)
+        write_line_mesh_obj(
+            output_path,
+            parameters,
+            z_offset=args.mesh_z_offset,
+            circle_segments=args.circle_segments,
+            include_goal_back=False if args.no_goal_back else None,
+        )
+        return
+
+    # Generate the map image
+    image = generate_map_image(parameters)
 
     # Save the image
     cv2.imwrite(output_path, image)

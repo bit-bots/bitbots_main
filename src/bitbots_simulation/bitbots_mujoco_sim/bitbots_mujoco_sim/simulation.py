@@ -5,7 +5,6 @@ from pathlib import Path
 
 import mujoco
 import numpy as np
-import yaml
 from ament_index_python.packages import get_package_share_directory
 from geometry_msgs.msg import PoseStamped
 from mujoco import viewer
@@ -25,6 +24,10 @@ from bitbots_mujoco_sim.robot import Robot
 from bitbots_mujoco_sim.world import generate_world_xml
 
 BALL_JOINT_NAME = "ball-root"
+
+# Vertical distance (meters) of web viewer plane images from their plane, to avoid z-fighting
+# with the geometry that mjviser draws at the plane's height.
+PLANE_OVERLAY_Z_OFFSET = 0.01
 
 
 class Simulation(Node):
@@ -195,13 +198,7 @@ class Simulation(Node):
 
     def _generate_default_world(self) -> str:
         field_name = self.get_parameter("fieldname").get_parameter_value().string_value
-        blackboard_share = get_package_share_directory("bitbots_parameter_blackboard")
-        field_config_path = Path(blackboard_share) / "config" / "fields" / field_name / "config.yaml"
-        with open(field_config_path) as field_config_file:
-            field_config = yaml.safe_load(field_config_file)
-            field_size = field_config["parameter_blackboard"]["ros__parameters"]["field"]["size"]
-
-        return str(generate_world_xml((1, 0), self.package_path, "piplus", field_size["x"], field_size["y"]))
+        return str(generate_world_xml((1, 0), self.package_path, "piplus", field_name=field_name))
 
     def _find_robot_indices(self) -> list[int]:
         """Find all robot instances by looking for bodies named 'robot_<index>_base_link'."""
@@ -289,11 +286,13 @@ class Simulation(Node):
         viewer.run()
 
     def _add_field_textures(self, server) -> None:
-        """Render textured plane geoms (e.g. the soccer field) as flat images in viser.
+        """Render plane geoms with a material (e.g. the soccer field) as flat images in viser.
 
-        mjviser draws plane geoms as a plain grid, which discards the field texture
-        defined in the world XML. We re-add each textured plane as a viser image lying
-        flat on the ground so the soccer field markings are visible in the web viewer.
+        mjviser draws plane geoms as a plain grid, which discards the material defined
+        in the world XML. Textured planes are re-added as a viser image on top of the
+        grid. Untextured planes replace the grid with an image in the material color
+        that lies slightly below the plane, so that separate meshes resting on it, such
+        as the field lines, stay visible.
         """
         for geom_id in range(self.model.ngeom):
             if self.model.geom_type[geom_id] != mujoco.mjtGeom.mjGEOM_PLANE:
@@ -301,11 +300,20 @@ class Simulation(Node):
             matid = int(self.model.geom_matid[geom_id])
             if matid < 0:
                 continue
+            geom_name = self.model.geom(geom_id).name or f"plane_{geom_id}"
             texid = int(self.model.mat_texid[matid, int(mujoco.mjtTextureRole.mjTEXROLE_RGB)])
-            if texid < 0 or self.model.tex_type[texid] != mujoco.mjtTexture.mjTEXTURE_2D:
+            if texid < 0:
+                color = np.round(self.model.mat_rgba[matid, :3] * 255.0).astype(np.uint8)
+                image: np.ndarray | None = np.tile(color, (2, 2, 1))
+                z_offset = -PLANE_OVERLAY_Z_OFFSET
+                # The semi-transparent grid would otherwise cover the image and wash out its color.
+                body_name = self.model.body(int(self.model.geom_bodyid[geom_id])).name
+                server.scene.remove_by_name(f"/fixed_bodies/{body_name}/{geom_name}")
+            elif self.model.tex_type[texid] == mujoco.mjtTexture.mjTEXTURE_2D:
+                image = self._extract_texture_rgb(texid)
+                z_offset = PLANE_OVERLAY_Z_OFFSET
+            else:
                 continue
-
-            image = self._extract_texture_rgb(texid)
             if image is None:
                 continue
 
@@ -313,7 +321,6 @@ class Simulation(Node):
             half_x = float(self.model.geom_size[geom_id, 0])
             half_y = float(self.model.geom_size[geom_id, 1])
             pos = self.model.geom_pos[geom_id]
-            geom_name = self.model.geom(geom_id).name or f"plane_{geom_id}"
             # Parent under mjviser's "/fixed_bodies" frame so the image inherits the
             # camera-tracking offset that frame carries; otherwise the texture stays at
             # the world origin and appears glued to the tracked robot's base link.
@@ -322,8 +329,7 @@ class Simulation(Node):
                 image,
                 2 * half_x,
                 2 * half_y,
-                # Lift slightly above the plane to avoid z-fighting with the grid.
-                position=(float(pos[0]), float(pos[1]), float(pos[2]) + 0.01),
+                position=(float(pos[0]), float(pos[1]), float(pos[2]) + z_offset),
                 cast_shadow=False,
             )
 
