@@ -178,14 +178,40 @@ pub fn build_zenoh_config(connect_override: Option<&str>, mode: &str) -> Result<
     if mode == "peer" {
         cfg.insert_json5("listen/endpoints", r#"["tcp/localhost:0"]"#)
             .map_err(|e| anyhow::anyhow!("{e}"))?;
+        // Match rmw_zenoh_cpp's peer gossip policy so peers discover each other through the
+        // router and use deterministic single-direction connections instead of racing duplicates.
+        cfg.insert_json5("scouting/gossip/target", r#"{ peer: ["router"] }"#)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        cfg.insert_json5(
+            "scouting/gossip/autoconnect_strategy",
+            r#"{ peer: { to_router: "always", to_peer: "greater-zid" } }"#,
+        )
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
     }
     cfg.insert_json5("scouting/multicast/enabled", "false")
         .map_err(|e| anyhow::anyhow!("{e}"))?;
-    // Match rmw_zenoh_cpp's lazy queue allocation & generous blocking wait on loopback,
-    // and disable multi-priority unicast QoS queues (all ROS topics use default priority).
-    cfg.insert_json5("transport/unicast/qos/enabled", "false")
+    // Match rmw_zenoh_cpp's unicast transport, QoS, and lease settings so multi-robot startup
+    // bursts do not drop or desync peer links, and provide enough TX/RX buffering for fragmented
+    // multi-robot camera and segmentation-mask frames.
+    cfg.insert_json5("transport/unicast/open_timeout", "60000")
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    cfg.insert_json5("transport/unicast/accept_timeout", "60000")
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    cfg.insert_json5("transport/unicast/accept_pending", "10000")
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    cfg.insert_json5("transport/unicast/max_sessions", "10000")
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    cfg.insert_json5("transport/unicast/qos/enabled", "true")
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    cfg.insert_json5("transport/link/tx/lease", "60000")
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    cfg.insert_json5("transport/link/tx/keep_alive", "2")
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     cfg.insert_json5("transport/link/tx/queue/allocation/mode", r#""lazy""#)
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    cfg.insert_json5("transport/link/tx/queue/size/data", "16")
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    cfg.insert_json5("transport/link/rx/buffer_size", "1048576")
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     cfg.insert_json5(
         "transport/link/tx/queue/congestion_control/block/wait_before_close",
@@ -803,8 +829,14 @@ impl ZenohDomainBridge {
 
 #[cfg(test)]
 mod tests {
-    use super::DropOldestQueue;
+    use super::{build_zenoh_config, DropOldestQueue};
     use std::sync::Arc;
+
+    #[test]
+    fn build_zenoh_config_accepts_peer_and_client_modes() {
+        build_zenoh_config(Some("tcp/localhost:7447"), "peer").expect("valid peer config");
+        build_zenoh_config(Some("tcp/localhost:7447"), "client").expect("valid client config");
+    }
 
     #[tokio::test]
     async fn drop_oldest_queue_preserves_fifo_within_capacity() {
