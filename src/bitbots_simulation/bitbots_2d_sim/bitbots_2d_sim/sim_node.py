@@ -42,7 +42,13 @@ from transforms3d.euler import euler2quat
 from visualization_msgs.msg import MarkerArray
 
 from bitbots_2d_sim.markers import build_dynamic_markers, build_field_markers
-from bitbots_2d_sim.physics_2d import DEFAULT_ROBOT_RADIUS, DEFAULT_TIMESTEP, Robot2D, World2D
+from bitbots_2d_sim.physics_2d import (
+    DEFAULT_CONTACT_MODEL,
+    DEFAULT_ROBOT_RADIUS,
+    DEFAULT_TIMESTEP,
+    Robot2D,
+    World2D,
+)
 from bitbots_msgs.srv import MoveBall
 
 # ZED Mini camera intrinsics matching bitbots_mujoco_sim.camera (without importing mujoco).
@@ -109,6 +115,7 @@ class Sim2DNode(Node):
         )
         self.publish_markers = bool(self.declare_parameter("publish_markers", False).value)
         self.robot_radius = float(self.declare_parameter("robot_radius", DEFAULT_ROBOT_RADIUS).value)
+        self.contact_model = str(self.declare_parameter("contact_model", DEFAULT_CONTACT_MODEL).value)
         declare_faker_parameters(self)
 
         # Autoref parameters matching bitbots_mujoco_sim.simulation.Simulation
@@ -125,7 +132,13 @@ class Sim2DNode(Node):
         return_port = int(self.declare_parameter("autoref_return_port", DEFAULT_RETURN_PORT).value)
 
         field_cfg = load_field_config(field_name)
-        self.world = World2D(field_cfg, num_robots_spec, timestep=timestep, robot_radius=self.robot_radius)
+        self.world = World2D(
+            field_cfg,
+            num_robots_spec,
+            timestep=timestep,
+            robot_radius=self.robot_radius,
+            contact_model=self.contact_model,
+        )
         self._timestep_ns = round(self.world.timestep * 1e9)
         self._lock = threading.Lock()
         self._running = True

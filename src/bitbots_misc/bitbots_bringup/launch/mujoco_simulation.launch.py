@@ -337,6 +337,7 @@ def launch_setup(context):
         )
 
     real_time_factor = float(LaunchConfiguration("real_time_factor").perform(context))
+    contact_model = LaunchConfiguration("contact_model").perform(context).strip()
     launch_rviz = bool(get_flag(context, "rviz"))
     record_sim = bool(get_flag(context, "record_sim"))
     record_sim_output = LaunchConfiguration("record_sim_output").perform(context).strip()
@@ -450,6 +451,7 @@ def launch_setup(context):
                         "fieldname": field_name,
                         "use_namespace": True,
                         "real_time_factor": real_time_factor,
+                        "contact_model": contact_model,
                         "publish_markers": publish_markers,
                         "autoref": use_autoref,
                         "autoref_auto_start": autoref_auto_start,
@@ -722,6 +724,11 @@ def generate_launch_description():
             "real_time_factor",
             default_value="1.0",
             description="Target real-time factor for simulator:=2d (zero or negative runs uncapped)",
+        ),
+        DeclareLaunchArgument(
+            "contact_model",
+            default_value="cylinder",
+            description="Robot-ball and robot-robot contact model for simulator:=2d (cylinder, dribble_impulse, dual_foot, hybrid)",
         ),
         DeclareLaunchArgument(
             "publish_markers",
