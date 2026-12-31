@@ -86,23 +86,24 @@ move_bindings = {
     "Q": (0, 0, 10),
     "E": (0, 0, -10),
 }
+# (pitch, yaw) direction. Following REP 103, positive pitch looks down and positive yaw looks left.
 head_bindings = {
-    "u": (1, 1),
-    "i": (1, 0),
-    "o": (1, -1),
+    "u": (-1, 1),
+    "i": (-1, 0),
+    "o": (-1, -1),
     "j": (0, 1),
     "l": (0, -1),
-    "m": (-1, 1),
-    ",": (-1, 0),
-    ".": (-1, -1),
-    "U": (10, 10),
-    "I": (10, 0),
-    "O": (10, -10),
+    "m": (1, 1),
+    ",": (1, 0),
+    ".": (1, -1),
+    "U": (-10, 10),
+    "I": (-10, 0),
+    "O": (-10, -10),
     "J": (0, 10),
     "L": (0, -10),
-    "M": (-10, 10),
-    ";": (-10, 0),
-    ":": (-10, -10),
+    "M": (10, 10),
+    ";": (10, 0),
+    ":": (10, -10),
 }
 # Simulation only: move the ball by 1m along world x/y (dx, dy).
 ball_move_bindings = {
