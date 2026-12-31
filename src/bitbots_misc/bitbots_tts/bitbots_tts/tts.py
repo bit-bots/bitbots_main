@@ -11,19 +11,9 @@ from rcl_interfaces.msg import Parameter, SetParametersResult
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 from rclpy.experimental.events_executor import EventsExecutor
 from rclpy.node import Node
-from rclpy.publisher import Publisher
 
 from bitbots_msgs.msg import TTS
 from bitbots_tts.supertonic.helper import load_text_to_speech, load_voice_style, timer
-
-
-def speak(text: str, publisher: Publisher, priority: int = 20, speaking_active: bool = True) -> None:
-    """Utility method which can be used by other classes to easily publish a message."""
-    if speaking_active:
-        msg = TTS()
-        msg.priority = priority
-        msg.text = text
-        publisher.publish(msg)
 
 
 class Speaker(Node):

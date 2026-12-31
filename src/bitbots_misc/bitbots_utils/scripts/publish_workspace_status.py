@@ -1,14 +1,35 @@
-#!/usr/bin/python3
+#!/usr/bin/env python3
 import json
-import os
 
 import rclpy
-from bitbots_tts.tts import speak
+from bitbots_tts.speak import speak
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from std_msgs.msg import String
 
 from bitbots_msgs.msg import TTS
+
+
+def load_workspace_status(path: str) -> tuple[str, str]:
+    """
+    Reads and validates the workspace status file, which is written by the deploy tool.
+
+    :param path: Path to the workspace status file.
+    :return: The raw content of the file and the friendly name of the workspace version.
+    :raises OSError: If the file cannot be read.
+    :raises ValueError: If the content is not a valid workspace status.
+    """
+    with open(path, encoding="utf-8") as f:
+        content = f.read()
+    parsed = json.loads(content)
+    try:
+        name = parsed["__WORKSPACE__"]["name"]
+    except (KeyError, TypeError) as e:
+        raise ValueError("missing entry '__WORKSPACE__.name'") from e
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("entry '__WORKSPACE__.name' is not a non-empty string")
+    return content, name
 
 
 class WorkspaceStatusPublisher(Node):
@@ -21,19 +42,28 @@ class WorkspaceStatusPublisher(Node):
         self.workspace_status_path: str = self.get_parameter("workspace_status_path").value
         self.publish_topic: str = self.get_parameter("publish_topic").value
 
-        if not os.path.exists(self.workspace_status_path):
-            self.get_logger().warning(
-                f"The workspace status file does not exist under the given path: '{self.workspace_status_path}'. Exiting."
-            )
-            self.destroy_node()
-            import sys
+    def publish_status(self) -> bool:
+        """
+        Publishes and speaks the workspace status.
 
-            sys.exit(1)
-
+        :return: False if there is no valid workspace status to publish.
+        """
         # Read workspace status file
         self.get_logger().debug(f"Reading workspace status from '{self.workspace_status_path}'...")
-        with open(self.workspace_status_path) as f:
-            self.workspace_status = f.read()
+        try:
+            workspace_status, workspace_name = load_workspace_status(self.workspace_status_path)
+        except FileNotFoundError:
+            self.get_logger().error(
+                f"The workspace status file '{self.workspace_status_path}' does not exist. "
+                "It is created by the deploy tool. The workspace status will not be published."
+            )
+            return False
+        except (OSError, ValueError) as e:
+            self.get_logger().error(
+                f"The workspace status file '{self.workspace_status_path}' is not usable: {e}. "
+                "The workspace status will not be published."
+            )
+            return False
 
         # Create publisher
         self.get_logger().debug(f"Creating publisher at '{self.publish_topic}'...")
@@ -45,27 +75,28 @@ class WorkspaceStatusPublisher(Node):
 
         # Publish workspace status
         self.get_logger().debug("Publishing workspace status...")
-        self.pub.publish(String(data=self.workspace_status))
+        self.pub.publish(String(data=workspace_status))
         self.get_logger().info("Published workspace status.")
 
         # Speak workspace status
         self.get_logger().debug("Speaking workspace status...")
-        parsed_workspace_status = json.loads(self.workspace_status)
-        speak(f"Using software version: ~ {parsed_workspace_status['__WORKSPACE__']['name']}!", self.speak_pub, 30)
+        speak(f"Using software version: ~ {workspace_name}!", self.speak_pub, 30)
         self.get_logger().info("Spoke workspace status.")
-
-        # NOTE: We cannot destroy the node here, because we want to keep the publisher alive for later rosbag recording.
+        return True
 
 
 def main(args=None):
     rclpy.init(args=args)
     node = WorkspaceStatusPublisher()
     try:
-        rclpy.spin(node)
-    except KeyboardInterrupt:
+        if node.publish_status():
+            # Keep the publisher alive for later rosbag recording
+            rclpy.spin(node)
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
-
-    node.destroy_node()
+    finally:
+        node.destroy_node()
+        rclpy.try_shutdown()
 
 
 if __name__ == "__main__":

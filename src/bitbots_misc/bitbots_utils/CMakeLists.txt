@@ -54,8 +54,11 @@ install(DIRECTORY config DESTINATION share/${PROJECT_NAME})
 
 install(DIRECTORY launch DESTINATION share/${PROJECT_NAME})
 
-install(DIRECTORY scripts/ USE_SOURCE_PERMISSIONS
-        DESTINATION lib/${PROJECT_NAME})
+install(
+  DIRECTORY scripts/
+  DESTINATION lib/${PROJECT_NAME}
+  USE_SOURCE_PERMISSIONS
+  PATTERN "__pycache__" EXCLUDE)
 
 # Install library
 install(DIRECTORY include/ DESTINATION include)
@@ -66,5 +69,11 @@ install(
   LIBRARY DESTINATION lib
   INCLUDES
   DESTINATION include)
+
+if(BUILD_TESTING)
+  find_package(ament_cmake_pytest REQUIRED)
+
+  ament_add_pytest_test(utils_py_test test)
+endif()
 
 ament_package()
