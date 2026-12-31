@@ -1,5 +1,7 @@
 #include <bitbots_localization/localization.hpp>
 #include <chrono>
+#include <rclcpp/wait_for_message.hpp>
+#include <stdexcept>
 #include <thread>
 
 namespace bitbots_localization {
@@ -23,9 +25,6 @@ Localization::Localization(std::shared_ptr<rclcpp::Node> node)
   line_point_cloud_subscriber_ = node->create_subscription<sm::msg::PointCloud2>(
       config_.ros.line_pointcloud_topic, 1, std::bind(&Localization::LinePointcloudCallback, this, _1));
 
-  goal_subscriber_ = node->create_subscription<sv3dm::msg::GoalpostArray>(
-      config_.ros.goal_topic, 1, std::bind(&Localization::GoalPostsCallback, this, _1));
-
   rviz_initial_pose_subscriber_ = node->create_subscription<gm::msg::PoseWithCovarianceStamped>(
       "initialpose", 1, std::bind(&Localization::SetInitialPositionCallback, this, _1));
 
@@ -35,18 +34,13 @@ Localization::Localization(std::shared_ptr<rclcpp::Node> node)
   pose_with_covariance_publisher_ =
       node->create_publisher<gm::msg::PoseWithCovarianceStamped>("pose_with_covariance", 1);
   line_ratings_publisher_ = node->create_publisher<visualization_msgs::msg::Marker>("line_ratings", 1);
-  goal_ratings_publisher_ = node->create_publisher<visualization_msgs::msg::Marker>("goal_ratings", 1);
-  field_publisher_ = node->create_publisher<nav_msgs::msg::OccupancyGrid>(
-      "field/map", rclcpp::QoS(rclcpp::KeepLast(1)).transient_local());
 
-  // Set the measurement timestamps to 0
+  // Set the measurement timestamp to 0
   line_pointcloud_relative_.header.stamp = rclcpp::Time(0);
-  goal_posts_relative_.header.stamp = rclcpp::Time(0);
 
   // Get the static global configuration from the blackboard
   auto global_params = bitbots_utils::get_parameters_from_other_node(
-      node_, "/parameter_blackboard", {"field.size.x", "field.size.y", "field.size.padding", "field.name"}, 1s);
-  field_name_ = global_params["field.name"].as_string();
+      node_, "/parameter_blackboard", {"field.size.x", "field.size.y", "field.size.padding"}, 1s);
   field_dimensions_.x = global_params["field.size.x"].as_double();
   field_dimensions_.y = global_params["field.size.y"].as_double();
   field_dimensions_.padding = global_params["field.size.padding"].as_double();
@@ -71,6 +65,19 @@ Localization::Localization(std::shared_ptr<rclcpp::Node> node)
                                            std::bind(&Localization::run_filter_one_step, this));
 }
 
+nav_msgs::msg::OccupancyGrid Localization::wait_for_line_map() {
+  nav_msgs::msg::OccupancyGrid map_msg;
+  // The map is latched, so it doesn't matter if it was published before we subscribed
+  const auto qos = rclcpp::QoS(rclcpp::KeepLast(1)).transient_local();
+  while (!rclcpp::wait_for_message(map_msg, node_, "field/map", 5s, qos)) {
+    if (!rclcpp::ok()) {
+      throw std::runtime_error("Shutdown while waiting for the field map");
+    }
+    RCLCPP_WARN(node_->get_logger(), "Waiting for the line map on 'field/map'. Is the field publisher running?");
+  }
+  return map_msg;
+}
+
 void Localization::updateParams(bool force_reload) {
   // Check if we don't need to update the parameters
   if (!force_reload and !param_listener_.is_old(config_)) {
@@ -85,16 +92,14 @@ void Localization::updateParams(bool force_reload) {
 
   // Check if measurement type is used and load the correct map for that
   if (config_.particle_filter.scoring.lines.factor) {
-    lines_.reset(new Map(field_name_, "lines.png", config_.particle_filter.scoring.lines.out_of_field_score));
-    // Publish the line map once
-    field_publisher_->publish(lines_->get_map_msg(config_.ros.map_frame));
-  }
-  if (config_.particle_filter.scoring.goal.factor) {
-    goals_.reset(new Map(field_name_, "goals.png", config_.particle_filter.scoring.goal.out_of_field_score));
+    if (!line_map_msg_) {
+      line_map_msg_ = wait_for_line_map();
+    }
+    lines_.reset(new Map(*line_map_msg_, config_.particle_filter.scoring.lines.out_of_field_score));
   }
 
   // Init observation model
-  robot_pose_observation_model_.reset(new RobotPoseObservationModel(lines_, goals_, config_, field_dimensions_));
+  robot_pose_observation_model_.reset(new RobotPoseObservationModel(lines_, config_, field_dimensions_));
 
   // Init motion model
   auto drift_config = config_.particle_filter.drift;
@@ -188,8 +193,6 @@ void Localization::run_filter_one_step() {
 }
 
 void Localization::LinePointcloudCallback(const sm::msg::PointCloud2& msg) { line_pointcloud_relative_ = msg; }
-
-void Localization::GoalPostsCallback(const sv3dm::msg::GoalpostArray& msg) { goal_posts_relative_ = msg; }
 
 void Localization::SetInitialPositionCallback(const gm::msg::PoseWithCovarianceStamped& msg) {
   // Transform the given pose to map frame
@@ -301,12 +304,6 @@ void Localization::updateMeasurements() {
     robot_pose_observation_model_->set_movement_since_line_measurement(
         movement_since_stamp(line_pointcloud_relative_.header.stamp));
     last_stamp_lines = line_pointcloud_relative_.header.stamp;
-  }
-  if (config_.particle_filter.scoring.goal.factor && goal_posts_relative_.header.stamp != last_stamp_goals) {
-    robot_pose_observation_model_->set_measurement_goalposts(goal_posts_relative_);
-    robot_pose_observation_model_->set_movement_since_goal_measurement(
-        movement_since_stamp(goal_posts_relative_.header.stamp));
-    last_stamp_goals = goal_posts_relative_.header.stamp;
   }
 }
 
@@ -492,11 +489,6 @@ void Localization::publish_ratings() {
     // Publish line ratings
     publish_debug_rating(robot_pose_observation_model_->get_measurement_lines(), 0.1, "line_ratings", lines_,
                          line_ratings_publisher_);
-  }
-  if (config_.particle_filter.scoring.goal.factor) {
-    // Publish goal ratings
-    publish_debug_rating(robot_pose_observation_model_->get_measurement_goals(), 0.2, "goal_ratings", goals_,
-                         goal_ratings_publisher_);
   }
 }
 

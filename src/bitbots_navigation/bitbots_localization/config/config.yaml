@@ -7,7 +7,6 @@ bitbots_localization:
       max_motion_angular: 8.0
     ros:
       line_pointcloud_topic: 'line_mask_relative_pc'
-      goal_topic: 'goals_simulated'
       particle_publishing_topic: 'pose_particles'
       debug_visualization: true
     particle_filter:
@@ -39,9 +38,5 @@ bitbots_localization:
         lines:
           factor: 1.0
           out_of_field_score: 0.0
-        goal:
-          factor: 0.0
-          out_of_field_score: 0.0
       confidences:
         line_element: 0.01
-        goal_element: 0.0

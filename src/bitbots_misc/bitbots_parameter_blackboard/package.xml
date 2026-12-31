@@ -6,6 +6,7 @@
     <description>
         The bitbots_parameter_blackboard package handles the global parameters, utilized by multiple nodes.
         These include the game settings, field specific settings, etc..
+        It also publishes the line map of the current field.
     </description>
 
     <maintainer email="info@bit-bots.de">Hamburg Bit-Bots</maintainer>
@@ -20,6 +21,13 @@
     <depend>bitbots_utils</depend>
     <depend>python3-yaml</depend>
     <depend>demo_nodes_cpp</depend>
+    <depend>ament_index_python</depend>
+    <depend>nav_msgs</depend>
+    <depend>python3-numpy</depend>
+    <depend>python3-opencv</depend>
+    <depend>rclpy</depend>
+
+    <test_depend>ament_cmake_pytest</test_depend>
 
     <export>
         <bitbots_documentation>

@@ -37,13 +37,14 @@
 #include <image_transport/image_transport.hpp>
 #include <iterator>
 #include <memory>
+#include <nav_msgs/msg/occupancy_grid.hpp>
+#include <optional>
 #include <particle_filter/CRandomNumberGenerator.hpp>
 #include <particle_filter/ParticleFilter.hpp>
 #include <particle_filter/gaussian_mixture_model.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <sensor_msgs/msg/camera_info.hpp>
 #include <sensor_msgs/msg/point_cloud2.hpp>
-#include <soccer_vision_3d_msgs/msg/goalpost_array.hpp>
 #include <std_msgs/msg/color_rgba.hpp>
 #include <std_srvs/srv/trigger.hpp>
 #include <tf2/LinearMath/Quaternion.hpp>
@@ -61,7 +62,6 @@ namespace sm = sensor_msgs;
 namespace gm = geometry_msgs;
 namespace pf = particle_filter;
 namespace bl = bitbots_localization;
-namespace sv3dm = soccer_vision_3d_msgs;
 
 namespace bitbots_localization {
 using namespace std::placeholders;
@@ -103,12 +103,6 @@ class Localization {
   void LinePointcloudCallback(const sm::msg::PointCloud2& msg);
 
   /**
-   * Callback for goal posts measurements
-   * @param msg Message containing the goal posts.
-   */
-  void GoalPostsCallback(const sv3dm::msg::GoalpostArray& msg);  // TODO
-
-  /**
    * Resets the state distribution of the state space
    * @param distribution The type of the distribution
    */
@@ -145,19 +139,15 @@ class Localization {
   // Data structure to hold field specific parameters, as they are not part of the schema and get pulled from the global
   // parameter server
   bitbots_localization::FieldDimensions field_dimensions_;
-  std::string field_name_;
 
   // Declare subscribers
   rclcpp::Subscription<sm::msg::PointCloud2>::SharedPtr line_point_cloud_subscriber_;
-  rclcpp::Subscription<sv3dm::msg::GoalpostArray>::SharedPtr goal_subscriber_;
   rclcpp::Subscription<gm::msg::PoseWithCovarianceStamped>::SharedPtr rviz_initial_pose_subscriber_;
 
   // Declare publishers
   rclcpp::Publisher<gm::msg::PoseWithCovarianceStamped>::SharedPtr pose_with_covariance_publisher_;
   rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr pose_particles_publisher_;
   rclcpp::Publisher<visualization_msgs::msg::Marker>::SharedPtr line_ratings_publisher_;
-  rclcpp::Publisher<visualization_msgs::msg::Marker>::SharedPtr goal_ratings_publisher_;
-  rclcpp::Publisher<nav_msgs::msg::OccupancyGrid>::SharedPtr field_publisher_;
 
   // Declare services
   rclcpp::Service<bl::srv::ResetFilter>::SharedPtr reset_service_;
@@ -188,11 +178,9 @@ class Localization {
 
   // Declare input message buffers
   sm::msg::PointCloud2 line_pointcloud_relative_;
-  sv3dm::msg::GoalpostArray goal_posts_relative_;
 
   // Declare time stamps
   rclcpp::Time last_stamp_lines = rclcpp::Time(0);
-  rclcpp::Time last_stamp_goals = rclcpp::Time(0);
   rclcpp::Time last_stamp_fb_points = rclcpp::Time(0);
   builtin_interfaces::msg::Time map_odom_tf_last_published_time_ =
       builtin_interfaces::msg::Time(rclcpp::Time(0, 0, RCL_ROS_TIME));
@@ -211,13 +199,20 @@ class Localization {
 
   // Maps for the different measurement classes
   std::shared_ptr<Map> lines_;
-  std::shared_ptr<Map> goals_;
+
+  // Line map received from the field publisher, kept so the map can be rebuilt when parameters change
+  std::optional<nav_msgs::msg::OccupancyGrid> line_map_msg_;
 
   // Flag that enables or disables observations
   bool observe_ = true;
 
   // RNG that is used for the different sampling steps
   particle_filter::CRandomNumberGenerator random_number_generator_;
+
+  /**
+   * Blocks until the latched line map from the field publisher is available
+   */
+  nav_msgs::msg::OccupancyGrid wait_for_line_map();
 
   /**
    * Runs the filter for one step
