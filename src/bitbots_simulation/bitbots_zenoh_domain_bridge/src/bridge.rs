@@ -1,16 +1,17 @@
-use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Notify};
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 use zenoh::liveliness::LivelinessToken;
 use zenoh::pubsub::{Publisher, Subscriber};
 use zenoh::qos::{CongestionControl, Reliability};
 use zenoh::query::{ConsolidationMode, QueryTarget};
-use zenoh::sample::SampleKind;
+use zenoh::sample::{Sample, SampleKind};
 use zenoh::{Session, Wait};
 use zenoh_ext::{
     AdvancedPublisherBuilderExt, AdvancedSubscriberBuilderExt, CacheConfig, HistoryConfig,
@@ -40,10 +41,86 @@ struct ServiceKey {
     type_hash: String,
 }
 
+/// Bounded non-blocking drop-oldest queue decoupling Zenoh RX callbacks from async TX tasks.
+///
+/// Calling `put().wait()` with `CongestionControl::Block` inside a Zenoh subscriber callback
+/// blocks Zenoh's transport RX thread; if the router simultaneously blocks writing back to this
+/// session (e.g. under multi-robot RGB/mask Image traffic), both sides deadlock. Pushing into
+/// this O(1) non-blocking queue ensures the RX thread always drains incoming frames while the
+/// consumer receives the freshest samples without unbounded memory growth.
+struct DropOldestQueue<T> {
+    buf: Mutex<VecDeque<T>>,
+    capacity: usize,
+    notify: Notify,
+    closed: AtomicBool,
+    dropped: AtomicU64,
+}
+
+impl<T> DropOldestQueue<T> {
+    fn new(capacity: usize) -> Self {
+        let cap = capacity.max(1);
+        Self {
+            buf: Mutex::new(VecDeque::with_capacity(cap)),
+            capacity: cap,
+            notify: Notify::new(),
+            closed: AtomicBool::new(false),
+            dropped: AtomicU64::new(0),
+        }
+    }
+
+    /// Push a sample without blocking. Returns `Some(total_dropped)` if an older sample was evicted.
+    fn push(&self, item: T) -> Option<u64> {
+        if self.closed.load(Ordering::Acquire) {
+            return None;
+        }
+        let mut evicted = None;
+        {
+            let mut guard = self.buf.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.len() >= self.capacity {
+                guard.pop_front();
+                let count = self.dropped.fetch_add(1, Ordering::Relaxed) + 1;
+                evicted = Some(count);
+            }
+            guard.push_back(item);
+        }
+        self.notify.notify_one();
+        evicted
+    }
+
+    async fn pop(&self) -> Option<T> {
+        loop {
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            {
+                let mut guard = self.buf.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(item) = guard.pop_front() {
+                    return Some(item);
+                }
+            }
+            if self.closed.load(Ordering::Acquire) {
+                return None;
+            }
+            notified.await;
+        }
+    }
+
+    fn close(&self) {
+        self.closed.store(true, Ordering::Release);
+        self.notify.notify_waiters();
+    }
+}
+
 enum TopicForwarder {
-    /// Direct callback-driven volatile subscriber (zero Tokio task hops or channels).
+    /// Direct callback-driven volatile subscriber for BestEffort (non-blocking Drop) topics.
     #[allow(dead_code)]
     VolatileCallback(Subscriber<()>),
+    /// Non-blocking callback + async Tokio forwarding task for Reliable volatile topics.
+    VolatileAsyncTask {
+        _sub: Subscriber<()>,
+        queue: Arc<DropOldestQueue<Sample>>,
+        handle: JoinHandle<()>,
+    },
     /// Async task for TRANSIENT_LOCAL advanced pub/sub with history recovery.
     TransientLocalTask(JoinHandle<()>),
 }
@@ -56,10 +133,24 @@ struct ActiveTopicBridge {
 
 impl ActiveTopicBridge {
     fn stop(self) {
-        if let TopicForwarder::TransientLocalTask(handle) = self.forwarder {
-            handle.abort();
+        match self.forwarder {
+            TopicForwarder::VolatileCallback(_sub) => {
+                // Subscriber undeclares on drop.
+            }
+            TopicForwarder::VolatileAsyncTask {
+                _sub,
+                queue,
+                handle,
+            } => {
+                drop(_sub);
+                queue.close();
+                handle.abort();
+            }
+            TopicForwarder::TransientLocalTask(handle) => {
+                handle.abort();
+            }
         }
-        // VolatileCallback subscriber & liveliness tokens undeclare on drop.
+        // Liveliness tokens undeclare on drop.
     }
 }
 
@@ -366,7 +457,6 @@ impl ZenohDomainBridge {
 
         let forwarder = match entity.qos.durability {
             DurabilityKind::Volatile => {
-                // Fast path: forward directly inside Zenoh's subscriber callback (zero Tokio hops).
                 let mut pubs: Vec<Publisher<'static>> = Vec::with_capacity(targets.len());
                 for target in targets {
                     let dst_ke = data_keyexpr(
@@ -386,25 +476,74 @@ impl ZenohDomainBridge {
                     pubs.push(p);
                 }
 
-                let sub = self
-                    .session
-                    .declare_subscriber(&src_ke)
-                    .callback(move |sample| {
-                        let payload = sample.payload();
-                        let att = sample.attachment();
-                        for p in &pubs {
-                            let mut put = p.put(payload.clone());
-                            if let Some(a) = att {
-                                put = put.attachment(a.clone());
+                if entity.qos.reliability == ReliabilityKind::BestEffort {
+                    // BestEffort uses CongestionControl::Drop, so put().wait() never blocks the
+                    // Zenoh RX thread — keep the zero-hop callback fast path (e.g. for /clock).
+                    let sub = self
+                        .session
+                        .declare_subscriber(&src_ke)
+                        .callback(move |sample| {
+                            let payload = sample.payload();
+                            let att = sample.attachment();
+                            for p in &pubs {
+                                let mut put = p.put(payload.clone());
+                                if let Some(a) = att {
+                                    put = put.attachment(a.clone());
+                                }
+                                if let Err(err) = put.wait() {
+                                    debug!("Topic forward put error: {err}");
+                                }
                             }
-                            if let Err(err) = put.wait() {
-                                debug!("Topic forward put error: {err}");
+                        })
+                        .await
+                        .map_err(|e| anyhow::anyhow!("{e}"))?;
+                    TopicForwarder::VolatileCallback(sub)
+                } else {
+                    // Reliable uses CongestionControl::Block: decouple Zenoh's RX callback from
+                    // TX backpressure via a bounded drop-oldest queue + async task to prevent
+                    // circular RX/TX deadlocks under high-bandwidth topics (e.g. multi-robot images).
+                    let queue_cap = entity.qos.history_depth.clamp(8, 32);
+                    let queue = Arc::new(DropOldestQueue::new(queue_cap));
+                    let q_tx = queue.clone();
+                    let topic_label = format!("{}:{}", entity.domain_id, entity.topic);
+                    let sub = self
+                        .session
+                        .declare_subscriber(&src_ke)
+                        .callback(move |sample| {
+                            if let Some(dropped) = q_tx.push(sample) {
+                                if dropped == 1 || dropped % 100 == 0 {
+                                    warn!(
+                                        "Bridge queue full for {topic_label} (cap={queue_cap}); \
+                                         dropped oldest sample (total dropped={dropped})"
+                                    );
+                                }
+                            }
+                        })
+                        .await
+                        .map_err(|e| anyhow::anyhow!("{e}"))?;
+
+                    let q_rx = queue.clone();
+                    let handle = tokio::spawn(async move {
+                        while let Some(sample) = q_rx.pop().await {
+                            let payload = sample.payload();
+                            let att = sample.attachment();
+                            for p in &pubs {
+                                let mut put = p.put(payload.clone());
+                                if let Some(a) = att {
+                                    put = put.attachment(a.clone());
+                                }
+                                if let Err(err) = put.await {
+                                    debug!("Reliable volatile topic forward put error: {err}");
+                                }
                             }
                         }
-                    })
-                    .await
-                    .map_err(|e| anyhow::anyhow!("{e}"))?;
-                TopicForwarder::VolatileCallback(sub)
+                    });
+                    TopicForwarder::VolatileAsyncTask {
+                        _sub: sub,
+                        queue,
+                        handle,
+                    }
+                }
             }
             DurabilityKind::TransientLocal => {
                 let mut adv_pubs = Vec::with_capacity(targets.len());
@@ -659,5 +798,46 @@ impl ZenohDomainBridge {
             _tokens: tokens,
             _tasks: tasks,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DropOldestQueue;
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn drop_oldest_queue_preserves_fifo_within_capacity() {
+        let q = DropOldestQueue::new(3);
+        assert_eq!(q.push(1), None);
+        assert_eq!(q.push(2), None);
+        assert_eq!(q.push(3), None);
+        assert_eq!(q.pop().await, Some(1));
+        assert_eq!(q.pop().await, Some(2));
+        assert_eq!(q.pop().await, Some(3));
+    }
+
+    #[tokio::test]
+    async fn drop_oldest_queue_evicts_oldest_on_overflow() {
+        let q = DropOldestQueue::new(2);
+        assert_eq!(q.push(10), None);
+        assert_eq!(q.push(20), None);
+        assert_eq!(q.push(30), Some(1));
+        assert_eq!(q.push(40), Some(2));
+        assert_eq!(q.pop().await, Some(30));
+        assert_eq!(q.pop().await, Some(40));
+    }
+
+    #[tokio::test]
+    async fn drop_oldest_queue_wakes_and_terminates_on_close() {
+        let q = Arc::new(DropOldestQueue::<u32>::new(4));
+        let q_waiter = q.clone();
+        let waiter = tokio::spawn(async move { q_waiter.pop().await });
+        tokio::task::yield_now().await;
+        q.close();
+        assert_eq!(waiter.await.unwrap(), None);
+        // Pushing after close is ignored
+        assert_eq!(q.push(99), None);
+        assert_eq!(q.pop().await, None);
     }
 }
