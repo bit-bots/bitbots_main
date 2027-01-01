@@ -21,6 +21,7 @@
     <arg name="world_model" default="true" description="Whether the world model should be started"/>
     <arg name="rl_motion" default="true" description="Whether to use the RL motion system instead of the regular one" />
     <arg name="web" default="true" description="Use web-based mjviser viewer instead of the native MuJoCo viewer"/>
+    <arg name="headless" default="false" description="Run MuJoCo headless without any viewer (no mjviser, no GLFW)"/>
     <arg name="simulator" default="mujoco" description="Select simulator backend: mujoco (3D MuJoCo physics/kinematics) or 2d (pure-Python 2D kinematic simulator)"/>
     <arg name="robot_type" default="piplus" description="MuJoCo robot model to attach: piplus (full-poly) or piplus_simple (decimated visual meshes)"/>
     <arg name="kinematic_robot_model" default="auto" description="Robot model for MuJoCo kinematic mode: auto (capsule for fake_3d/none, robot_type for real/segmentation), capsule, piplus, or piplus_simple"/>
@@ -38,6 +39,8 @@
     <group if="$(eval '\'$(var simulator)\'.strip().lower() == \'mujoco\'')">
         <include file="$(find-pkg-share bitbots_mujoco_sim)/launch/simulator.launch" >
             <arg name="web" value="$(var web)" />
+            <arg name="headless" value="$(var headless)" />
+            <arg name="real_time_factor" value="$(var real_time_factor)" />
             <arg name="vision" value="$(var vision)" />
             <arg name="fake_localization" value="$(eval '\'true\' if \'$(var localization)\'.strip().lower() == \'fake\' else \'false\'')" />
             <arg name="fake_perception_fov_gated" value="$(var fake_perception_fov_gated)" />

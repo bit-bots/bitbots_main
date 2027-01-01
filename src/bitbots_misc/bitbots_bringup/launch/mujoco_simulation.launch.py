@@ -309,6 +309,7 @@ def launch_setup(context):
     robot_type = str(LaunchConfiguration("robot_type").perform(context))
     field_name = LaunchConfiguration("fieldname").perform(context)
     use_web = bool(get_flag(context, "web"))
+    use_headless = bool(get_flag(context, "headless"))
     use_autoref = bool(get_flag(context, "autoref"))
     autoref_auto_start = bool(get_flag(context, "autoref_auto_start"))
     autoref_auto_start_delay = float(LaunchConfiguration("autoref_auto_start_delay").perform(context))
@@ -504,8 +505,8 @@ def launch_setup(context):
         )
 
         sim_env = {}
-        if use_web and (camera_active or segmentation_vision) and "MUJOCO_GL" not in os.environ:
-            # The web viewer runs headless, so MuJoCo needs EGL instead of GLFW for camera/segmentation rendering
+        if (use_web or use_headless) and (camera_active or segmentation_vision) and "MUJOCO_GL" not in os.environ:
+            # Headless and web modes have no X server, so MuJoCo needs EGL instead of GLFW for rendering
             sim_env["MUJOCO_GL"] = "egl"
 
         actions.append(
@@ -530,6 +531,8 @@ def launch_setup(context):
                     {
                         "world_file": str(world_file),
                         "web": use_web,
+                        "headless": use_headless,
+                        "real_time_factor": real_time_factor,
                         "camera_active": camera_active,
                         "segmentation_vision": segmentation_vision,
                         "segmentation_scale": segmentation_scale,
@@ -677,6 +680,11 @@ def generate_launch_description():
             description="Use web-based mjviser viewer instead of the native MuJoCo viewer",
         ),
         DeclareLaunchArgument(
+            "headless",
+            default_value="false",
+            description="Run MuJoCo headless without any viewer (no mjviser, no GLFW)",
+        ),
+        DeclareLaunchArgument(
             "segmentation_scale",
             default_value="0.5",
             description="Resolution scale factor in (0, 1] for MuJoCo segmentation rendering when vision:=segmentation",
@@ -729,7 +737,7 @@ def generate_launch_description():
         DeclareLaunchArgument(
             "real_time_factor",
             default_value="1.0",
-            description="Target real-time factor for simulator:=2d (zero or negative runs uncapped)",
+            description="Target real-time factor for simulator:=2d or headless MuJoCo (zero or negative runs uncapped)",
         ),
         DeclareLaunchArgument(
             "publish_markers",

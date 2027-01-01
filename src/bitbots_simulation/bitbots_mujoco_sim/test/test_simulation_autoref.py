@@ -558,26 +558,65 @@ def test_step_pacer_caps_catchup_bursts_and_allows_steady_realtime():
         sleeps.append(dt)
         now[0] += dt
 
-    pacer = StepPacer(timestep=0.005, max_burst_factor=1.25, clock=fake_clock, sleep=fake_sleep)
+    pacer = StepPacer(timestep=0.005, max_burst_factor=2.0, clock=fake_clock, sleep=fake_sleep)
     # First step never sleeps
     assert pacer.wait_if_needed(target_speed=1.0) == 0.0
-    # Steady 1.0x pacing (5 ms wall between steps >= 4 ms min interval) never sleeps
+    # Steady 1.0x pacing (5 ms wall between steps >= 2.5 ms min interval) never sleeps
     now[0] += 0.005
     assert pacer.wait_if_needed(target_speed=1.0) == 0.0
     assert sleeps == []
 
-    # After a fast 0.5 ms step during catch-up, pacer sleeps 3.5 ms to cap burst at 1.25x
+    # After a fast 0.5 ms step during catch-up, pacer sleeps 2.0 ms to cap burst at 2.0x
     now[0] += 0.0005
     slept = pacer.wait_if_needed(target_speed=1.0)
-    assert slept == pytest.approx(0.0035, abs=1e-9)
+    assert slept == pytest.approx(0.0020, abs=1e-9)
     assert len(sleeps) == 1
 
-    # Higher target_speed scales min_interval proportionally (2.0x * 1.25 = 2.5x -> 2 ms min interval)
+    # Higher target_speed scales min_interval proportionally (2.0x * 2.0 = 4.0x -> 1.25 ms min interval)
     now[0] += 0.0005
     slept_fast = pacer.wait_if_needed(target_speed=2.0)
-    assert slept_fast == pytest.approx(0.0015, abs=1e-9)
+    assert slept_fast == pytest.approx(0.00075, abs=1e-9)
 
     with pytest.raises(ValueError):
         StepPacer(timestep=0.0)
     with pytest.raises(ValueError):
         StepPacer(timestep=0.005, max_burst_factor=0.0)
+
+
+def test_headless_loop_runs_paced_and_uncapped_without_viewer(sim_1v1: Simulation):
+    now = [100.0]
+    sleeps: list[float] = []
+
+    def fake_clock() -> float:
+        return now[0]
+
+    def fake_sleep(dt: float) -> None:
+        sleeps.append(dt)
+        now[0] += dt
+
+    orig_step = sim_1v1.step
+
+    def timed_step() -> None:
+        orig_step()
+        now[0] += 0.001  # simulate 1 ms step work
+
+    sim_1v1.step = timed_step  # type: ignore[method-assign]
+    try:
+        # Paced at 1.0x (5 ms/step): 10 steps should advance fake wall clock by ~50 ms
+        sim_1v1._target_rtf = 1.0
+        start_step = sim_1v1.step_number
+        t0 = now[0]
+        sim_1v1._run_headless(max_steps=10, clock=fake_clock, sleep=fake_sleep)
+        assert sim_1v1.step_number == start_step + 10
+        assert now[0] - t0 == pytest.approx(10 * sim_1v1.timestep, abs=1e-6)
+        assert len(sleeps) >= 10
+
+        # Uncapped (real_time_factor <= 0): zero sleeps
+        sleeps.clear()
+        sim_1v1._target_rtf = 0.0
+        sim_1v1._run_headless(max_steps=5, clock=fake_clock, sleep=fake_sleep)
+        assert sim_1v1.step_number == start_step + 15
+        assert sleeps == []
+    finally:
+        sim_1v1.step = orig_step  # type: ignore[method-assign]
+        sim_1v1._target_rtf = 1.0

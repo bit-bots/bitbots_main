@@ -1,5 +1,7 @@
 <launch>
   <arg name="web" default="true" description="Use web-based mjviser viewer instead of the native MuJoCo viewer"/>
+  <arg name="headless" default="false" description="Run headless without any viewer (no mjviser, no GLFW)"/>
+  <arg name="real_time_factor" default="1.0" description="Target real-time factor for headless/native mode (zero or negative runs uncapped in headless mode)"/>
   <arg name="fieldname" default="hsl_kid" description="Field configuration to use for the simulation"/>
   <arg name="autoref" default="true" description="Run the automatic referee inside the simulation"/>
   <arg name="autoref_auto_start" default="true" description="Automatically start kick-off after walk-in completes"/>
@@ -20,12 +22,14 @@
   <arg name="fake_motion_kick_speed_noise" default="0.83" description="Gaussian kick speed noise standard deviation when fake_motion is enabled"/>
   <arg name="fake_motion_kick_angle_noise" default="0.118" description="Gaussian kick heading noise standard deviation when fake_motion is enabled"/>
 
-  <!-- The web viewer runs headless (no X server), so MuJoCo needs to render cameras/segmentation via EGL instead of GLFW -->
-  <set_env name="MUJOCO_GL" value="egl" if="$(eval '\'$(var web)\'.lower() in (\'true\', \'1\') and \'$(var vision)\'.strip().lower() in (\'real\', \'segmentation\') and \'$(env MUJOCO_GL __unset__)\' in (\'__unset__\', \'\')')"/>
+  <!-- Headless and web modes have no X server, so MuJoCo needs to render cameras/segmentation via EGL instead of GLFW -->
+  <set_env name="MUJOCO_GL" value="egl" if="$(eval '(\'$(var web)\'.lower() in (\'true\', \'1\') or \'$(var headless)\'.lower() in (\'true\', \'1\')) and \'$(var vision)\'.strip().lower() in (\'real\', \'segmentation\') and \'$(env MUJOCO_GL __unset__)\' in (\'__unset__\', \'\')')"/>
 
   <node pkg="bitbots_mujoco_sim" exec="sim" name="sim_interface" output="screen" args="--ros-args --log-level sim_interface:=$(var sim_log_level)">
     <param name="use_namespace" value="false"/>
     <param name="web" value="$(var web)" type="bool"/>
+    <param name="headless" value="$(var headless)" type="bool"/>
+    <param name="real_time_factor" value="$(var real_time_factor)" type="float"/>
     <param name="camera_active" value="$(eval '\'true\' if \'$(var vision)\'.strip().lower() == \'real\' else \'false\'')" type="bool"/>
     <param name="segmentation_vision" value="$(eval '\'true\' if \'$(var vision)\'.strip().lower() == \'segmentation\' else \'false\'')" type="bool"/>
     <param name="segmentation_scale" value="$(var segmentation_scale)" type="float"/>

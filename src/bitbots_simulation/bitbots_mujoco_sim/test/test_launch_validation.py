@@ -340,3 +340,17 @@ def test_simulator_teamplayer_launch_accepts_piplus_simple():
     sim_params = next(params for exec_name, params in nodes if exec_name == "sim")
     assert sim_params["robot_type"] == "piplus_simple"
     assert sim_params["kinematic_robot_model"] == "piplus_simple"
+
+
+def test_simulator_launch_headless_sets_egl_and_passes_params(monkeypatch):
+    monkeypatch.delenv("MUJOCO_GL", raising=False)
+    pkg_sim = Path(get_package_share_directory("bitbots_mujoco_sim"))
+    nodes, envs = _evaluate_launch(
+        pkg_sim / "launch" / "simulator.launch",
+        {"web": "false", "headless": "true", "vision": "real", "real_time_factor": "0.0"},
+    )
+    assert envs == [("MUJOCO_GL", "egl")]
+    sim_params = next(params for exec_name, params in nodes if exec_name == "sim")
+    assert sim_params["web"] is False
+    assert sim_params["headless"] is True
+    assert sim_params["real_time_factor"] == 0.0

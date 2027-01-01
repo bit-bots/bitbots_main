@@ -1,6 +1,7 @@
 import math
 import queue
 import re
+import signal
 import threading
 import time
 from collections.abc import Callable
@@ -8,6 +9,7 @@ from pathlib import Path
 
 import mujoco
 import numpy as np
+import rclpy
 from ament_index_python.packages import get_package_share_directory
 from builtin_interfaces.msg import Time as TimeMsg
 from game_controller import Command, PlayerPose, Side
@@ -80,9 +82,10 @@ CLOCK_TARGET_PERIOD = 0.01
 CAMERA_TARGET_PERIOD = 0.06
 # Default autoref step divisor for the standard physics timestep.
 AUTOREF_STEP_FREQUENCY = 4
-# Maximum instantaneous real-time multiplier allowed when catching up after a slow frame in the
-# web viewer, preventing physics hyper-bursts that starve asynchronous ROS controllers.
-MAX_STEP_BURST_FACTOR = 1.25
+# Maximum instantaneous real-time multiplier allowed when catching up after a slow frame,
+# preventing physics hyper-bursts that starve asynchronous ROS controllers while still
+# allowing fast non-camera steps to absorb staggered camera steps smoothly.
+MAX_STEP_BURST_FACTOR = 2.0
 
 
 class StepPacer:
@@ -267,6 +270,8 @@ class Simulation(Node):
         self.declare_parameter("world_file", "")
         self.declare_parameter("use_namespace", True)
         self.declare_parameter("web", False)
+        self.declare_parameter("headless", False)
+        self.declare_parameter("real_time_factor", 1.0)
         self.declare_parameter("fieldname", "hsl_kid")
         self.declare_parameter("num_robots", "1")
         self.declare_parameter("autoref", True)
@@ -457,7 +462,8 @@ class Simulation(Node):
         self._timestep_ns = round(self.timestep * 1e9)
         self.step_number = 0
         self.paused = False
-        self.real_time_factor = 1.0 / 0.94  # add a small buffer to try to achieve the requested RTF
+        self._target_rtf: float = self.get_parameter("real_time_factor").get_parameter_value().double_value
+        self.real_time_factor = (self._target_rtf if self._target_rtf > 0.0 else 1.0) / 0.94
         self.measured_rtf = 1.0
         self.clock_publisher = self.create_publisher(Clock, "clock", 1)
         self.ground_truth_ball_publisher = self.create_publisher(PoseStamped, "ground_truth/ball", 1)
@@ -786,10 +792,76 @@ class Simulation(Node):
             self.paused = not self.paused
 
     def run(self) -> None:
-        if self.get_parameter("web").get_parameter_value().bool_value:
+        if self.get_parameter("headless").get_parameter_value().bool_value:
+            self._run_headless()
+        elif self.get_parameter("web").get_parameter_value().bool_value:
             self._run_web_viewer()
         else:
             self._run_native_viewer()
+
+    def _run_headless(
+        self,
+        *,
+        max_steps: int | None = None,
+        clock: Callable[[], float] = time.perf_counter,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        """Run the simulation loop without any viewer (no mjviser, no GLFW)."""
+        print("Starting headless simulation...")
+        interrupted = False
+        prev_sigint = None
+        is_main_thread = threading.current_thread() is threading.main_thread()
+        if is_main_thread:
+            prev_sigint = signal.getsignal(signal.SIGINT)
+
+            def _on_sigint(_signum, _frame):
+                nonlocal interrupted
+                interrupted = True
+
+            signal.signal(signal.SIGINT, _on_sigint)
+
+        pacer = StepPacer(self.timestep, clock=clock, sleep=sleep)
+        next_step_wall = clock()
+        steps_run = 0
+        try:
+            while not interrupted and rclpy.ok():
+                if max_steps is not None and steps_run >= max_steps:
+                    break
+                if self.paused:
+                    sleep(0.01)
+                    next_step_wall = clock()
+                    continue
+
+                target_rtf = self._target_rtf
+                if target_rtf > 0.0:
+                    pacer.wait_if_needed(target_rtf)
+
+                step_start = clock()
+                self.step()
+                steps_run += 1
+
+                if target_rtf > 0.0:
+                    step_period = self.timestep / target_rtf
+                    next_step_wall += step_period
+                    now = clock()
+                    if next_step_wall > now:
+                        sleep(next_step_wall - now)
+                        now = clock()
+                    elif now - next_step_wall > step_period * 2.0:
+                        # Drop stale wall-time backlog when overloaded so we do not queue
+                        # unbounded catch-up bursts.
+                        next_step_wall = now
+                    total_wall = now - step_start
+                else:
+                    total_wall = clock() - step_start
+
+                if total_wall > 0.0:
+                    self.measured_rtf = 0.01 * (self.timestep / total_wall) + 0.99 * self.measured_rtf
+        except KeyboardInterrupt:
+            pass
+        finally:
+            if is_main_thread and prev_sigint is not None:
+                signal.signal(signal.SIGINT, prev_sigint)
 
     def _run_native_viewer(self) -> None:
         print("Starting simulation viewer...")
@@ -1216,7 +1288,9 @@ class Simulation(Node):
                 event_config["handler"]()
 
     def real_time_factor_callback(self, msg: Float32) -> None:
-        self.real_time_factor = msg.data / 0.94  # add a small buffer to try to achieve the requested RTF
+        self._target_rtf = float(msg.data)
+        if msg.data > 0.0:
+            self.real_time_factor = msg.data / 0.94  # add a small buffer to try to achieve the requested RTF
 
     def reset_ball_callback(self, request: Empty.Request, response: Empty.Response) -> Empty.Response:
         """Reset the ball to its initial pose and zero its velocity."""
