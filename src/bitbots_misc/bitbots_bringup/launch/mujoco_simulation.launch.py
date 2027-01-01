@@ -63,7 +63,6 @@ VALID_VISION_MODES = ("real", "fake_3d", "segmentation", "none")
 VALID_MOTION_MODES = ("real", "fake", "none")
 VALID_SIMULATORS = ("mujoco", "2d")
 VALID_KINEMATIC_MODELS = ("auto", "capsule", "piplus", "piplus_simple")
-VALID_DOMAIN_BRIDGES = ("ros", "zenoh")
 
 # Default thread-pool limits for simulation child processes. Without these,
 # every Python/C++ node that imports numpy, OpenCV, or OpenMP spawns a
@@ -124,121 +123,6 @@ def build_zenoh_shm_env(
     if "ZENOH_SHM_ALLOC_SIZE" not in existing:
         extra["ZENOH_SHM_ALLOC_SIZE"] = str(clamp_shm_alloc_size(alloc_bytes, memlock_soft_limit))
     return extra
-
-
-def generate_domain_bridge_config(
-    robot_domain: int,
-    output_dir: Path,
-    *,
-    camera_active: bool = True,
-    bridge_segmentation_vision: bool = False,
-    kinematic_motion: bool = False,
-    fake_motion: bool = False,
-    fake_perception: bool = False,
-    fake_localization: bool = False,
-    use_autoref: bool = True,
-) -> Path:
-    """Generate domain bridge config file for a single robot (ROS domain_bridge backend).
-
-    Returns the config file path.
-    """
-    if fake_motion:
-        raise ValueError(
-            "domain_bridge:=ros cannot bridge in-process fake_motion ROS 2 action servers "
-            "(rl_kick, animation, look_at_goal); use domain_bridge:=zenoh."
-        )
-
-    main_domain = int(os.getenv("ROS_DOMAIN_ID", "0"))
-    output_dir.mkdir(parents=True, exist_ok=True)
-
-    namespace = f"robot{robot_domain}"
-
-    config = {
-        "name": f"robot{robot_domain}_bridge",
-        "from_domain": main_domain,
-        "to_domain": robot_domain,
-        "topics": {
-            # Clock: main → robot domain
-            "clock": {
-                "type": "rosgraph_msgs/msg/Clock",
-            },
-            # Referee whistle: main → robot domain
-            "whistle_detected": {
-                "type": "builtin_interfaces/msg/Time",
-            },
-        },
-    }
-
-    if fake_localization:
-        config["topics"]["field/map"] = {
-            "type": "nav_msgs/msg/OccupancyGrid",
-        }
-
-    # Sensor and in-process faker outputs: main → robot domain (with remap to remove namespace)
-    sensor_topics: list[tuple[str, str]] = [
-        ("zed/zed_node/rgb/camera_info", "sensor_msgs/msg/CameraInfo"),
-    ]
-    if not kinematic_motion:
-        sensor_topics.extend(
-            [
-                ("joint_states", "sensor_msgs/msg/JointState"),
-                ("imu/data", "sensor_msgs/msg/Imu"),
-            ]
-        )
-    if camera_active:
-        sensor_topics.append(("zed/zed_node/rgb/image_rect_color", "sensor_msgs/msg/Image"))
-    if bridge_segmentation_vision:
-        sensor_topics.extend(
-            [
-                ("balls_in_image", "soccer_vision_2d_msgs/msg/BallArray"),
-                ("robots_in_image", "soccer_vision_2d_msgs/msg/RobotArray"),
-                ("line_mask_in_image", "sensor_msgs/msg/Image"),
-            ]
-        )
-    if fake_perception:
-        sensor_topics.extend(
-            [
-                ("balls_relative", "soccer_vision_3d_msgs/msg/BallArray"),
-                ("robots_relative", "soccer_vision_3d_msgs/msg/RobotArray"),
-            ]
-        )
-    if fake_localization:
-        sensor_topics.extend(
-            [
-                ("pose_with_covariance", "geometry_msgs/msg/PoseWithCovarianceStamped"),
-                ("tf", "tf2_msgs/msg/TFMessage"),
-            ]
-        )
-
-    for topic_suffix, msg_type in sensor_topics:
-        src_topic = f"{namespace}/{topic_suffix}"
-        config["topics"][src_topic] = {
-            "type": msg_type,
-            "remap": topic_suffix,
-        }
-
-    # Command and feedback topics: robot domain → main (reversed direction)
-    reverse_topics: list[tuple[str, str]] = []
-    if not kinematic_motion:
-        reverse_topics.append(("joint_command", "bitbots_msgs/msg/JointCommand"))
-    if fake_localization:
-        reverse_topics.append(("motion_odometry", "nav_msgs/msg/Odometry"))
-        if not use_autoref:
-            reverse_topics.append(("gamestate", "game_controller_hsl_interfaces/msg/GameState"))
-
-    for topic_suffix, msg_type in reverse_topics:
-        config["topics"][topic_suffix] = {
-            "type": msg_type,
-            "from_domain": robot_domain,
-            "to_domain": main_domain,
-            "remap": f"{namespace}/{topic_suffix}",
-        }
-
-    config_path = output_dir / f"robot{robot_domain}_bridge.yaml"
-    with open(config_path, "w") as f:
-        yaml.dump(config, f, default_flow_style=False, sort_keys=False)
-
-    return config_path
 
 
 def generate_zenoh_bridge_config(
@@ -392,12 +276,6 @@ def launch_setup(context):
     if kinematic_model not in VALID_KINEMATIC_MODELS:
         raise ValueError(
             f"Invalid kinematic_robot_model '{kinematic_model}'. Expected one of: {', '.join(VALID_KINEMATIC_MODELS)}"
-        )
-
-    domain_bridge_backend = LaunchConfiguration("domain_bridge").perform(context).strip().lower()
-    if domain_bridge_backend not in VALID_DOMAIN_BRIDGES:
-        raise ValueError(
-            f"Invalid domain_bridge '{domain_bridge_backend}'. Expected one of: {', '.join(VALID_DOMAIN_BRIDGES)}"
         )
 
     use_zenoh_shm = bool(get_flag(context, "zenoh_shm"))
@@ -625,60 +503,33 @@ def launch_setup(context):
     # 11 is the standard starting id for our robots
     robot_domains = list(range(11, num_robots + 11))
 
-    if domain_bridge_backend == "zenoh":
-        zenoh_cfg = generate_zenoh_bridge_config(
-            robot_domains,
-            bridge_config_dir,
-            camera_active=camera_active,
-            bridge_segmentation_vision=segmentation_vision,
-            kinematic_motion=kinematic_motion,
-            fake_motion=fake_motion,
-            fake_perception=fake_perception,
-            fake_localization=fake_localization,
-            use_autoref=use_autoref,
-            shm=shm_active,
-        )
-        actions.append(
-            LogInfo(msg=f"Starting single Zenoh domain bridge for {num_robots} robot(s) ({zenoh_cfg})"),
-        )
-        actions.append(
-            Node(
-                package="bitbots_zenoh_domain_bridge",
-                executable="zenoh_domain_bridge",
-                name="zenoh_domain_bridge",
-                arguments=[str(zenoh_cfg)],
-                output="screen",
-                emulate_tty=True,
-            ),
-        )
+    zenoh_cfg = generate_zenoh_bridge_config(
+        robot_domains,
+        bridge_config_dir,
+        camera_active=camera_active,
+        bridge_segmentation_vision=segmentation_vision,
+        kinematic_motion=kinematic_motion,
+        fake_motion=fake_motion,
+        fake_perception=fake_perception,
+        fake_localization=fake_localization,
+        use_autoref=use_autoref,
+        shm=shm_active,
+    )
+    actions.append(
+        LogInfo(msg=f"Starting single Zenoh domain bridge for {num_robots} robot(s) ({zenoh_cfg})"),
+    )
+    actions.append(
+        Node(
+            package="bitbots_zenoh_domain_bridge",
+            executable="zenoh_domain_bridge",
+            name="zenoh_domain_bridge",
+            arguments=[str(zenoh_cfg)],
+            output="screen",
+            emulate_tty=True,
+        ),
+    )
 
     for robot_index, robot_domain in enumerate(robot_domains):
-        if domain_bridge_backend == "ros":
-            config_file = generate_domain_bridge_config(
-                robot_domain,
-                bridge_config_dir,
-                camera_active=camera_active,
-                bridge_segmentation_vision=segmentation_vision,
-                kinematic_motion=kinematic_motion,
-                fake_motion=fake_motion,
-                fake_perception=fake_perception,
-                fake_localization=fake_localization,
-                use_autoref=use_autoref,
-            )
-            actions.append(
-                LogInfo(msg=f"Starting domain bridge for robot{robot_domain} (domain {robot_domain})"),
-            )
-            actions.append(
-                Node(
-                    package="domain_bridge",
-                    executable="domain_bridge",
-                    name=f"domain_bridge_robot{robot_domain}",
-                    arguments=[str(config_file)],
-                    output="screen",
-                    emulate_tty=True,
-                ),
-            )
-
         # Pass this robot's individual game settings down to the teamplayer stack,
         # where parameter_blackboard.launch.py applies them on top of the shared
         # game_settings.yaml defaults.
@@ -767,11 +618,6 @@ def generate_launch_description():
             "simulator",
             default_value="mujoco",
             description="Select simulator backend: mujoco (3D MuJoCo) or 2d (pure-Python 2D kinematic simulator)",
-        ),
-        DeclareLaunchArgument(
-            "domain_bridge",
-            default_value="zenoh",
-            description="Select domain bridge backend: zenoh (single Rust Zenoh-level bridge, supports actions) or ros (per-robot ROS domain_bridge, topics only)",
         ),
         DeclareLaunchArgument(
             "zenoh_shm",

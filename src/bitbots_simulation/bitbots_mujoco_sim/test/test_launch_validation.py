@@ -289,16 +289,6 @@ def test_mujoco_simulation_launch_in_process_fakers_and_bridge_rules(tmp_path):
     assert (11, (0,), "/ball_position_relative_filtered", "/robot11/ball_position_relative_filtered") in pairs
     assert not any("ground_truth" in r["from_topic"] or "fake_motion" in r["from_topic"] for r in cfg["rules"])
 
-    # ROS domain_bridge rejects in-process fake_motion loudly because it cannot bridge ROS 2 actions
-    with pytest.raises(ValueError, match="domain_bridge:=zenoh"):
-        mod.generate_domain_bridge_config(
-            11,
-            tmp_path,
-            camera_active=False,
-            kinematic_motion=True,
-            fake_motion=True,
-        )
-
 
 def test_sim_2d_launch_rviz_and_record_enable_markers():
     pkg_2d = Path(get_package_share_directory("bitbots_2d_sim"))
