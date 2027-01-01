@@ -445,3 +445,13 @@ def test_clipped_joint_targets_are_inside_the_soft_limits(node_name: str):
         assert np.all(target >= soft_lower - 1e-4) and np.all(target <= soft_upper + 1e-4)
     feedback, changed = limiter.bound_feedback(np.full(NUMBER_OF_JOINTS, 1e9, dtype=np.float32))
     assert changed and np.all(feedback == joints["action_limit"])
+
+
+def test_onnx_session_options_are_single_threaded_and_non_spinning():
+    from bitbots_rl_motion.nodes.rl_node import _build_onnx_session_options
+
+    options = _build_onnx_session_options()
+    assert options.intra_op_num_threads == 1
+    assert options.inter_op_num_threads == 1
+    assert options.get_session_config_entry("session.intra_op.allow_spinning") == "0"
+    assert options.get_session_config_entry("session.inter_op.allow_spinning") == "0"

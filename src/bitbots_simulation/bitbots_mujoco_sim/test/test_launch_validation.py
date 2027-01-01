@@ -354,3 +354,32 @@ def test_simulator_launch_headless_sets_egl_and_passes_params(monkeypatch):
     assert sim_params["web"] is False
     assert sim_params["headless"] is True
     assert sim_params["real_time_factor"] == 0.0
+
+
+def test_mujoco_simulation_launch_thread_pool_env_defaults_and_overrides():
+    import importlib.util
+
+    pkg_bringup = Path(get_package_share_directory("bitbots_bringup"))
+    launch_path = pkg_bringup / "launch" / "mujoco_simulation.launch.py"
+    spec = importlib.util.spec_from_file_location("mujoco_sim_launch_env", launch_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    # Default simulation child env caps BLAS/OpenMP pools without altering Zenoh runtime
+    default_env = mod.build_simulation_process_env(base_env={})
+    assert default_env == {
+        "OPENBLAS_NUM_THREADS": "1",
+        "OMP_NUM_THREADS": "1",
+        "MKL_NUM_THREADS": "1",
+        "NUMEXPR_NUM_THREADS": "1",
+    }
+    assert "ZENOH_RUNTIME" not in default_env
+
+    # Explicit user overrides are preserved untouched
+    overridden = mod.build_simulation_process_env(
+        base_env={"OPENBLAS_NUM_THREADS": "4", "OMP_NUM_THREADS": "2"},
+    )
+    assert "OPENBLAS_NUM_THREADS" not in overridden
+    assert "OMP_NUM_THREADS" not in overridden
+    assert overridden == {"MKL_NUM_THREADS": "1", "NUMEXPR_NUM_THREADS": "1"}

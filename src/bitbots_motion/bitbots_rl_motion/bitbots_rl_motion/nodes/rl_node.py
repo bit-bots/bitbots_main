@@ -14,6 +14,20 @@ from bitbots_rl_motion.handlers.phase import PhaseHandler
 from bitbots_rl_motion.handlers.previous_action import PreviousActionHandler
 
 
+def _build_onnx_session_options() -> rt.SessionOptions:
+    """Create ONNX Runtime session options suited for small real-time RL policies.
+
+    Disables worker thread spinning and limits intra/inter-op execution to a
+    single thread so each policy node avoids spawning a full-CPU thread pool.
+    """
+    options = rt.SessionOptions()
+    options.intra_op_num_threads = 1
+    options.inter_op_num_threads = 1
+    options.add_session_config_entry("session.intra_op.allow_spinning", "0")
+    options.add_session_config_entry("session.inter_op.allow_spinning", "0")
+    return options
+
+
 class RLNode(Node, ABC):
     """Node to control the wolfgang humanoid."""
 
@@ -158,10 +172,7 @@ class RLNode(Node, ABC):
         self._onnx_model_path = Path(path_to_model)
         self.get_logger().warning(f"Loading ONNX model from {self._onnx_model_path}")
 
-        # Disable worker thread spinning, that leads to high CPU loads
-        options = rt.SessionOptions()
-        options.add_session_config_entry("session.intra_op.allow_spinning", "0")
-        options.add_session_config_entry("session.inter_op.allow_spinning", "0")
+        options = _build_onnx_session_options()
 
         # Load the ONNX model
         self._onnx_session = rt.InferenceSession(

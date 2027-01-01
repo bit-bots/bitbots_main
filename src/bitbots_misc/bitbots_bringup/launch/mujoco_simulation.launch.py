@@ -64,6 +64,31 @@ VALID_SIMULATORS = ("mujoco", "2d")
 VALID_KINEMATIC_MODELS = ("auto", "capsule", "piplus", "piplus_simple")
 VALID_DOMAIN_BRIDGES = ("ros", "zenoh")
 
+# Default thread-pool limits for simulation child processes. Without these,
+# every Python/C++ node that imports numpy, OpenCV, or OpenMP spawns a
+# full-core thread pool of idle or spin-waiting threads, causing heavy
+# scheduler contention in multi-robot simulations. Any variable already set in
+# the caller's environment is preserved so explicit user overrides win.
+SINGLE_THREAD_POOL_ENV = {
+    "OPENBLAS_NUM_THREADS": "1",
+    "OMP_NUM_THREADS": "1",
+    "MKL_NUM_THREADS": "1",
+    "NUMEXPR_NUM_THREADS": "1",
+}
+
+
+def build_simulation_process_env(
+    *,
+    base_env: dict[str, str] | None = None,
+) -> dict[str, str]:
+    """Return additional environment variables that curb per-process thread pools.
+
+    Variables already present in ``base_env`` (defaults to ``os.environ``) are
+    left untouched so explicit user overrides always win.
+    """
+    existing = os.environ if base_env is None else base_env
+    return {key: value for key, value in SINGLE_THREAD_POOL_ENV.items() if key not in existing}
+
 
 def generate_domain_bridge_config(
     robot_domain: int,
@@ -444,6 +469,7 @@ def launch_setup(context):
                 name="sim_interface",
                 output="screen",
                 emulate_tty=True,
+                additional_env=build_simulation_process_env(),
                 arguments=["--ros-args", "--log-level", f"sim_interface:={sim_log_level}"],
                 parameters=[
                     {
@@ -504,7 +530,7 @@ def launch_setup(context):
             field_name=field_name,
         )
 
-        sim_env = {}
+        sim_env = build_simulation_process_env()
         if (use_web or use_headless) and (camera_active or segmentation_vision) and "MUJOCO_GL" not in os.environ:
             # Headless and web modes have no X server, so MuJoCo needs EGL instead of GLFW for rendering
             sim_env["MUJOCO_GL"] = "egl"
@@ -615,6 +641,8 @@ def launch_setup(context):
         robot_game_settings_args = [f"{key}:={value}" for key, value in game_settings[robot_index].items()]
 
         if start_teamplayer:
+            teamplayer_env = build_simulation_process_env()
+            teamplayer_env["ROS_DOMAIN_ID"] = str(robot_domain)
             actions.append(
                 TimerAction(
                     period=3.0 * (robot_index + 1),  # start the first after 3, the second after 6, etc.
@@ -630,7 +658,7 @@ def launch_setup(context):
                             + teamplayer_args
                             + robot_game_settings_args,
                             output="screen",
-                            additional_env={"ROS_DOMAIN_ID": str(robot_domain)},
+                            additional_env=teamplayer_env,
                         ),
                     ],
                 )
