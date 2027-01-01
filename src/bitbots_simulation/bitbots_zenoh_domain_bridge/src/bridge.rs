@@ -160,7 +160,11 @@ struct ActiveServiceBridge {
     _tasks: Vec<JoinHandle<()>>,
 }
 
-pub fn build_zenoh_config(connect_override: Option<&str>, mode: &str) -> Result<zenoh::Config> {
+pub fn build_zenoh_config(
+    connect_override: Option<&str>,
+    mode: &str,
+    shm: bool,
+) -> Result<zenoh::Config> {
     if let Ok(uri) = std::env::var("ZENOH_SESSION_CONFIG_URI") {
         if !uri.trim().is_empty() {
             info!("Loading Zenoh session config from ZENOH_SESSION_CONFIG_URI={uri}");
@@ -218,6 +222,22 @@ pub fn build_zenoh_config(connect_override: Option<&str>, mode: &str) -> Result<
         "60000000",
     )
     .map_err(|e| anyhow::anyhow!("{e}"))?;
+    if shm {
+        // Enable SHM transport so incoming SHM payloads (e.g. camera images) can be
+        // forwarded zero-copy across domains without allocating an implicit bridge SHM pool.
+        cfg.insert_json5("transport/shared_memory/enabled", "true")
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        cfg.insert_json5("transport/shared_memory/mode", r#""lazy""#)
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        cfg.insert_json5(
+            "transport/shared_memory/transport_optimization/enabled",
+            "false",
+        )
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    } else {
+        cfg.insert_json5("transport/shared_memory/enabled", "false")
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+    }
     Ok(cfg)
 }
 
@@ -233,15 +253,20 @@ pub struct ZenohDomainBridge {
 
 impl ZenohDomainBridge {
     pub async fn new(config: BridgeConfig) -> Result<Self> {
-        let zcfg = build_zenoh_config(config.zenoh_connect.as_deref(), &config.zenoh_mode)?;
+        let zcfg = build_zenoh_config(
+            config.zenoh_connect.as_deref(),
+            &config.zenoh_mode,
+            config.shm,
+        )?;
         let session = zenoh::open(zcfg)
             .await
             .map_err(|e| anyhow::anyhow!("Failed to open Zenoh session: {e}"))?;
         let zid = session.zid().to_string();
         info!(
-            "Opened Zenoh domain bridge session zid={zid}, mode={}, express={}, domains={:?}, rules={}",
+            "Opened Zenoh domain bridge session zid={zid}, mode={}, express={}, shm={}, domains={:?}, rules={}",
             config.zenoh_mode,
             config.express,
+            config.shm,
             config.all_domains(),
             config.rules.len()
         );
@@ -834,8 +859,11 @@ mod tests {
 
     #[test]
     fn build_zenoh_config_accepts_peer_and_client_modes() {
-        build_zenoh_config(Some("tcp/localhost:7447"), "peer").expect("valid peer config");
-        build_zenoh_config(Some("tcp/localhost:7447"), "client").expect("valid client config");
+        build_zenoh_config(Some("tcp/localhost:7447"), "peer", false).expect("valid peer config");
+        build_zenoh_config(Some("tcp/localhost:7447"), "peer", true)
+            .expect("valid peer shm config");
+        build_zenoh_config(Some("tcp/localhost:7447"), "client", false)
+            .expect("valid client config");
     }
 
     #[tokio::test]

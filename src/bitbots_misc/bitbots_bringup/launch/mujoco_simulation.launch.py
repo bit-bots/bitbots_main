@@ -1,4 +1,5 @@
 import os
+import resource
 from pathlib import Path
 
 import yaml
@@ -88,6 +89,41 @@ def build_simulation_process_env(
     """
     existing = os.environ if base_env is None else base_env
     return {key: value for key, value in SINGLE_THREAD_POOL_ENV.items() if key not in existing}
+
+
+def clamp_shm_alloc_size(requested_bytes: int, memlock_soft_limit: int | None = None) -> int:
+    """Clamp Zenoh POSIX SHM pool size to fit safely within RLIMIT_MEMLOCK."""
+    if memlock_soft_limit is None:
+        memlock_soft_limit = resource.getrlimit(resource.RLIMIT_MEMLOCK)[0]
+    if memlock_soft_limit == resource.RLIM_INFINITY or memlock_soft_limit <= 0:
+        return requested_bytes
+    # Leave half the memlock budget free for Zenoh metadata and other mappings.
+    safe_cap = max(65536, memlock_soft_limit // 2)
+    return min(requested_bytes, safe_cap)
+
+
+def build_zenoh_shm_env(
+    alloc_bytes: int,
+    *,
+    message_size_threshold: int = 65536,
+    base_env: dict[str, str] | None = None,
+    memlock_soft_limit: int | None = None,
+) -> dict[str, str]:
+    """Return environment overrides enabling Zenoh SHM for large payloads."""
+    existing = os.environ if base_env is None else base_env
+    extra: dict[str, str] = {}
+    if "ZENOH_CONFIG_OVERRIDE" not in existing:
+        extra["ZENOH_CONFIG_OVERRIDE"] = "transport/shared_memory/enabled=true"
+    elif "shared_memory" not in existing["ZENOH_CONFIG_OVERRIDE"]:
+        prev = existing["ZENOH_CONFIG_OVERRIDE"].rstrip(";")
+        extra["ZENOH_CONFIG_OVERRIDE"] = (
+            f"{prev};transport/shared_memory/enabled=true" if prev else "transport/shared_memory/enabled=true"
+        )
+    if "ZENOH_SHM_MESSAGE_SIZE_THRESHOLD" not in existing:
+        extra["ZENOH_SHM_MESSAGE_SIZE_THRESHOLD"] = str(message_size_threshold)
+    if "ZENOH_SHM_ALLOC_SIZE" not in existing:
+        extra["ZENOH_SHM_ALLOC_SIZE"] = str(clamp_shm_alloc_size(alloc_bytes, memlock_soft_limit))
+    return extra
 
 
 def generate_domain_bridge_config(
@@ -216,6 +252,7 @@ def generate_zenoh_bridge_config(
     fake_perception: bool = False,
     fake_localization: bool = False,
     use_autoref: bool = True,
+    shm: bool = False,
 ) -> Path:
     """Generate a single Zenoh-level domain bridge config covering all robots."""
     main_domain = int(os.getenv("ROS_DOMAIN_ID", "0"))
@@ -307,6 +344,7 @@ def generate_zenoh_bridge_config(
 
     config = {
         "node_name": "zenoh_domain_bridge",
+        "shm": shm,
         "rules": rules,
     }
     config_path = output_dir / "zenoh_domain_bridge.yaml"
@@ -362,6 +400,8 @@ def launch_setup(context):
             f"Invalid domain_bridge '{domain_bridge_backend}'. Expected one of: {', '.join(VALID_DOMAIN_BRIDGES)}"
         )
 
+    use_zenoh_shm = bool(get_flag(context, "zenoh_shm"))
+
     real_time_factor = float(LaunchConfiguration("real_time_factor").perform(context))
     launch_rviz = bool(get_flag(context, "rviz"))
     record_sim = bool(get_flag(context, "record_sim"))
@@ -404,6 +444,7 @@ def launch_setup(context):
     fake_motion = motion_mode == "fake"
     fake_localization = localization_mode == "fake"
     kinematic_motion = fake_motion or simulator_backend == "2d"
+    shm_active = use_zenoh_shm and (camera_active or segmentation_vision)
 
     fake_motion_odom_drift = float(LaunchConfiguration("fake_motion_odom_drift").perform(context))
     fake_motion_kick_speed_noise = float(LaunchConfiguration("fake_motion_kick_speed_noise").perform(context))
@@ -531,6 +572,8 @@ def launch_setup(context):
         )
 
         sim_env = build_simulation_process_env()
+        if shm_active:
+            sim_env.update(build_zenoh_shm_env(64 * 1024 * 1024))
         if (use_web or use_headless) and (camera_active or segmentation_vision) and "MUJOCO_GL" not in os.environ:
             # Headless and web modes have no X server, so MuJoCo needs EGL instead of GLFW for rendering
             sim_env["MUJOCO_GL"] = "egl"
@@ -593,6 +636,7 @@ def launch_setup(context):
             fake_perception=fake_perception,
             fake_localization=fake_localization,
             use_autoref=use_autoref,
+            shm=shm_active,
         )
         actions.append(
             LogInfo(msg=f"Starting single Zenoh domain bridge for {num_robots} robot(s) ({zenoh_cfg})"),
@@ -643,6 +687,8 @@ def launch_setup(context):
         if start_teamplayer:
             teamplayer_env = build_simulation_process_env()
             teamplayer_env["ROS_DOMAIN_ID"] = str(robot_domain)
+            if shm_active:
+                teamplayer_env["BITBOTS_ZENOH_SHM"] = "1"
             actions.append(
                 TimerAction(
                     period=3.0 * (robot_index + 1),  # start the first after 3, the second after 6, etc.
@@ -726,6 +772,11 @@ def generate_launch_description():
             "domain_bridge",
             default_value="zenoh",
             description="Select domain bridge backend: zenoh (single Rust Zenoh-level bridge, supports actions) or ros (per-robot ROS domain_bridge, topics only)",
+        ),
+        DeclareLaunchArgument(
+            "zenoh_shm",
+            default_value="false",
+            description="Enable Zenoh shared-memory transport for image topics across sim_interface, zenoh_domain_bridge, vision, and IPM",
         ),
         DeclareLaunchArgument(
             "fake_motion_odom_drift",

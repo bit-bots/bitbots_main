@@ -32,6 +32,10 @@ struct Cli {
     #[arg(long)]
     express: Option<bool>,
 
+    /// Enable Zenoh shared memory transport for zero-copy forwarding of SHM payloads
+    #[arg(long)]
+    shm: Option<bool>,
+
     /// Log every observed @ros2_lv liveliness token (useful for debugging)
     #[arg(long, default_value_t = false)]
     dump_liveliness: bool,
@@ -58,6 +62,9 @@ async fn main() -> Result<()> {
     }
     if let Some(express) = cli.express {
         cfg.express = express;
+    }
+    if let Some(shm) = cli.shm {
+        cfg.shm = shm;
     }
 
     let mut bridge = ZenohDomainBridge::new(cfg).await?;

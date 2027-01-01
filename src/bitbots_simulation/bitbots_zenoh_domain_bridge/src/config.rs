@@ -21,6 +21,10 @@ fn default_express() -> bool {
     false
 }
 
+fn default_shm() -> bool {
+    false
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct BridgeConfig {
     #[serde(default = "default_node_name")]
@@ -31,6 +35,8 @@ pub struct BridgeConfig {
     pub zenoh_mode: String,
     #[serde(default = "default_express")]
     pub express: bool,
+    #[serde(default = "default_shm")]
+    pub shm: bool,
     #[serde(default = "default_service_timeout_ms")]
     pub service_timeout_ms: u64,
     #[serde(default)]
@@ -150,6 +156,7 @@ mod tests {
             zenoh_connect: None,
             zenoh_mode: "peer".into(),
             express: false,
+            shm: false,
             service_timeout_ms: 600_000,
             rules: vec![
                 RouteRule {

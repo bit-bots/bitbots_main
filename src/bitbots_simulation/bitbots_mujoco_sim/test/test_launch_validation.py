@@ -383,3 +383,69 @@ def test_mujoco_simulation_launch_thread_pool_env_defaults_and_overrides():
     assert "OPENBLAS_NUM_THREADS" not in overridden
     assert "OMP_NUM_THREADS" not in overridden
     assert overridden == {"MKL_NUM_THREADS": "1", "NUMEXPR_NUM_THREADS": "1"}
+
+
+def test_mujoco_simulation_launch_zenoh_shm_helpers_and_bridge_config(tmp_path):
+    import importlib.util
+    import resource
+
+    import yaml
+
+    pkg_bringup = Path(get_package_share_directory("bitbots_bringup"))
+    launch_path = pkg_bringup / "launch" / "mujoco_simulation.launch.py"
+    spec = importlib.util.spec_from_file_location("mujoco_sim_launch_shm", launch_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    # Clamps SHM pool size to fit small RLIMIT_MEMLOCK hosts, leaves unlimited hosts intact
+    assert mod.clamp_shm_alloc_size(64 * 1024 * 1024, memlock_soft_limit=8 * 1024 * 1024) == 4 * 1024 * 1024
+    assert mod.clamp_shm_alloc_size(64 * 1024 * 1024, memlock_soft_limit=resource.RLIM_INFINITY) == 64 * 1024 * 1024
+
+    # Preserves existing ZENOH_CONFIG_OVERRIDE while appending SHM enable
+    shm_env = mod.build_zenoh_shm_env(
+        64 * 1024 * 1024,
+        base_env={"ZENOH_CONFIG_OVERRIDE": 'connect/endpoints=["tcp/127.0.0.1:7447"]'},
+        memlock_soft_limit=16 * 1024 * 1024 * 1024,
+    )
+    assert shm_env["ZENOH_CONFIG_OVERRIDE"] == (
+        'connect/endpoints=["tcp/127.0.0.1:7447"];transport/shared_memory/enabled=true'
+    )
+    assert shm_env["ZENOH_SHM_MESSAGE_SIZE_THRESHOLD"] == "65536"
+    assert shm_env["ZENOH_SHM_ALLOC_SIZE"] == str(64 * 1024 * 1024)
+
+    # Bridge YAML carries shm flag
+    cfg_path = mod.generate_zenoh_bridge_config([11], tmp_path, shm=True)
+    assert yaml.safe_load(cfg_path.read_text())["shm"] is True
+
+
+def test_vision_and_ipm_launch_gate_zenoh_shm_env(monkeypatch):
+    pkg_vision = Path(get_package_share_directory("bitbots_vision"))
+    pkg_ipm = Path(get_package_share_directory("bitbots_ipm"))
+
+    for key in (
+        "BITBOTS_ZENOH_SHM",
+        "ZENOH_CONFIG_OVERRIDE",
+        "ZENOH_SHM_MESSAGE_SIZE_THRESHOLD",
+        "ZENOH_SHM_ALLOC_SIZE",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+    _, vis_off = _evaluate_launch(pkg_vision / "launch" / "vision.launch", {"sim": "true"})
+    _, ipm_off = _evaluate_launch(pkg_ipm / "launch" / "ipm.launch", {"sim": "true"})
+    assert vis_off == []
+    assert ipm_off == []
+
+    monkeypatch.setenv("BITBOTS_ZENOH_SHM", "1")
+    _, vis_on = _evaluate_launch(pkg_vision / "launch" / "vision.launch", {"sim": "true"})
+    _, ipm_on = _evaluate_launch(pkg_ipm / "launch" / "ipm.launch", {"sim": "true"})
+    assert dict(vis_on) == {
+        "ZENOH_CONFIG_OVERRIDE": "transport/shared_memory/enabled=true",
+        "ZENOH_SHM_MESSAGE_SIZE_THRESHOLD": "65536",
+        "ZENOH_SHM_ALLOC_SIZE": "4194304",
+    }
+    assert dict(ipm_on) == {
+        "ZENOH_CONFIG_OVERRIDE": "transport/shared_memory/enabled=true",
+        "ZENOH_SHM_MESSAGE_SIZE_THRESHOLD": "65536",
+        "ZENOH_SHM_ALLOC_SIZE": "65536",
+    }
