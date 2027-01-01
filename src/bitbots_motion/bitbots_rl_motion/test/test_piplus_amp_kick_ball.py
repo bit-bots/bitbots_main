@@ -13,11 +13,14 @@ from unittest.mock import MagicMock
 import pytest
 import rclpy
 import yaml  # type: ignore[import-untyped]
+from action_msgs.msg import GoalStatus
 from bitbots_rl_motion.nodes.piplus_amp_kick_node import PiplusAmpKickNode
 from builtin_interfaces.msg import Time as TimeMsg
 from geometry_msgs.msg import PoseWithCovarianceStamped
-from rclpy.action import GoalResponse
+from rclpy.action import ActionClient, GoalResponse
 from rclpy.duration import Duration
+from rclpy.experimental.events_executor import EventsExecutor
+from rclpy.node import Node
 from sensor_msgs.msg import Imu, JointState
 
 from bitbots_msgs.action import Kick
@@ -184,3 +187,72 @@ def test_kick_stops_when_the_ball_is_lost(node):
     assert not thread.is_alive()
     goal_handle.abort.assert_called_once()
     assert output["result"].result == Kick.Result.ABORTED
+
+
+def test_kick_action_runs_concurrently_with_control_timer_under_events_executor(node):
+    """Verify AmpKickHandler + PiplusAmpKickNode execute and cancel cleanly under EventsExecutor."""
+    set_ball(node)
+    set_ball_distance(node, 0.3)
+
+    client_node = Node("test_kick_action_client")
+    action_name = str(node.get_parameter("command.action_name").value)
+    client = ActionClient(client_node, Kick, action_name)
+
+    executor = EventsExecutor()
+    executor.add_node(node)
+    executor.add_node(client_node)
+    spin_thread = threading.Thread(target=executor.spin, daemon=True)
+    spin_thread.start()
+
+    try:
+        assert client.wait_for_server(timeout_sec=3.0)
+
+        # 1. Timed kick succeeds while the 50 Hz control timer runs ONNX inference concurrently
+        feedbacks: list[float] = []
+        goal_future = client.send_goal_async(
+            Kick.Goal(x=1.0, y=0.0, strength=3.0, timeout=0.16),
+            feedback_callback=lambda fb: feedbacks.append(float(fb.feedback.time_remaining)),
+        )
+        deadline = time.monotonic() + 3.0
+        while not goal_future.done() and time.monotonic() < deadline:
+            time.sleep(0.005)
+        assert goal_future.done()
+        goal_handle = goal_future.result()
+        assert goal_handle is not None and goal_handle.accepted
+
+        result_future = goal_handle.get_result_async()
+        while not result_future.done() and time.monotonic() < deadline:
+            time.sleep(0.005)
+        assert result_future.done()
+        wrapped = result_future.result()
+        assert wrapped is not None
+        assert wrapped.result.result == Kick.Result.SUCCESS
+        assert len(feedbacks) >= 2
+        assert node._onnx_session.run.call_count >= 3
+        assert node._joint_command_pub.publish.call_count >= 3
+        assert not node._kick_handler.is_active()
+
+        # 2. Unbounded kick can be canceled cleanly and completes promptly
+        set_ball(node)
+        goal_future2 = client.send_goal_async(Kick.Goal(x=1.0, y=0.0, strength=3.0, timeout=-1.0))
+        deadline = time.monotonic() + 3.0
+        while not goal_future2.done() and time.monotonic() < deadline:
+            time.sleep(0.005)
+        gh2 = goal_future2.result()
+        assert gh2 is not None and gh2.accepted
+        wait_until_active(node)
+
+        cancel_future = gh2.cancel_goal_async()
+        result_future2 = gh2.get_result_async()
+        while not (cancel_future.done() and result_future2.done()) and time.monotonic() < deadline:
+            time.sleep(0.005)
+        assert cancel_future.done() and result_future2.done()
+        wrapped2 = result_future2.result()
+        assert wrapped2 is not None
+        assert wrapped2.status == GoalStatus.STATUS_CANCELED
+        assert not node._kick_handler.is_active()
+    finally:
+        executor.shutdown()
+        spin_thread.join(timeout=2.0)
+        client.destroy()
+        client_node.destroy_node()

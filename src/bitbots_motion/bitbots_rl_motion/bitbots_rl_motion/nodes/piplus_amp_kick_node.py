@@ -1,8 +1,6 @@
 import numpy as np
-import rclpy
 from bitbots_tf_buffer import Buffer
 from rcl_interfaces.msg import ParameterDescriptor
-from rclpy.executors import MultiThreadedExecutor
 
 from bitbots_msgs.msg import JointCommand
 from bitbots_rl_motion.handlers.amp_kick_handler import AmpKickHandler
@@ -12,7 +10,7 @@ from bitbots_rl_motion.handlers.gyro_handler import GyroHandler
 from bitbots_rl_motion.handlers.joint_handler import JointHandler
 from bitbots_rl_motion.handlers.robot_state_handler import RobotStateHandler
 from bitbots_rl_motion.history_buffer import HistoryBuffer
-from bitbots_rl_motion.nodes.rl_node import RLNode
+from bitbots_rl_motion.nodes.rl_node import RLNode, create_main
 from bitbots_rl_motion.piplus_amp_utils import ActionLimiter, kick_frame
 
 
@@ -150,18 +148,4 @@ class PiplusAmpKickNode(RLNode):
         pass
 
 
-def main():
-    rclpy.init()
-
-    node = PiplusAmpKickNode()
-
-    # MultiThreadedExecutor so the kick action's timed execute callback (its own
-    # reentrant callback group) runs concurrently with the 50 Hz control timer.
-    executor = MultiThreadedExecutor()
-    executor.add_node(node)
-
-    try:
-        executor.spin()
-    finally:
-        node.destroy_node()
-        rclpy.shutdown()
+main = create_main(PiplusAmpKickNode)

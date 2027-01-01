@@ -1,12 +1,13 @@
 import math
+import threading
 from collections.abc import Callable
 from typing import Optional
 
 import numpy as np
 from bitbots_tf_buffer import Buffer
 from rclpy.action import ActionServer, CancelResponse, GoalResponse
-from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.duration import Duration
+from rclpy.task import Future
 from rclpy.time import Time
 
 from bitbots_msgs.action import Kick
@@ -60,10 +61,9 @@ class AmpKickHandler(Handler):
             self._node,
             Kick,
             str(node.get_parameter("command.action_name").value),
-            execute_callback=self._execute_kick,
+            execute_callback=self._execute_kick_async,
             goal_callback=self._goal_callback,
             cancel_callback=self._cancel_callback,
-            callback_group=ReentrantCallbackGroup(),
         )
 
     def has_data(self) -> bool:
@@ -120,6 +120,19 @@ class AmpKickHandler(Handler):
 
     def _cancel_callback(self, goal_handle) -> CancelResponse:
         return CancelResponse.ACCEPT
+
+    async def _execute_kick_async(self, goal_handle):
+        """Run the blocking kick goal loop on an on-demand worker thread so the node can spin on EventsExecutor."""
+        result_future: Future = Future()
+
+        def _run() -> None:
+            try:
+                result_future.set_result(self._execute_kick(goal_handle))
+            except Exception as exc:
+                result_future.set_exception(exc)
+
+        threading.Thread(target=_run, name="amp_kick_execute", daemon=True).start()
+        return await result_future
 
     def _execute_kick(self, goal_handle):
         goal = goal_handle.request
