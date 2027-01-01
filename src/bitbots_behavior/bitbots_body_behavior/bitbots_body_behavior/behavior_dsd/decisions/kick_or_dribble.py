@@ -40,6 +40,7 @@ class KickOrDribble(AbstractDecisionElement):
     def get_reevaluate(self):
         return True
 
+
 class KickOrDribbleOrPass(AbstractDecisionElement):
     blackboard: BodyBlackboard
 
@@ -53,8 +54,5 @@ class KickOrDribbleOrPass(AbstractDecisionElement):
         # For testing tthe function returns always pass, add logic later.
         return "PASS"
 
-
-
     def get_reevaluate(self):
         return True
-
