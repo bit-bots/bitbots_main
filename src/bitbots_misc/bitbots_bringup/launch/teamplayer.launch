@@ -50,7 +50,7 @@
         <arg name="sim" value="$(var sim)" />
     </include>
 
-    <!-- load the robot description (motion_faker publishes the minimal TF tree directly when motion:=fake) -->
+    <!-- load the robot description (the in-process motion faker publishes the minimal TF tree directly when motion:=fake) -->
     <group if="$(eval '\'$(var motion)\'.strip().lower() != \'fake\'')">
         <include file="$(find-pkg-share bitbots_robot_description)/launch/load_robot_description.launch">
             <arg name="sim" value="$(var sim)"/>

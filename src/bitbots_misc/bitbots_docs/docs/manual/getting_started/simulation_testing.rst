@@ -73,7 +73,7 @@ Test the complete software stack in simulation
   Because ``vision:=fake_3d`` does not publish field line detections, combine it with ``localization:=fake`` unless testing without line-based localization.
   Pass ``vision:=none`` to disable camera rendering and vision completely.
 
-- Start the simulation with *fake kinematic motion* (replaces the full motion stack, URDF TF publishers, and high-rate articulated physics with ``motion_faker`` and a kinematic simulator backend):
+- Start the simulation with *fake kinematic motion* (replaces the full motion stack, URDF TF publishers, and high-rate articulated physics with an in-process motion faker and a kinematic simulator backend):
 
     .. code-block:: bash
 

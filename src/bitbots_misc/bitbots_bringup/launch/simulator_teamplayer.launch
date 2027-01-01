@@ -5,7 +5,7 @@
     <arg name="behavior_dsd_file" default="main.dsd" description="The behavior dsd file that should be used" />
     <arg name="game_controller" default="true" description="Whether the Gamecontroller module should be started" />
     <arg name="localization" default="particle" description="Select particle-filter localization (particle), simulator-ground-truth localization (fake), or a static map frame (static)" />
-    <arg name="motion" default="real" description="Select full motion stack (real), lightweight kinematic motion_faker with folded-in head control (fake), or disable motion (none)" />
+    <arg name="motion" default="real" description="Select full motion stack (real), in-process kinematic motion faker with folded-in head control (fake), or disable motion (none)" />
     <arg name="fake_motion_odom_drift" default="0.0" description="Random-walk odometry drift standard deviation when motion:=fake" />
     <arg name="fake_motion_kick_speed_noise" default="0.83" description="Gaussian kick speed noise standard deviation when motion:=fake" />
     <arg name="fake_motion_kick_angle_noise" default="0.118" description="Gaussian kick heading noise standard deviation when motion:=fake" />

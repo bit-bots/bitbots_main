@@ -28,7 +28,7 @@ from bitbots_mujoco_sim.sim_fakers import (
 from bitbots_mujoco_sim.world import load_field_config
 from builtin_interfaces.msg import Time as TimeMsg
 from game_controller import Command, PlayerPose, Side
-from geometry_msgs.msg import PointStamped, Pose, PoseArray, PoseStamped, Twist, Vector3
+from geometry_msgs.msg import PointStamped, Pose, PoseArray, PoseStamped
 from rcl_interfaces.msg import ParameterDescriptor
 from rclpy.executors import ExternalShutdownException
 from rclpy.experimental.events_executor import EventsExecutor
@@ -86,7 +86,7 @@ def _robot_to_pose(robot: Robot2D) -> Pose:
 class Sim2DNode(Node):
     """Lightweight pure-Python 2D kinematic simulator ROS 2 node.
 
-    Exposes the same /clock, ground_truth/*, camera_info, fake_motion/*, /reset_ball,
+    Exposes the same /clock, ground_truth/*, camera_info, /reset_ball,
     /move_ball, /whistle_detected, /autoref/* services, and GameController UDP broadcast
     interfaces as bitbots_mujoco_sim in kinematic mode, without MuJoCo or OpenGL.
     """
@@ -169,26 +169,6 @@ class Sim2DNode(Node):
             self._robot_cam_info_pubs.append(
                 self.create_publisher(CameraInfo, f"{prefix}zed/zed_node/rgb/camera_info", 1)
             )
-            if not fakers_config.enable_motion:
-                idx = robot.index
-                self.create_subscription(
-                    Twist,
-                    f"{prefix}fake_motion/cmd_vel",
-                    lambda msg, i=idx: self._on_cmd_vel(i, msg),
-                    1,
-                )
-                self.create_subscription(
-                    Vector3,
-                    f"{prefix}fake_motion/head_angles",
-                    lambda msg, i=idx: self._on_head_angles(i, msg),
-                    1,
-                )
-                self.create_subscription(
-                    Vector3,
-                    f"{prefix}fake_motion/kick_impulse",
-                    lambda msg, i=idx: self._on_kick_impulse(i, msg),
-                    1,
-                )
 
         self.fakers: SimFakerManager | None = None
         if fakers_config.any_enabled and self.world.robots:
@@ -258,15 +238,6 @@ class Sim2DNode(Node):
     def _set_kick_impulse_direct(self, idx: int, vx: float, vy: float) -> None:
         with self._lock:
             self._pending_kicks[idx] = (float(vx), float(vy))
-
-    def _on_cmd_vel(self, idx: int, msg: Twist) -> None:
-        self._set_cmd_vel_direct(idx, msg.linear.x, msg.linear.y, msg.angular.z)
-
-    def _on_head_angles(self, idx: int, msg: Vector3) -> None:
-        self._set_head_angles_direct(idx, msg.x, msg.y)
-
-    def _on_kick_impulse(self, idx: int, msg: Vector3) -> None:
-        self._set_kick_impulse_direct(idx, msg.x, msg.y)
 
     def _on_rtf(self, msg: Float32) -> None:
         self.real_time_factor = float(msg.data)

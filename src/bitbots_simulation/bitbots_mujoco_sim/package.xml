@@ -24,7 +24,6 @@
   <depend>rosgraph_msgs</depend>
   <depend>bitbots_msgs</depend>
   <depend>bitbots_parameter_blackboard</depend>
-  <depend>bitbots_tf_buffer</depend>
   <depend>bitbots_utils</depend>
   <depend>soccer_field_map_generator</depend>
   <depend>soccer_vision_2d_msgs</depend>
@@ -32,8 +31,7 @@
   <depend>soccer_vision_attribute_msgs</depend>
   <depend>geometry_msgs</depend>
   <depend>nav_msgs</depend>
-  <depend>tf2_geometry_msgs</depend>
-  <depend>tf2_ros</depend>
+  <depend>tf2_msgs</depend>
   <depend>ament_index_python</depend>
   <depend>python3-numpy</depend>
   <depend>python3-mujoco</depend>

@@ -1,16 +1,14 @@
 import numpy as np
 import pytest
-import rclpy
 from bitbots_mujoco_sim.camera import CAMERA_FX, CAMERA_FY, CAMERA_HEIGHT, CAMERA_WIDTH
 from bitbots_mujoco_sim.perception_faker import (
     DEFAULT_ROBOT_BB_SIZE,
-    PerceptionFaker,
     build_fake_balls_msg,
     build_fake_robots_msg,
 )
 from bitbots_mujoco_sim.projection import world_to_base_quaternion
 from builtin_interfaces.msg import Time as TimeMsg
-from geometry_msgs.msg import Pose, PoseArray, PoseStamped
+from geometry_msgs.msg import Pose
 from sensor_msgs.msg import CameraInfo
 from soccer_vision_attribute_msgs.msg import Robot as RobotAttribute
 from transforms3d.euler import euler2quat, quat2euler
@@ -168,61 +166,3 @@ def test_world_to_base_quaternion_identity_when_aligned():
     q = np.asarray(euler2quat(0.1, -0.2, 0.7, axes="sxyz"), dtype=float)
     rel = world_to_base_quaternion(q, q)
     assert rel == pytest.approx([1.0, 0.0, 0.0, 0.0], abs=1e-9)
-
-
-@pytest.fixture
-def omniscient_faker(monkeypatch):
-    """Provide a perception faker without FOV gating and the robot messages it publishes."""
-    rclpy.init(args=["--ros-args", "-p", "fov_gated:=false"])
-    node = PerceptionFaker()
-    published = []
-    monkeypatch.setattr(node.robots_pub, "publish", published.append)
-    yield node, published
-    node.destroy_node()
-    rclpy.shutdown()
-
-
-def send_step(node: PerceptionFaker, sec: int, nanosec: int, poses: list[Pose]) -> None:
-    """Send the ground truth of one simulation step, with the observer being the first robot."""
-    robots = PoseArray()
-    robots.header.stamp = TimeMsg(sec=sec, nanosec=nanosec)
-    robots.poses = poses
-    node._robots_callback(robots)
-    observer = PoseStamped()
-    observer.header.stamp = robots.header.stamp
-    observer.pose = poses[0]
-    node._pose_callback(observer)
-
-
-def test_moving_robot_does_not_detect_itself(omniscient_faker):
-    node, published = omniscient_faker
-    other = make_pose(2.0, 0.0, 0.4)
-
-    # The robots of a later step arrive before the observer pose of the current step
-    current, later = PoseArray(), PoseArray()
-    current.header.stamp = TimeMsg(sec=1, nanosec=0)
-    current.poses = [make_pose(0.0, 0.0, 0.4), other]
-    later.header.stamp = TimeMsg(sec=1, nanosec=10_000_000)
-    later.poses = [make_pose(0.003, 0.0, 0.4), other]
-    node._robots_callback(current)
-    node._robots_callback(later)
-    observer = PoseStamped()
-    observer.header.stamp = current.header.stamp
-    observer.pose = current.poses[0]
-    node._pose_callback(observer)
-
-    assert len(published) == 1
-    assert [robot.bb.center.position.x for robot in published[0].robots] == pytest.approx([2.0])
-
-
-def test_keeps_publishing_after_simulator_restart(omniscient_faker):
-    node, published = omniscient_faker
-    poses = [make_pose(0.0, 0.0, 0.4), make_pose(2.0, 0.0, 0.4)]
-    send_step(node, 600, 0, poses)
-    # Suppressed by the rate limit
-    send_step(node, 600, 10_000_000, poses)
-    assert len(published) == 1
-
-    send_step(node, 0, 10_000_000, poses)
-    assert len(published) == 2
-    assert published[-1].header.stamp == TimeMsg(sec=0, nanosec=10_000_000)

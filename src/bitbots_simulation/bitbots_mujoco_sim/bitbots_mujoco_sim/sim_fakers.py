@@ -328,7 +328,7 @@ class InProcessFieldPublisher:
 
 
 class InProcessMotionFaker:
-    """Per-robot in-process replacement for ``MotionFaker`` without extra processes or TF buffers."""
+    """Replaces one robot's motion stack (RL motion, HCM, odometry, head mover, URDF TF) with kinematic motion."""
 
     def __init__(
         self,
@@ -993,7 +993,12 @@ class InProcessMotionFaker:
 
 
 class InProcessLocalizationFaker:
-    """Per-robot in-process replacement for ``LocalizationFaker``."""
+    """Replaces one robot's localization with the map -> odom transform and pose from the ground truth.
+
+    The map frame has its origin in the center of the field and its x-axis points towards the opponent goal.
+    The robot is assumed to start on its own half, so if it spawns on the positive x half of the simulation world,
+    the map frame is rotated by half a turn relative to the world frame.
+    """
 
     def __init__(
         self,
@@ -1140,7 +1145,7 @@ class InProcessLocalizationFaker:
 
 
 class InProcessPerceptionFaker:
-    """Per-robot in-process replacement for ``PerceptionFaker``."""
+    """Replaces one robot's vision and IPM with 3D ball and robot detections from the ground truth."""
 
     def __init__(
         self,

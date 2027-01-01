@@ -51,21 +51,6 @@ def _evaluate_launch(launch_file: Path, args: dict[str, str]) -> tuple[list[tupl
     return nodes, envs
 
 
-def test_fake_perception_launch_forces_parameter_types():
-    pkg_sim = Path(get_package_share_directory("bitbots_mujoco_sim"))
-
-    nodes, _ = _evaluate_launch(
-        pkg_sim / "launch" / "fake_perception.launch",
-        {"sim": "1", "fov_gated": "0", "max_range": "5", "noise_stddev": "0"},
-    )
-    assert len(nodes) == 1
-    _, params = nodes[0]
-    assert params["use_sim_time"] is True
-    assert params["fov_gated"] is False
-    assert isinstance(params["max_range"], float) and params["max_range"] == 5.0
-    assert isinstance(params["noise_stddev"], float) and params["noise_stddev"] == 0.0
-
-
 def test_simulator_launch_preserves_existing_mujoco_gl(monkeypatch):
     pkg_sim = Path(get_package_share_directory("bitbots_mujoco_sim"))
 
@@ -164,27 +149,6 @@ def test_simulator_teamplayer_launch_disables_ipm_by_default_without_2d_vision(v
     execs = [exec_name for exec_name, _ in nodes]
     assert "soccer_ipm" not in execs
     assert "ipm_image_node" not in execs
-
-
-def test_fake_motion_launch_forces_parameter_types():
-    pkg_sim = Path(get_package_share_directory("bitbots_mujoco_sim"))
-    nodes, _ = _evaluate_launch(
-        pkg_sim / "launch" / "fake_motion.launch",
-        {
-            "sim": "1",
-            "odom_drift_stddev": "0",
-            "kick_speed_noise_stddev": "1",
-            "kick_angle_noise_stddev": "0",
-            "kick_heading_bias": "0",
-        },
-    )
-    assert len(nodes) == 1
-    exec_name, params = nodes[0]
-    assert exec_name == "motion_faker"
-    assert params["use_sim_time"] is True
-    assert isinstance(params["odom_drift_stddev"], float) and params["odom_drift_stddev"] == 0.0
-    assert isinstance(params["kick_speed_noise_stddev"], float) and params["kick_speed_noise_stddev"] == 1.0
-    assert isinstance(params["kick_heading_bias"], float) and params["kick_heading_bias"] == 0.0
 
 
 @pytest.mark.parametrize(

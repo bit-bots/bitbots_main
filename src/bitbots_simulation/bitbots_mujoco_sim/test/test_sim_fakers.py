@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from ament_index_python.packages import get_package_share_directory
 from bitbots_mujoco_sim.camera import CAMERA_FX, CAMERA_FY, CAMERA_HEIGHT, CAMERA_WIDTH
-from bitbots_mujoco_sim.motion_faker import DEFAULT_BASE_HEIGHT, compute_camera_optical_transform
+from bitbots_mujoco_sim.motion_faker import DEFAULT_BASE_HEIGHT, compute_camera_optical_transform, yaw_from_quaternion
 from bitbots_mujoco_sim.projection import base_to_optical_point
 from bitbots_mujoco_sim.sim_fakers import (
     FakeLocalizationConfig,
@@ -22,7 +22,7 @@ from bitbots_mujoco_sim.sim_fakers import (
 from bitbots_mujoco_sim.simulation import _MUJOCO_CAM_TO_ROS_OPTICAL
 from bitbots_mujoco_sim.world import generate_world_xml
 from builtin_interfaces.msg import Time as TimeMsg
-from geometry_msgs.msg import PointStamped, Pose, Twist, Vector3
+from geometry_msgs.msg import PointStamped, Pose, PoseWithCovarianceStamped, Twist, Vector3
 from nav_msgs.msg import OccupancyGrid, Odometry
 from rclpy.action import ActionClient
 from rclpy.context import Context
@@ -389,3 +389,95 @@ def test_in_process_localization_with_real_motion_odometry():
         obs_node.destroy_node()
         sim_node.destroy_node()
         ctx.shutdown()
+
+
+@pytest.fixture
+def make_faker_host():
+    """Create a faker manager on an isolated node, without an executor or simulator."""
+    ctx = Context()
+    ctx.init(domain_id=59)
+    node = Node("test_faker_host", context=ctx)
+    managers: list[SimFakerManager] = []
+
+    def make(num_robots: int, config: SimFakersConfig) -> SimFakerManager:
+        adapters = [
+            RobotFakerAdapter(index=i, namespace=f"robot{11 + i}", camera_info=_make_cam_info())
+            for i in range(num_robots)
+        ]
+        managers.append(SimFakerManager(node, adapters, config))
+        return managers[-1]
+
+    yield make
+    for manager in managers:
+        manager.destroy()
+    node.destroy_node()
+    ctx.shutdown()
+
+
+OMNISCIENT_PERCEPTION = SimFakersConfig(enable_perception=True, perception=FakePerceptionConfig(fov_gated=False))
+
+
+def _step_perception(fakers: SimFakerManager, time_ns: int, poses: list[Pose]) -> None:
+    stamp = TimeMsg(sec=time_ns // 1_000_000_000, nanosec=time_ns % 1_000_000_000)
+    fakers.step_perception_and_localization(time_ns, stamp, poses, None)
+
+
+def test_moving_robot_does_not_detect_itself(make_faker_host, monkeypatch):
+    fakers = make_faker_host(2, OMNISCIENT_PERCEPTION)
+    published: list[RobotArray] = []
+    monkeypatch.setattr(fakers.perception_fakers[0]._robots_pub, "publish", published.append)
+
+    for step in range(5):
+        # Move further per step than the distance used to recognize the observer by its position
+        observer_x = float(step)
+        _step_perception(fakers, step * 1_000_000_000, [_make_pose(observer_x, 0.0), _make_pose(10.0, 0.0)])
+        assert [robot.bb.center.position.x for robot in published[-1].robots] == pytest.approx([10.0 - observer_x])
+    assert len(published) == 5
+
+
+def test_perception_keeps_publishing_after_time_jumps_back(make_faker_host, monkeypatch):
+    fakers = make_faker_host(2, OMNISCIENT_PERCEPTION)
+    published: list[RobotArray] = []
+    monkeypatch.setattr(fakers.perception_fakers[0]._robots_pub, "publish", published.append)
+    poses = [_make_pose(0.0, 0.0), _make_pose(2.0, 0.0)]
+
+    _step_perception(fakers, 600_000_000_000, poses)
+    # Suppressed by the rate limit
+    _step_perception(fakers, 600_010_000_000, poses)
+    assert len(published) == 1
+
+    _step_perception(fakers, 10_000_000, poses)
+    assert len(published) == 2
+    assert published[-1].header.stamp == TimeMsg(sec=0, nanosec=10_000_000)
+
+
+@pytest.mark.parametrize(
+    "start_x,expected_x,expected_y,expected_yaw",
+    [(-1.5, -1.5, -2.5, 0.8), (1.5, -1.5, 2.5, 0.8 - math.pi)],
+)
+def test_localization_publishes_planar_pose_in_map_frame(
+    make_faker_host, monkeypatch, start_x, expected_x, expected_y, expected_yaw
+):
+    fakers = make_faker_host(
+        1, SimFakersConfig(enable_localization=True, localization=FakeLocalizationConfig(publish_field_map=False))
+    )
+    published: list[PoseWithCovarianceStamped] = []
+    monkeypatch.setattr(fakers.localization_fakers[0]._pose_pub, "publish", published.append)
+
+    world_pose = _make_pose(start_x, -2.5, 0.4)
+    q = euler2quat(0.1, -0.2, 0.8, axes="sxyz")
+    o = world_pose.orientation
+    o.w, o.x, o.y, o.z = (float(v) for v in q)
+    stamp = TimeMsg(sec=12, nanosec=345)
+    fakers.step_perception_and_localization(12_000_000_345, stamp, [world_pose], None)
+
+    assert len(published) == 1
+    msg = published[0]
+    assert msg.header.frame_id == "map"
+    assert msg.header.stamp == stamp
+    position = msg.pose.pose.position
+    assert [position.x, position.y, position.z] == pytest.approx([expected_x, expected_y, 0.0])
+    o = msg.pose.pose.orientation
+    assert [o.x, o.y] == pytest.approx([0.0, 0.0])
+    assert yaw_from_quaternion(o.w, o.x, o.y, o.z) == pytest.approx(expected_yaw)
+    assert list(msg.pose.covariance) == [0.0] * 36

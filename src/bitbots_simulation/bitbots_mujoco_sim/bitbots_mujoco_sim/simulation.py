@@ -13,7 +13,7 @@ import rclpy
 from ament_index_python.packages import get_package_share_directory
 from builtin_interfaces.msg import Time as TimeMsg
 from game_controller import Command, PlayerPose, Side
-from geometry_msgs.msg import Pose, PoseArray, PoseStamped, Twist, Vector3
+from geometry_msgs.msg import Pose, PoseArray, PoseStamped
 from mujoco import viewer
 from rclpy.node import Node
 from rclpy.time import Time
@@ -1911,17 +1911,7 @@ class RobotSimulation:
         self.kin_head_pitch = 0.25
         self._pending_kick: tuple[float, float, float] | None = None
 
-        if simulation.kinematic_motion and not simulation.fake_motion_active:
-            self.simulation.create_subscription(
-                Twist, _topic("fake_motion/cmd_vel"), self._kinematic_cmd_vel_callback, 1
-            )
-            self.simulation.create_subscription(
-                Vector3, _topic("fake_motion/head_angles"), self._kinematic_head_callback, 1
-            )
-            self.simulation.create_subscription(
-                Vector3, _topic("fake_motion/kick_impulse"), self._kinematic_kick_callback, 1
-            )
-        elif not simulation.kinematic_motion:
+        if not simulation.kinematic_motion:
             self.simulation.create_subscription(JointCommand, _topic("joint_command"), self.joint_command_callback, 1)
         self.simulation.create_service(SimulatorPush, _topic("simulator_push"), self.simulator_push_callback)
 
@@ -1990,15 +1980,6 @@ class RobotSimulation:
         r_opt_base = r_w_opt.T @ r_wb
         t_opt_base = r_w_opt.T @ (t_wb - t_w_cam)
         return t_opt_base, r_opt_base
-
-    def _kinematic_cmd_vel_callback(self, msg: Twist) -> None:
-        self.set_kinematic_cmd_vel(msg.linear.x, msg.linear.y, msg.angular.z)
-
-    def _kinematic_head_callback(self, msg: Vector3) -> None:
-        self.set_kinematic_head(msg.x, msg.y)
-
-    def _kinematic_kick_callback(self, msg: Vector3) -> None:
-        self.set_pending_kick(msg.x, msg.y, msg.z)
 
     def pop_pending_kick(self) -> tuple[float, float, float] | None:
         kick = self._pending_kick
