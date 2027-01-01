@@ -80,6 +80,49 @@ CLOCK_TARGET_PERIOD = 0.01
 CAMERA_TARGET_PERIOD = 0.06
 # Default autoref step divisor for the standard physics timestep.
 AUTOREF_STEP_FREQUENCY = 4
+# Maximum instantaneous real-time multiplier allowed when catching up after a slow frame in the
+# web viewer, preventing physics hyper-bursts that starve asynchronous ROS controllers.
+MAX_STEP_BURST_FACTOR = 1.25
+
+
+class StepPacer:
+    """Rate-limits consecutive simulation steps to prevent catch-up bursts after slow frames."""
+
+    def __init__(
+        self,
+        timestep: float,
+        max_burst_factor: float = MAX_STEP_BURST_FACTOR,
+        *,
+        clock: Callable[[], float] = time.perf_counter,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        if timestep <= 0.0:
+            raise ValueError(f"timestep must be positive, got {timestep}")
+        if max_burst_factor <= 0.0:
+            raise ValueError(f"max_burst_factor must be positive, got {max_burst_factor}")
+        self._timestep = timestep
+        self._max_burst_factor = max_burst_factor
+        self._clock = clock
+        self._sleep = sleep
+        self._last_step_start: float | None = None
+
+    def wait_if_needed(self, target_speed: float = 1.0) -> float:
+        """Sleep if needed so consecutive steps do not exceed target_speed * max_burst_factor.
+
+        Returns the wall-clock duration slept in seconds.
+        """
+        now = self._clock()
+        slept = 0.0
+        if target_speed > 0.0 and self._last_step_start is not None:
+            min_interval = self._timestep / (target_speed * self._max_burst_factor)
+            remaining = (self._last_step_start + min_interval) - now
+            if remaining > 0.0:
+                self._sleep(remaining)
+                slept = remaining
+                now = self._clock()
+        self._last_step_start = now
+        return slept
+
 
 # Kinematic simulation defaults (50 Hz physics step aligned with 16.67 Hz camera / ground truth).
 KINEMATIC_TIMESTEP = 0.02
@@ -493,11 +536,15 @@ class Simulation(Node):
         if self.kinematic_motion:
             self.penalty_detectors = None
             self.early_events.append({"frequency": 1, "handler": self._step_kinematic_motion})
+            clock_step_freq = 1
             camera_step_freq = max(1, round(CAMERA_TARGET_PERIOD / self.timestep))
+            self._camera_step_frequency = camera_step_freq
+            self._camera_slot_stride = clock_step_freq
+            self._camera_schedule = self._build_camera_schedule(camera_step_freq // clock_step_freq)
             self.events = [
-                # Keep /clock at the kinematic step rate and cameras & ground truth aligned to it.
-                {"frequency": 1, "handler": self.publish_clock_event},
-                {"frequency": camera_step_freq, "handler": self._publish_cameras},
+                # Keep /clock at the kinematic step rate; stagger cameras across clock-aligned slots.
+                {"frequency": clock_step_freq, "handler": self.publish_clock_event},
+                {"frequency": self._camera_slot_stride, "handler": self._publish_cameras},
                 {"frequency": camera_step_freq, "handler": self._publish_ground_truth},
             ]
         else:
@@ -506,13 +553,16 @@ class Simulation(Node):
                 clock_step_freq,
                 round(CAMERA_TARGET_PERIOD / (self.timestep * clock_step_freq)) * clock_step_freq,
             )
+            self._camera_step_frequency = camera_step_freq
+            self._camera_slot_stride = clock_step_freq
+            self._camera_schedule = self._build_camera_schedule(camera_step_freq // clock_step_freq)
             self.events = [
-                # Publish /clock, sensors, cameras, and ground truth on aligned step multiples so
-                # every message stamp matches a /clock tick and periodic/sleep-based control loops
-                # divide cleanly without aliasing.
+                # Publish /clock, sensors, staggered cameras, and ground truth on aligned step
+                # multiples so every message stamp matches a /clock tick and per-step camera load
+                # is spread evenly across the camera period.
                 {"frequency": clock_step_freq, "handler": self.publish_clock_event},
                 {"frequency": clock_step_freq, "handler": self._publish_robot_states},
-                {"frequency": camera_step_freq, "handler": self._publish_cameras},
+                {"frequency": self._camera_slot_stride, "handler": self._publish_cameras},
                 {"frequency": camera_step_freq, "handler": self._publish_ground_truth},
             ]
         if self.autoref is not None:
@@ -812,10 +862,16 @@ class Simulation(Node):
             if autoref_gui is not None:
                 autoref_gui.update(self._last_autoref_snapshot)
 
+        pacer = StepPacer(self.timestep)
+
+        def step_paced(_model, _data) -> None:
+            pacer.wait_if_needed(viewer.speed)
+            self.step()
+
         viewer = Viewer(
             self.model,
             self.data,
-            step_fn=lambda model, data: self.step(),
+            step_fn=step_paced,
             render_fn=render,
         )
         viewer.scene.server.on_client_connect(lambda _client: setattr(viewer, "_dirty", True))
@@ -1269,8 +1325,17 @@ class Simulation(Node):
             robot_poses.append(pose)
         self.fakers.step_motion(self.step_number * self._timestep_ns, self.time_message, robot_poses)
 
+    def _build_camera_schedule(self, num_slots: int) -> tuple[tuple["RobotSimulation", ...], ...]:
+        """Distribute robots round-robin across clock-aligned slots within one camera period."""
+        slot_count = max(1, num_slots)
+        buckets: list[list[RobotSimulation]] = [[] for _ in range(slot_count)]
+        for idx, robot in enumerate(self.robots):
+            buckets[idx % slot_count].append(robot)
+        return tuple(tuple(bucket) for bucket in buckets)
+
     def _publish_cameras(self) -> None:
-        for robot in self.robots:
+        slot = (self.step_number // self._camera_slot_stride) % len(self._camera_schedule)
+        for robot in self._camera_schedule[slot]:
             robot.publish_camera_event()
             if self.segmentation_vision is not None:
                 self.segmentation_vision.publish_for_robot(

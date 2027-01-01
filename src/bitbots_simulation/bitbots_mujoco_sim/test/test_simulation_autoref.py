@@ -10,7 +10,7 @@ import pytest
 import rclpy
 from ament_index_python.packages import get_package_share_directory
 from bitbots_mujoco_sim.autoref_penalties import BodyPart
-from bitbots_mujoco_sim.simulation import AUTOREF_STEP_FREQUENCY, Simulation
+from bitbots_mujoco_sim.simulation import AUTOREF_STEP_FREQUENCY, Simulation, StepPacer
 from bitbots_mujoco_sim.world import generate_world_xml
 from game_controller import Features, FinishHalf, Penalize, PenaltyCall, Side, Unpenalize
 from game_controller_hsl.data.game_control_return_data import GameControlReturnDataStruct
@@ -504,10 +504,80 @@ def test_simulation_200hz_timestep_and_aligned_event_rates(sim_1v1: Simulation):
     assert sim_1v1.model.opt.iterations == 5
     assert sim_1v1.model.opt.ls_iterations == 8
     assert sim_1v1._autoref_step_frequency == AUTOREF_STEP_FREQUENCY == 4
+    assert sim_1v1._camera_step_frequency == 12
+    assert sim_1v1._camera_slot_stride == 2
+    assert len(sim_1v1._camera_schedule) == 6
+    assert sum(len(slot) for slot in sim_1v1._camera_schedule) == len(sim_1v1.robots)
+    assert max(len(slot) for slot in sim_1v1._camera_schedule) == 1
 
     freqs = {ev["handler"].__name__: ev["frequency"] for ev in sim_1v1.events}
     assert freqs["publish_clock_event"] == 2
     assert freqs["_publish_robot_states"] == 2
-    assert freqs["_publish_cameras"] == 12
+    assert freqs["_publish_cameras"] == 2
     assert freqs["_publish_ground_truth"] == 12
     assert freqs["step_autoref_event"] == 4
+
+
+def test_staggered_camera_schedule_publishes_each_robot_once_per_period_on_clock_ticks(sim_1v1: Simulation):
+    pub_steps: dict[int, list[int]] = {r.robot.index: [] for r in sim_1v1.robots}
+    originals = {r.robot.index: r.publish_camera_event for r in sim_1v1.robots}
+    try:
+        for r in sim_1v1.robots:
+            idx = r.robot.index
+
+            def _record(_idx=idx):
+                pub_steps[_idx].append(sim_1v1.step_number)
+
+            r.publish_camera_event = _record  # type: ignore[method-assign]
+
+        start_step = sim_1v1.step_number
+        for _ in range(2 * sim_1v1._camera_step_frequency):
+            sim_1v1.step()
+    finally:
+        for r in sim_1v1.robots:
+            r.publish_camera_event = originals[r.robot.index]  # type: ignore[method-assign]
+
+    for steps in pub_steps.values():
+        assert len(steps) == 2
+        assert steps[1] - steps[0] == sim_1v1._camera_step_frequency
+        # Every camera publish must land on a /clock tick so TF timestamps align cleanly.
+        assert all(s % sim_1v1._camera_slot_stride == 0 for s in steps)
+        assert all(s > start_step for s in steps)
+    # The two robots should not share the same step when more slots than robots exist.
+    assert set(pub_steps[0]).isdisjoint(set(pub_steps[1]))
+
+
+def test_step_pacer_caps_catchup_bursts_and_allows_steady_realtime():
+    now = [10.0]
+    sleeps: list[float] = []
+
+    def fake_clock() -> float:
+        return now[0]
+
+    def fake_sleep(dt: float) -> None:
+        sleeps.append(dt)
+        now[0] += dt
+
+    pacer = StepPacer(timestep=0.005, max_burst_factor=1.25, clock=fake_clock, sleep=fake_sleep)
+    # First step never sleeps
+    assert pacer.wait_if_needed(target_speed=1.0) == 0.0
+    # Steady 1.0x pacing (5 ms wall between steps >= 4 ms min interval) never sleeps
+    now[0] += 0.005
+    assert pacer.wait_if_needed(target_speed=1.0) == 0.0
+    assert sleeps == []
+
+    # After a fast 0.5 ms step during catch-up, pacer sleeps 3.5 ms to cap burst at 1.25x
+    now[0] += 0.0005
+    slept = pacer.wait_if_needed(target_speed=1.0)
+    assert slept == pytest.approx(0.0035, abs=1e-9)
+    assert len(sleeps) == 1
+
+    # Higher target_speed scales min_interval proportionally (2.0x * 1.25 = 2.5x -> 2 ms min interval)
+    now[0] += 0.0005
+    slept_fast = pacer.wait_if_needed(target_speed=2.0)
+    assert slept_fast == pytest.approx(0.0015, abs=1e-9)
+
+    with pytest.raises(ValueError):
+        StepPacer(timestep=0.0)
+    with pytest.raises(ValueError):
+        StepPacer(timestep=0.005, max_burst_factor=0.0)
