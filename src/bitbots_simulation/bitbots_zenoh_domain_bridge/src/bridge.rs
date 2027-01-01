@@ -160,11 +160,7 @@ struct ActiveServiceBridge {
     _tasks: Vec<JoinHandle<()>>,
 }
 
-pub fn build_zenoh_config(
-    connect_override: Option<&str>,
-    mode: &str,
-    shm: bool,
-) -> Result<zenoh::Config> {
+pub fn build_zenoh_config(shm: bool) -> Result<zenoh::Config> {
     if let Ok(uri) = std::env::var("ZENOH_SESSION_CONFIG_URI") {
         if !uri.trim().is_empty() {
             info!("Loading Zenoh session config from ZENOH_SESSION_CONFIG_URI={uri}");
@@ -173,25 +169,22 @@ pub fn build_zenoh_config(
         }
     }
 
-    let endpoint = connect_override.unwrap_or("tcp/localhost:7447");
     let mut cfg = zenoh::Config::default();
-    cfg.insert_json5("mode", &format!(r#""{mode}""#))
+    cfg.insert_json5("mode", r#""peer""#)
         .map_err(|e| anyhow::anyhow!("{e}"))?;
-    cfg.insert_json5("connect/endpoints", &format!(r#"["{endpoint}"]"#))
+    cfg.insert_json5("connect/endpoints", r#"["tcp/localhost:7447"]"#)
         .map_err(|e| anyhow::anyhow!("{e}"))?;
-    if mode == "peer" {
-        cfg.insert_json5("listen/endpoints", r#"["tcp/localhost:0"]"#)
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
-        // Match rmw_zenoh_cpp's peer gossip policy so peers discover each other through the
-        // router and use deterministic single-direction connections instead of racing duplicates.
-        cfg.insert_json5("scouting/gossip/target", r#"{ peer: ["router"] }"#)
-            .map_err(|e| anyhow::anyhow!("{e}"))?;
-        cfg.insert_json5(
-            "scouting/gossip/autoconnect_strategy",
-            r#"{ peer: { to_router: "always", to_peer: "greater-zid" } }"#,
-        )
+    cfg.insert_json5("listen/endpoints", r#"["tcp/localhost:0"]"#)
         .map_err(|e| anyhow::anyhow!("{e}"))?;
-    }
+    // Match rmw_zenoh_cpp's peer gossip policy so peers discover each other through the
+    // router and use deterministic single-direction connections instead of racing duplicates.
+    cfg.insert_json5("scouting/gossip/target", r#"{ peer: ["router"] }"#)
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    cfg.insert_json5(
+        "scouting/gossip/autoconnect_strategy",
+        r#"{ peer: { to_router: "always", to_peer: "greater-zid" } }"#,
+    )
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
     cfg.insert_json5("scouting/multicast/enabled", "false")
         .map_err(|e| anyhow::anyhow!("{e}"))?;
     // Match rmw_zenoh_cpp's unicast transport, QoS, and lease settings so multi-robot startup
@@ -253,19 +246,13 @@ pub struct ZenohDomainBridge {
 
 impl ZenohDomainBridge {
     pub async fn new(config: BridgeConfig) -> Result<Self> {
-        let zcfg = build_zenoh_config(
-            config.zenoh_connect.as_deref(),
-            &config.zenoh_mode,
-            config.shm,
-        )?;
+        let zcfg = build_zenoh_config(config.shm)?;
         let session = zenoh::open(zcfg)
             .await
             .map_err(|e| anyhow::anyhow!("Failed to open Zenoh session: {e}"))?;
         let zid = session.zid().to_string();
         info!(
-            "Opened Zenoh domain bridge session zid={zid}, mode={}, express={}, shm={}, domains={:?}, rules={}",
-            config.zenoh_mode,
-            config.express,
+            "Opened Zenoh domain bridge session zid={zid}, shm={}, domains={:?}, rules={}",
             config.shm,
             config.all_domains(),
             config.rules.len()
@@ -521,7 +508,6 @@ impl ZenohDomainBridge {
                         .declare_publisher(dst_ke)
                         .congestion_control(congestion)
                         .reliability(reliability)
-                        .express(self.config.express)
                         .await
                         .map_err(|e| anyhow::anyhow!("{e}"))?;
                     pubs.push(p);
@@ -858,12 +844,9 @@ mod tests {
     use std::sync::Arc;
 
     #[test]
-    fn build_zenoh_config_accepts_peer_and_client_modes() {
-        build_zenoh_config(Some("tcp/localhost:7447"), "peer", false).expect("valid peer config");
-        build_zenoh_config(Some("tcp/localhost:7447"), "peer", true)
-            .expect("valid peer shm config");
-        build_zenoh_config(Some("tcp/localhost:7447"), "client", false)
-            .expect("valid client config");
+    fn build_zenoh_config_is_valid_with_and_without_shm() {
+        build_zenoh_config(false).expect("valid config");
+        build_zenoh_config(true).expect("valid shm config");
     }
 
     #[tokio::test]

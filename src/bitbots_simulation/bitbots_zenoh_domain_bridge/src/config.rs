@@ -13,29 +13,12 @@ fn default_service_timeout_ms() -> u64 {
     600_000
 }
 
-fn default_zenoh_mode() -> String {
-    "peer".to_string()
-}
-
-fn default_express() -> bool {
-    false
-}
-
-fn default_shm() -> bool {
-    false
-}
-
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BridgeConfig {
     #[serde(default = "default_node_name")]
     pub node_name: String,
     #[serde(default)]
-    pub zenoh_connect: Option<String>,
-    #[serde(default = "default_zenoh_mode")]
-    pub zenoh_mode: String,
-    #[serde(default = "default_express")]
-    pub express: bool,
-    #[serde(default = "default_shm")]
     pub shm: bool,
     #[serde(default = "default_service_timeout_ms")]
     pub service_timeout_ms: u64,
@@ -153,9 +136,6 @@ mod tests {
     fn exact_and_wildcard_rewriting() {
         let cfg = BridgeConfig {
             node_name: "bridge".into(),
-            zenoh_connect: None,
-            zenoh_mode: "peer".into(),
-            express: false,
             shm: false,
             service_timeout_ms: 600_000,
             rules: vec![
