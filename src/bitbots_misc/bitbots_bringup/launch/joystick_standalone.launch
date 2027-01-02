@@ -11,14 +11,14 @@
         <arg name="game_controller" value="false" />
         <arg name="ipm" value="true" />
         <arg name="localization" value="static" />
-        <arg name="motion" value="true" />
+        <arg name="motion" value="real" />
         <arg name="monitoring" value="$(var monitoring)" />
         <arg name="path_planning" value="false" />
         <arg name="record" value="$(var record)" />
         <arg name="sim" value="$(var sim)" />
         <arg name="teamcom" value="false" />
         <arg name="tts" value="false" />
-        <arg name="vision" value="true" />
+        <arg name="vision" value="real" />
         <arg name="whistle_detector" value="false" />
         <arg name="world_model" value="true" />
     </include>

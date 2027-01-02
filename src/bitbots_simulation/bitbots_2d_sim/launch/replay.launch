@@ -1,0 +1,12 @@
+<launch>
+  <arg name="bag" description="Path to a recorded sim_2d rosbag directory (MCAP)"/>
+  <arg name="rate" default="1.0" description="Playback speed multiplier (e.g. 0.5 for slow motion, 2.0 for 2x)"/>
+  <arg name="loop" default="false" description="Loop playback continuously"/>
+
+  <include file="$(find-pkg-share bitbots_2d_sim)/launch/rviz.launch">
+    <arg name="use_sim_time" value="true"/>
+  </include>
+
+  <executable cmd="ros2 bag play $(var bag) --clock --rate $(var rate)" output="screen" unless="$(var loop)"/>
+  <executable cmd="ros2 bag play $(var bag) --clock --loop --rate $(var rate)" output="screen" if="$(var loop)"/>
+</launch>

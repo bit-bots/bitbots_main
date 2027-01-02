@@ -1,7 +1,10 @@
 import numpy as np
 import pytest
 from bitbots_mujoco_sim.field_publisher import field_map_msg
-from bitbots_mujoco_sim.localization_faker import compute_map_to_odom, planar_transform
+from bitbots_mujoco_sim.localization_faker import (
+    compute_map_to_odom,
+    planar_transform,
+)
 from geometry_msgs.msg import Pose
 from transforms3d.euler import euler2quat
 

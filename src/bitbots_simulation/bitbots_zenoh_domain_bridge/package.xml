@@ -1,0 +1,24 @@
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>bitbots_zenoh_domain_bridge</name>
+  <version>0.1.0</version>
+  <description>Zero-deserialization Zenoh-level ROS 2 domain bridge in Rust with liveliness token mirroring for topics, services, and actions.</description>
+
+  <maintainer email="info@bit-bots.de">Hamburg Bit-Bots</maintainer>
+  <license>MIT</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <build_depend>bitbots_cargo</build_depend>
+
+  <test_depend>python3-pytest</test_depend>
+  <test_depend>rclpy</test_depend>
+  <test_depend>std_msgs</test_depend>
+  <test_depend>std_srvs</test_depend>
+  <test_depend>example_interfaces</test_depend>
+  <test_depend>rmw_zenoh_cpp</test_depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>

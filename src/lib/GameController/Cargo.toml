@@ -1,0 +1,53 @@
+[workspace]
+default-members = ["game_controller_app"]
+# The Python bindings are a separate workspace (see their Cargo.toml).
+exclude = ["game_controller_py"]
+members = [
+  "game_controller_api",
+  "game_controller_app",
+  "game_controller_autoreferee",
+  "game_controller_core",
+  "game_controller_msgs",
+  "game_controller_logs",
+  "game_controller_net",
+  "game_controller_runtime",
+]
+resolver = "2"
+
+[workspace.dependencies]
+anyhow = { version = "1.0" }
+bindgen = { version = "0.69" }
+bitflags = { version = "2.13" }
+bytes = { version = "1.0" }
+clap = { version = "4.2", features = ["derive"] }
+eframe = { version = "0.37" }
+enum-map = { version = "2.7", features = ["serde"] }
+game_controller_autoreferee = { path = "game_controller_autoreferee" }
+game_controller_core = { path = "game_controller_core" }
+game_controller_msgs = { path = "game_controller_msgs" }
+game_controller_net = { path = "game_controller_net" }
+game_controller_runtime = { path = "game_controller_runtime" }
+network-interface = { version = "1" }
+serde = { version = "1.0", features = ["derive"] }
+serde_with = { version = "2.3", features = ["base64", "time_0_3"] }
+serde_yaml = { version = "0.9" }
+socket2 = { version = "0.5", features = ["all"] }
+time = { version = "0.3", features = ["formatting", "local-offset", "macros", "serde"] }
+tokio = { version = "1.0", features = ["fs", "io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
+tokio-util = { version = "0.7" }
+trait_enum = { version = "0.5" }
+
+[workspace.package]
+authors = ["Arne Hasselbring <arha@uni-bremen.de>"]
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/RoboCup-HumanoidSoccerLeague/GameController"
+rust-version = "1.82"
+version = "7.1.0-rc.1"
+
+[profile.release-dist]
+inherits = "release"
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = "symbols"

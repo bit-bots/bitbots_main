@@ -5,10 +5,16 @@
     <arg name="debug" default="false"
          description="true: activates publishing of the debug image" />
 
-    <node pkg="bitbots_vision" exec="vision" name="bitbots_vision" output="screen">
-        <!-- Set vision config -->
-        <param from="$(find-pkg-share bitbots_vision)/config/visionparams.yaml" />
-        <param name="components.debug_active" value="$(var debug)" />
-        <param name="use_sim_time" value="$(var sim)" />
-    </node>
+    <group>
+        <!-- Opt-in Zenoh SHM for zero-copy camera reception and line-mask publication -->
+        <set_env name="ZENOH_CONFIG_OVERRIDE" value="transport/shared_memory/enabled=true" if="$(eval '\'$(env BITBOTS_ZENOH_SHM 0)\' == \'1\' and \'$(env ZENOH_CONFIG_OVERRIDE __unset__)\' in (\'__unset__\', \'\')')" />
+        <set_env name="ZENOH_SHM_MESSAGE_SIZE_THRESHOLD" value="65536" if="$(eval '\'$(env BITBOTS_ZENOH_SHM 0)\' == \'1\' and \'$(env ZENOH_SHM_MESSAGE_SIZE_THRESHOLD __unset__)\' in (\'__unset__\', \'\')')" />
+        <set_env name="ZENOH_SHM_ALLOC_SIZE" value="4194304" if="$(eval '\'$(env BITBOTS_ZENOH_SHM 0)\' == \'1\' and \'$(env ZENOH_SHM_ALLOC_SIZE __unset__)\' in (\'__unset__\', \'\')')" />
+        <node pkg="bitbots_vision" exec="vision" name="bitbots_vision" output="screen">
+            <!-- Set vision config -->
+            <param from="$(find-pkg-share bitbots_vision)/config/visionparams.yaml" />
+            <param name="components.debug_active" value="$(var debug)" />
+            <param name="use_sim_time" value="$(var sim)" />
+        </node>
+    </group>
 </launch>

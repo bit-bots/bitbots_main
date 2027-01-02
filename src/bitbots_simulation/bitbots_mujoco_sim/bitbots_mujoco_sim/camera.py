@@ -21,11 +21,13 @@ class Camera:
         width: int = CAMERA_WIDTH,
         height: int = CAMERA_HEIGHT,
         renderer: mujoco.Renderer | None = None,
+        create_renderer: bool = True,
     ):
         self.model: mujoco.MjModel = model
         self.data: mujoco.MjData = data
         self.name: str = name
         self.instance = model.camera(name)
+        self.id: int = int(self.instance.id)
         self.width: int = width
         self.height: int = height
         self.fx: float = CAMERA_FX
@@ -33,7 +35,7 @@ class Camera:
         # MuJoCo renders with the principal point at the image center unless the camera defines a
         # principal offset. The published camera info has to describe the rendered image, so a
         # principal offset is rejected instead of being silently ignored.
-        principal_offset = model.cam_intrinsic[self.instance.id][2:]
+        principal_offset = model.cam_intrinsic[self.id][2:]
         if np.any(principal_offset != 0.0):
             raise ValueError(
                 f"MuJoCo camera '{name}' defines a principal point offset {principal_offset}, "
@@ -43,10 +45,15 @@ class Camera:
         self.cx: float = (self.width - 1) / 2
         self.cy: float = (self.height - 1) / 2
         self._fov: float | None = None
-        self.renderer = (
-            renderer if renderer is not None else mujoco.Renderer(self.model, height=self.height, width=self.width)
+        if renderer is not None:
+            self.renderer: mujoco.Renderer | None = renderer
+        elif create_renderer:
+            self.renderer = mujoco.Renderer(self.model, height=self.height, width=self.width)
+        else:
+            self.renderer = None
+        self._rgb_buffer: np.ndarray | None = (
+            np.empty((self.height, self.width, 3), dtype=np.uint8) if self.renderer is not None else None
         )
-        self._rgb_buffer = np.empty((self.height, self.width, 3), dtype=np.uint8)
 
     @property
     def fov(self) -> float:
@@ -62,6 +69,8 @@ class Camera:
         Renders and returns the camera image as raw bytes (RGB8 format).
         Returns raw image data in RGB8 format for ROS Image messages.
         """
+        if self.renderer is None or self._rgb_buffer is None:
+            raise RuntimeError(f"Camera '{self.name}' cannot render because offscreen rendering is disabled.")
         # Update renderer with current scene and render directly into pre-allocated RGB buffer
         self.renderer.update_scene(self.data, camera=self.name)
         rgb_array = self.renderer.render(out=self._rgb_buffer)

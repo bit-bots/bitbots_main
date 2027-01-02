@@ -15,7 +15,9 @@
 
     <depend>bitbots_docs</depend>
 
+    <exec_depend condition="$IS_ROBOT != True">bitbots_2d_sim</exec_depend>
     <exec_depend condition="$IS_ROBOT != True">bitbots_mujoco_sim</exec_depend>
+    <exec_depend condition="$IS_ROBOT != True">bitbots_zenoh_domain_bridge</exec_depend>
     <exec_depend>audio_common</exec_depend>
     <exec_depend>bitbots_body_behavior</exec_depend>
     <exec_depend>bitbots_diagnostic</exec_depend>

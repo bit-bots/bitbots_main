@@ -22,7 +22,10 @@ struct CalibrationParams {
     offset_z: f32,
 }
 
-#[tokio::main]
+// Only two tasks run concurrently (a blocking spin loop and parameter/signal
+// handlers), so keep the Tokio pool minimal instead of spawning one worker per
+// host CPU core.
+#[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let ctx = r2r::Context::create()?;
     let mut node = r2r::Node::create(ctx, "bitbots_extrinsic_calibration", "")?;

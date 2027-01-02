@@ -1,16 +1,54 @@
 <launch>
   <arg name="web" default="true" description="Use web-based mjviser viewer instead of the native MuJoCo viewer"/>
+  <arg name="headless" default="false" description="Run headless without any viewer (no mjviser, no GLFW)"/>
+  <arg name="real_time_factor" default="1.0" description="Target real-time factor for headless/native mode (zero or negative runs uncapped in headless mode)"/>
+  <arg name="fieldname" default="hsl_kid" description="Field configuration to use for the simulation"/>
+  <arg name="autoref" default="true" description="Run the automatic referee inside the simulation"/>
+  <arg name="autoref_auto_start" default="true" description="Automatically start kick-off after walk-in completes"/>
+  <arg name="autoref_auto_start_delay" default="0.0" description="Sim-time delay in seconds before auto-starting kick-off"/>
+  <arg name="autoref_wait_for_robots" default="true" description="Wait for all robots to respond to GameController packets before switching to Ready"/>
+  <arg name="sim_log_level" default="info" description="ROS log level for the sim_interface node (e.g. debug, info, warn)"/>
   <arg name="fake_localization" default="false" description="Publish the map frame from the ground truth instead of running the localization"/>
+  <arg name="vision" default="real" description="Select camera-based vision (real), in-process MuJoCo segmentation 2D vision (segmentation), fake 3D perception from simulator ground truth (fake_3d), or disable vision (none)"/>
+  <arg name="fake_perception_fov_gated" default="true" description="Gate fake 3D detections by the robot camera frustum instead of publishing omniscient ground truth"/>
+  <arg name="fake_perception_max_range" default="0.0" description="Maximum range for fake 3D detections (zero disables the range limit)"/>
+  <arg name="fake_perception_noise_stddev" default="0.0" description="Standard deviation of additive Gaussian XY noise on fake 3D detections"/>
+  <arg name="segmentation_scale" default="0.5" description="Resolution scale factor in (0, 1] for MuJoCo segmentation rendering when vision:=segmentation"/>
+  <arg name="kinematic_motion" default="false" description="Drive robot poses kinematically instead of full-body physics"/>
+  <arg name="kinematic_robot_model" default="capsule" description="Robot model to attach in kinematic mode: capsule (minimal, no STL meshes), piplus, or piplus_simple"/>
+  <arg name="robot_type" default="piplus" description="Robot model to attach: piplus (full-poly) or piplus_simple (decimated visual meshes)"/>
+  <arg name="fake_motion" default="$(var kinematic_motion)" description="Run the kinematic motion faker in-process inside the simulator"/>
+  <arg name="fake_motion_odom_drift" default="0.0" description="Random-walk odometry drift standard deviation when fake_motion is enabled"/>
+  <arg name="fake_motion_kick_speed_noise" default="0.83" description="Gaussian kick speed noise standard deviation when fake_motion is enabled"/>
+  <arg name="fake_motion_kick_angle_noise" default="0.118" description="Gaussian kick heading noise standard deviation when fake_motion is enabled"/>
 
-  <!-- The web viewer runs headless (no X server), so MuJoCo needs to render the cameras via EGL instead of GLFW -->
-  <set_env name="MUJOCO_GL" value="egl" if="$(var web)"/>
+  <!-- Headless and web modes have no X server, so MuJoCo needs to render cameras/segmentation via EGL instead of GLFW -->
+  <set_env name="MUJOCO_GL" value="egl" if="$(eval '(\'$(var web)\'.lower() in (\'true\', \'1\') or \'$(var headless)\'.lower() in (\'true\', \'1\')) and \'$(var vision)\'.strip().lower() in (\'real\', \'segmentation\') and \'$(env MUJOCO_GL __unset__)\' in (\'__unset__\', \'\')')"/>
 
-  <node pkg="bitbots_mujoco_sim" exec="sim" name="sim_interface" output="screen">
+  <node pkg="bitbots_mujoco_sim" exec="sim" name="sim_interface" output="screen" args="--ros-args --log-level sim_interface:=$(var sim_log_level)">
     <param name="use_namespace" value="false"/>
-    <param name="web" value="$(var web)"/>
+    <param name="web" value="$(var web)" type="bool"/>
+    <param name="headless" value="$(var headless)" type="bool"/>
+    <param name="real_time_factor" value="$(var real_time_factor)" type="float"/>
+    <param name="camera_active" value="$(eval '\'true\' if \'$(var vision)\'.strip().lower() == \'real\' else \'false\'')" type="bool"/>
+    <param name="segmentation_vision" value="$(eval '\'true\' if \'$(var vision)\'.strip().lower() == \'segmentation\' else \'false\'')" type="bool"/>
+    <param name="segmentation_scale" value="$(var segmentation_scale)" type="float"/>
+    <param name="kinematic_motion" value="$(var kinematic_motion)" type="bool"/>
+    <param name="kinematic_robot_model" value="$(var kinematic_robot_model)" type="str"/>
+    <param name="robot_type" value="$(var robot_type)" type="str"/>
+    <param name="fake_motion" value="$(var fake_motion)" type="bool"/>
+    <param name="fake_motion_odom_drift" value="$(var fake_motion_odom_drift)" type="float"/>
+    <param name="fake_motion_kick_speed_noise" value="$(var fake_motion_kick_speed_noise)" type="float"/>
+    <param name="fake_motion_kick_angle_noise" value="$(var fake_motion_kick_angle_noise)" type="float"/>
+    <param name="fake_perception" value="$(eval '\'true\' if \'$(var vision)\'.strip().lower() == \'fake_3d\' else \'false\'')" type="bool"/>
+    <param name="fake_perception_fov_gated" value="$(var fake_perception_fov_gated)" type="bool"/>
+    <param name="fake_perception_max_range" value="$(var fake_perception_max_range)" type="float"/>
+    <param name="fake_perception_noise_stddev" value="$(var fake_perception_noise_stddev)" type="float"/>
+    <param name="fake_localization" value="$(var fake_localization)" type="bool"/>
+    <param name="fieldname" value="$(var fieldname)" type="str"/>
+    <param name="autoref" value="$(var autoref)" type="bool"/>
+    <param name="autoref_auto_start" value="$(var autoref_auto_start)" type="bool"/>
+    <param name="autoref_auto_start_delay" value="$(var autoref_auto_start_delay)" type="float"/>
+    <param name="autoref_wait_for_robots" value="$(var autoref_wait_for_robots)" type="bool"/>
   </node>
-
-  <group if="$(var fake_localization)">
-    <include file="$(find-pkg-share bitbots_mujoco_sim)/launch/fake_localization.launch"/>
-  </group>
 </launch>

@@ -4,21 +4,84 @@
     <arg name="behavior" default="true" description="Whether the behavior control system should be started" />
     <arg name="behavior_dsd_file" default="main.dsd" description="The behavior dsd file that should be used" />
     <arg name="game_controller" default="true" description="Whether the Gamecontroller module should be started" />
-    <arg name="ipm" default="true" description="Whether the inverse perspective mapping should be started"/>
     <arg name="localization" default="particle" description="Select particle-filter localization (particle), simulator-ground-truth localization (fake), or a static map frame (static)" />
-    <arg name="motion" default="true" description="Whether the motion control system should be started" />
+    <arg name="motion" default="real" description="Select full motion stack (real), in-process kinematic motion faker with folded-in head control (fake), or disable motion (none)" />
+    <arg name="fake_motion_odom_drift" default="0.0" description="Random-walk odometry drift standard deviation when motion:=fake" />
+    <arg name="fake_motion_kick_speed_noise" default="0.83" description="Gaussian kick speed noise standard deviation when motion:=fake" />
+    <arg name="fake_motion_kick_angle_noise" default="0.118" description="Gaussian kick heading noise standard deviation when motion:=fake" />
     <arg name="path_planning" default="true" description="Whether the path planning should be started"/>
     <arg name="teamcom" default="false" description="Whether the team communication system should be started" />
-    <arg name="vision" default="true" description="Whether the vision system should be started" />
+    <arg name="vision" default="real" description="Select camera-based vision (real), in-process MuJoCo segmentation 2D vision (segmentation), fake 3D perception from simulator ground truth (fake_3d), or disable vision (none)" />
+    <arg name="fake_perception_fov_gated" default="true" description="Gate fake 3D detections by the robot camera frustum instead of publishing omniscient ground truth"/>
+    <arg name="fake_perception_max_range" default="0.0" description="Maximum range for fake 3D detections (zero disables the range limit)"/>
+    <arg name="fake_perception_noise_stddev" default="0.0" description="Standard deviation of additive Gaussian XY noise on fake 3D detections"/>
+    <arg name="segmentation_scale" default="0.5" description="Resolution scale factor in (0, 1] for MuJoCo segmentation rendering when vision:=segmentation"/>
+    <arg name="ipm" default="$(eval '\'false\' if \'$(var vision)\'.strip().lower() in (\'fake_3d\', \'none\') else \'true\'')" description="Whether the inverse perspective mapping should be started"/>
     <arg name="whistle_detector" default="false" description="Whether the whistle detector should be started" />
     <arg name="world_model" default="true" description="Whether the world model should be started"/>
     <arg name="rl_motion" default="true" description="Whether to use the RL motion system instead of the regular one" />
     <arg name="web" default="true" description="Use web-based mjviser viewer instead of the native MuJoCo viewer"/>
+    <arg name="headless" default="false" description="Run MuJoCo headless without any viewer (no mjviser, no GLFW)"/>
+    <arg name="simulator" default="mujoco" description="Select simulator backend: mujoco (3D MuJoCo physics/kinematics) or 2d (pure-Python 2D kinematic simulator)"/>
+    <arg name="robot_type" default="piplus" description="MuJoCo robot model to attach: piplus (full-poly) or piplus_simple (decimated visual meshes)"/>
+    <arg name="kinematic_robot_model" default="auto" description="Robot model for MuJoCo kinematic mode: auto (capsule for fake_3d/none, robot_type for real/segmentation), capsule, piplus, or piplus_simple"/>
+    <arg name="real_time_factor" default="1.0" description="Target real-time factor for the 2D simulator (zero or negative runs uncapped)"/>
+    <arg name="publish_markers" default="false" description="Publish RViz2 markers for simulator:=2d"/>
+    <arg name="rviz" default="false" description="Launch RViz2 with the bitbots_2d_sim view when simulator:=2d"/>
+    <arg name="record_sim" default="false" description="Record simulator:=2d markers and ground truth to an MCAP rosbag"/>
+    <arg name="record_sim_output" default="" description="Optional output directory for record_sim MCAP bag"/>
+    <arg name="autoref" default="true" description="Run the automatic referee inside the simulation"/>
+    <arg name="autoref_auto_start" default="true" description="Automatically start kick-off after walk-in completes"/>
+    <arg name="autoref_auto_start_delay" default="0.0" description="Sim-time delay in seconds before auto-starting kick-off"/>
+    <arg name="autoref_wait_for_robots" default="true" description="Wait for all robots to respond to GameController packets before switching to Ready"/>
 
-    <!-- load the general simulator -->
-    <include file="$(find-pkg-share bitbots_mujoco_sim)/launch/simulator.launch" >
-        <arg name="web" value="$(var web)" />
-    </include>
+    <!-- load the selected simulator backend (fakers run in-process inside the simulator) -->
+    <group if="$(eval '\'$(var simulator)\'.strip().lower() == \'mujoco\'')">
+        <include file="$(find-pkg-share bitbots_mujoco_sim)/launch/simulator.launch" >
+            <arg name="web" value="$(var web)" />
+            <arg name="headless" value="$(var headless)" />
+            <arg name="real_time_factor" value="$(var real_time_factor)" />
+            <arg name="vision" value="$(var vision)" />
+            <arg name="fake_localization" value="$(eval '\'true\' if \'$(var localization)\'.strip().lower() == \'fake\' else \'false\'')" />
+            <arg name="fake_perception_fov_gated" value="$(var fake_perception_fov_gated)" />
+            <arg name="fake_perception_max_range" value="$(var fake_perception_max_range)" />
+            <arg name="fake_perception_noise_stddev" value="$(var fake_perception_noise_stddev)" />
+            <arg name="segmentation_scale" value="$(var segmentation_scale)" />
+            <arg name="kinematic_motion" value="$(eval '\'true\' if \'$(var motion)\'.strip().lower() == \'fake\' else \'false\'')" />
+            <arg name="robot_type" value="$(var robot_type)" />
+            <arg name="kinematic_robot_model" value="$(eval '\'capsule\' if (\'$(var kinematic_robot_model)\'.strip().lower() == \'capsule\' or (\'$(var kinematic_robot_model)\'.strip().lower() == \'auto\' and \'$(var vision)\'.strip().lower() not in (\'real\', \'segmentation\'))) else (\'$(var robot_type)\' if \'$(var kinematic_robot_model)\'.strip().lower() == \'auto\' else \'$(var kinematic_robot_model)\'.strip().lower())')" />
+            <arg name="fake_motion" value="$(eval '\'true\' if \'$(var motion)\'.strip().lower() == \'fake\' else \'false\'')" />
+            <arg name="fake_motion_odom_drift" value="$(var fake_motion_odom_drift)" />
+            <arg name="fake_motion_kick_speed_noise" value="$(var fake_motion_kick_speed_noise)" />
+            <arg name="fake_motion_kick_angle_noise" value="$(var fake_motion_kick_angle_noise)" />
+            <arg name="autoref" value="$(var autoref)" />
+            <arg name="autoref_auto_start" value="$(var autoref_auto_start)" />
+            <arg name="autoref_auto_start_delay" value="$(var autoref_auto_start_delay)" />
+            <arg name="autoref_wait_for_robots" value="$(var autoref_wait_for_robots)" />
+        </include>
+    </group>
+    <group if="$(eval '\'$(var simulator)\'.strip().lower() == \'2d\'')">
+        <include file="$(find-pkg-share bitbots_2d_sim)/launch/sim_2d.launch">
+            <arg name="vision" value="$(var vision)" />
+            <arg name="fake_localization" value="$(eval '\'true\' if \'$(var localization)\'.strip().lower() == \'fake\' else \'false\'')" />
+            <arg name="fake_perception_fov_gated" value="$(var fake_perception_fov_gated)" />
+            <arg name="fake_perception_max_range" value="$(var fake_perception_max_range)" />
+            <arg name="fake_perception_noise_stddev" value="$(var fake_perception_noise_stddev)" />
+            <arg name="fake_motion" value="$(eval '\'true\' if \'$(var motion)\'.strip().lower() == \'fake\' else \'false\'')" />
+            <arg name="fake_motion_odom_drift" value="$(var fake_motion_odom_drift)" />
+            <arg name="fake_motion_kick_speed_noise" value="$(var fake_motion_kick_speed_noise)" />
+            <arg name="fake_motion_kick_angle_noise" value="$(var fake_motion_kick_angle_noise)" />
+            <arg name="real_time_factor" value="$(var real_time_factor)" />
+            <arg name="publish_markers" value="$(var publish_markers)" />
+            <arg name="rviz" value="$(var rviz)" />
+            <arg name="record_sim" value="$(var record_sim)" />
+            <arg name="record_sim_output" value="$(var record_sim_output)" />
+            <arg name="autoref" value="$(var autoref)" />
+            <arg name="autoref_auto_start" value="$(var autoref_auto_start)" />
+            <arg name="autoref_auto_start_delay" value="$(var autoref_auto_start_delay)" />
+            <arg name="autoref_wait_for_robots" value="$(var autoref_wait_for_robots)" />
+        </include>
+    </group>
 
     <!-- load teamplayer software stack -->
     <include file="$(find-pkg-share bitbots_bringup)/launch/teamplayer.launch">

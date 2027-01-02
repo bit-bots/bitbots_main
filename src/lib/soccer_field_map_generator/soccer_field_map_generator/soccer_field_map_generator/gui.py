@@ -29,6 +29,7 @@ from soccer_field_map_generator.generator import (
     MapTypes,
     MarkTypes,
 )
+from soccer_field_map_generator.mesh import write_line_mesh_obj
 from soccer_field_map_generator.tooltip import Tooltip
 import yaml
 
@@ -261,9 +262,12 @@ class MapGeneratorGUI:
             },
         )
 
-        # Generate Map Button
+        # Generate Map and Mesh Buttons
         self.save_map_button = ttk.Button(
             self.root, text='Save Map', command=self.save_map
+        )
+        self.save_mesh_button = ttk.Button(
+            self.root, text='Save Mesh (.obj)', command=self.save_mesh
         )
 
         # Save metadata checkbox
@@ -292,9 +296,10 @@ class MapGeneratorGUI:
         self.save_config_button.grid(row=2, column=1, columnspan=1, pady=10)
         self.save_metadata_checkbox.grid(row=3, column=0, columnspan=1, pady=10)
         self.save_map_button.grid(row=3, column=1, columnspan=1, pady=10)
+        self.save_mesh_button.grid(row=4, column=0, columnspan=2, pady=(0, 10))
 
         # Preview
-        self.canvas.grid(row=0, column=2, rowspan=4, pady=10, padx=30)
+        self.canvas.grid(row=0, column=2, rowspan=5, pady=10, padx=30)
 
         # Color in which we want to draw the lines
         self.primary_color = (255, 255, 255)  # white
@@ -392,6 +397,21 @@ class MapGeneratorGUI:
             else:
                 # Show error box
                 tk.messagebox.showerror('Error', 'Could not save map to file')
+
+    def save_mesh(self):
+        filename = filedialog.asksaveasfilename(
+            defaultextension='.obj',
+            filetypes=(('Wavefront OBJ', '*.obj'), ('All Files', '*.*')),
+        )
+        if filename:
+            print(f'Saving line mesh to {filename}')
+            parameters = self.parameter_input.get_parameters()
+            try:
+                write_line_mesh_obj(filename, parameters)
+            except (OSError, ValueError) as exc:
+                tk.messagebox.showerror('Error', f'Could not save mesh: {exc}')
+            else:
+                tk.messagebox.showinfo('Success', 'Line mesh saved successfully.')
 
     def update_map(self, *args):
         # Generate and display the map on the canvas

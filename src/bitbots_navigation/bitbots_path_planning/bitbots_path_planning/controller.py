@@ -5,7 +5,6 @@ import tf2_ros as tf2
 from geometry_msgs.msg import Twist
 from nav_msgs.msg import Path
 from rclpy.time import Time
-from ros2_numpy import numpify
 from tf2_geometry_msgs import PointStamped, Pose, PoseStamped
 from tf_transformations import euler_from_quaternion
 
@@ -30,24 +29,25 @@ class Controller:
         # Accumulator for the angular error
         self.angular_error_accumulator = 0.0
 
-    def step(self, path: Path) -> tuple[Twist, PointStamped]:
+    def step(self, path: Path, current_pose: Optional[Pose] = None) -> tuple[Twist, PointStamped]:
         """
         Calculates a command velocity based on a given path
         """
         # Starting point for our goal velocity calculation
         cmd_vel = Twist()
 
-        # Create an default pose in the origin of our base footprint
-        pose_geometry_msgs = PoseStamped()
-        pose_geometry_msgs.header.frame_id = self.node.config.base_footprint_frame
+        if current_pose is None:
+            # Create a default pose in the origin of our base footprint
+            pose_geometry_msgs = PoseStamped()
+            pose_geometry_msgs.header.frame_id = self.node.config.base_footprint_frame
 
-        # We get our pose in respect to the map frame (also frame of the path message)
-        # by transforming the pose above into this frame
-        try:
-            current_pose: Pose = self.buffer.transform(pose_geometry_msgs, path.header.frame_id).pose
-        except (tf2.ConnectivityException, tf2.LookupException, tf2.ExtrapolationException) as e:
-            self.node.get_logger().warn("Failed to perform controller step: " + str(e))
-            return cmd_vel
+            # We get our pose in respect to the map frame (also frame of the path message)
+            # by transforming the pose above into this frame
+            try:
+                current_pose = self.buffer.transform(pose_geometry_msgs, path.header.frame_id).pose
+            except (tf2.ConnectivityException, tf2.LookupException, tf2.ExtrapolationException) as e:
+                self.node.get_logger().warn("Failed to perform controller step: " + str(e))
+                return cmd_vel, PointStamped()
 
         # Select pose for the carrot (goal_pose for this controller) and the end pose of the global plan
         # End conditions with an empty or shorter than carrot distance path need to be considered
@@ -91,15 +91,16 @@ class Controller:
 
         # Check if we are so close to the final position of the global plan that we want to align us with
         # its orientation and not the heading towards its position
+        current_yaw = self._get_yaw(current_pose)
         diff = 0.0
         if distance > self.node.config.controller.orient_to_goal_distance:
             # Calculate the difference between our current heading and the heading towards the final position of
             # the global plan
-            diff = final_walk_angle - self._get_yaw(current_pose)
+            diff = final_walk_angle - current_yaw
         else:
             # Calculate the difference between our current heading and the heading of the final position of
             # the global plan
-            diff = self._get_yaw(end_pose) - self._get_yaw(current_pose)
+            diff = self._get_yaw(end_pose) - current_yaw
 
         # Get the min angle of the difference
         min_angle = math.remainder(diff, math.tau)
@@ -120,7 +121,7 @@ class Controller:
         )
 
         # Calculate the heading of our linear velocity vector in the local frame of the robot
-        local_heading = walk_angle - self._get_yaw(current_pose)
+        local_heading = walk_angle - current_yaw
 
         # Convert the heading of the robot to a unit vector
         local_heading_vector_x = math.cos(local_heading)
@@ -192,4 +193,5 @@ class Controller:
         """
         Returns the yaw angle of a given pose
         """
-        return euler_from_quaternion(numpify(pose.orientation))[2]
+        o = pose.orientation
+        return float(euler_from_quaternion((o.x, o.y, o.z, o.w))[2])

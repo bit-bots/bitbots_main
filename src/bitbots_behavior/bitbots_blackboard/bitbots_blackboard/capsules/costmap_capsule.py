@@ -1,3 +1,4 @@
+import array
 import math
 from typing import Optional
 
@@ -10,7 +11,7 @@ from PIL import Image, ImageDraw
 from rclpy.clock import ClockType
 from rclpy.duration import Duration
 from rclpy.time import Time
-from ros2_numpy import msgify, numpify
+from ros2_numpy import numpify
 from scipy.interpolate import griddata
 from scipy.ndimage import gaussian_filter
 from soccer_vision_3d_msgs.msg import Robot, RobotArray
@@ -86,18 +87,23 @@ class CostmapCapsule(AbstractBlackboardCapsule):
         Publishes the costmap for rviz
         """
         assert self.costmap is not None, "Costmap is not initialized"
+        if self.costmap_publisher.get_subscription_count() == 0:
+            return
         # Normalize costmap to the valid OccupancyGrid range [0, 100] (the message uses int8)
-        costmap_range = np.max(self.costmap) - np.min(self.costmap)
-        if costmap_range == 0:
-            normalized_costmap = np.zeros_like(self.costmap, dtype=np.int8).T
+        costmap_min = float(np.min(self.costmap))
+        costmap_range = float(np.max(self.costmap)) - costmap_min
+        if costmap_range == 0.0:
+            normalized_costmap = np.zeros((self.costmap.shape[1], self.costmap.shape[0]), dtype=np.int8)
         else:
-            normalized_costmap = (((self.costmap - np.min(self.costmap)) / costmap_range) * 100).astype(np.int8).T
-        # Build the OccupancyGrid message
-        msg: OccupancyGrid = msgify(
-            OccupancyGrid,
-            normalized_costmap,
+            normalized_costmap = (((self.costmap - costmap_min) / costmap_range) * 100).astype(np.int8).T
+        # Build the OccupancyGrid message directly via C buffer copy instead of ros2_numpy's Python-level iteration
+        data = array.array("b")
+        data.frombytes(normalized_costmap.tobytes())
+        msg = OccupancyGrid(
             info=MapMetaData(
                 resolution=0.1,
+                width=normalized_costmap.shape[1],
+                height=normalized_costmap.shape[0],
                 origin=Pose(
                     position=Point(
                         x=-self.field_length / 2 - self.map_margin,
@@ -105,6 +111,7 @@ class CostmapCapsule(AbstractBlackboardCapsule):
                     )
                 ),
             ),
+            data=data,
         )
         # Change the frame to allow namespaces
         msg.header.frame_id = self.map_frame

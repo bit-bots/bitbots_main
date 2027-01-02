@@ -9,7 +9,7 @@
     <arg name="path_planning" default="true" description="Whether the path planning should be started"/>
     <arg name="sim" default="false" description="Whether the robot is running in simulation or on real hardware" />
     <arg name="teamcom" default="false" description="Whether the team communication system should be started" />
-    <arg name="vision" default="true" description="Whether the vision system should be started" />
+    <arg name="vision" default="real" description="Select camera-based vision (real), in-process MuJoCo segmentation 2D vision (segmentation), in-process fake 3D perception (fake_3d), or disable vision (none)" />
     <arg name="workspace_status" default="true" description="Whether to publish the current workspace status"/>
     <arg name="world_model" default="true" description="Whether the world model should be started"/>
     <arg name="whistle_detector" default="true" description="Whether whistle detector should be started"/>
@@ -29,8 +29,8 @@
         </include>
     </group>
 
-    <!-- launch vision -->
-    <group if="$(var vision)">
+    <!-- launch vision (vision:=segmentation and vision:=fake_3d run in-process inside the simulator) -->
+    <group if="$(eval '\'$(var vision)\'.strip().lower() == \'real\'')">
         <include file="$(find-pkg-share bitbots_bringup)/launch/vision.launch">
             <arg name="sim" value="$(var sim)" />
         </include>
@@ -64,15 +64,9 @@
             <arg name="sim" value="$(var sim)"/>
         </include>
     </group>
-    <!-- launch localization or fake localization -->
+    <!-- launch localization (localization:=fake runs in-process inside the simulator) -->
     <group if="$(eval '\'$(var localization)\' == \'particle\'')">
         <include file="$(find-pkg-share bitbots_localization)/launch/localization.launch">
-            <arg name="sim" value="$(var sim)"/>
-        </include>
-    </group>
-    <group if="$(eval '\'$(var localization)\' == \'fake\'')">
-        <!-- publish map frame from the ground truth of the simulator -->
-        <include file="$(find-pkg-share bitbots_mujoco_sim)/launch/fake_localization.launch">
             <arg name="sim" value="$(var sim)"/>
         </include>
     </group>

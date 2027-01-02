@@ -566,7 +566,7 @@ class JoystickReader:
 
 
 def is_simulator_cmdline(cmdline: list[str]) -> bool:
-    """Return True if a process ``cmdline`` belongs to a simulator or its domain bridges."""
+    """Return True if a process ``cmdline`` belongs to a simulator or its domain bridge."""
     for arg in cmdline:
         if (
             "bitbots_mujoco_sim" in arg
@@ -583,7 +583,7 @@ def is_ros_software_cmdline(cmdline: list[str], workspace: Path, exclude_sim: bo
 
     Explicitly excludes ``rmw_zenohd``, the ROS 2 CLI daemon (``_ros2_daemon``),
     and this monitor script itself. When ``exclude_sim`` is True, running
-    simulator processes (such as ``bitbots_mujoco_sim`` and ``domain_bridge``)
+    simulator processes (such as ``bitbots_mujoco_sim`` and ``zenoh_domain_bridge``)
     are also excluded.
     """
     if not cmdline:

@@ -1,19 +1,30 @@
-"""Utilities for generating the MuJoCo world XML with a configurable robot setup.
+"""Utilities for generating the MuJoCo world XML with a configurable field and robot setup.
 
-The ``kid_field.xml`` template positions robots with a single ``<replicate>``
-element that clones one robot with a uniform offset. That is not flexible enough
-to place robots for a team versus team setup. Instead of encoding the placement
-in the template, we parse the template, drop the ``<replicate>`` element and
-insert one ``<frame>`` per robot so that every robot can be positioned
-individually.
+The ``kid_field.xml`` template provides the base physics options, lighting, skybox,
+ball, and robot model attachment. ``generate_world_xml`` populates the pitch plane,
+visual-only field-line mesh (generated via ``soccer_field_map_generator`` from the
+field's ``map_generator.yaml`` when present), sized goal frames, and per-robot
+``<frame>`` placements from the field configuration in ``bitbots_parameter_blackboard``.
+
+Note: This module is imported directly by ``mujoco_simulation.launch.py``. Keep
+its imports lightweight to avoid slowing down launch startup; put helpers that
+need heavier dependencies (such as ``mujoco`` or ``game_controller``) in
+``game_setup.py`` instead.
 """
 
+import hashlib
+import math
 import os
 import tempfile
 import xml.etree.ElementTree as ET
+from dataclasses import dataclass
 from pathlib import Path
 
+import yaml
+from ament_index_python.packages import get_package_share_directory
 from PIL import Image, ImageDraw, ImageFont
+from soccer_field_map_generator.generator import load_config_file
+from soccer_field_map_generator.mesh import write_line_mesh_obj
 
 # Clearance from the borders of each half and midfield.
 BORDER_CLEARANCE = 0.5
@@ -42,8 +53,295 @@ DEFAULT_GOALIE_COLORS: list[tuple[int, int, int]] = [
     (30, 180, 60),  # Goalie 1: Green
 ]
 
-# Per-user temporary directory where generated jersey textures are cached to avoid re-generating.
+# Per-user temporary directories where generated jersey textures and field line meshes are cached.
 JERSEY_CACHE_DIR: Path = Path(tempfile.gettempdir()) / f"bitbots_mujoco_sim_jerseys_{os.getuid()}"
+FIELD_MESH_CACHE_DIR: Path = Path(tempfile.gettempdir()) / f"bitbots_mujoco_sim_field_meshes_{os.getuid()}"
+
+# Height offset (meters) for visual-only field line mesh above z=0 to avoid z-fighting with the pitch plane.
+FIELD_LINE_MESH_Z = 0.001
+
+# Default goal crossbar heights (meters) when a field config does not specify field.goal.height.
+SMALL_GOAL_HEIGHT = 1.25
+LARGE_GOAL_HEIGHT = 1.80
+LARGE_GOAL_WIDTH_THRESHOLD = 2.20
+GOAL_POST_RADIUS = 0.05
+
+# MuJoCo geom group of the semi-transparent goal nets. It is visible by default and not used by
+# other geoms, so that renderers which ignore transparency can hide the nets.
+GOAL_NET_GEOM_GROUP = 1
+
+# Robot model names and their corresponding MuJoCo XML files under xml/.
+PIPLUS_MODEL = "piplus"
+PIPLUS_XML = "pi_plus.xml"
+PIPLUS_SIMPLE_MODEL = "piplus_simple"
+PIPLUS_SIMPLE_XML = "pi_plus_simple.xml"
+# Lightweight capsule robot model name used in kinematic MuJoCo mode when full meshes are not needed.
+KINEMATIC_CAPSULE_MODEL = "kinematic_capsule"
+KINEMATIC_CAPSULE_XML = "kinematic_robot.xml"
+ROBOT_MODEL_XMLS: dict[str, str] = {
+    PIPLUS_MODEL: PIPLUS_XML,
+    PIPLUS_SIMPLE_MODEL: PIPLUS_SIMPLE_XML,
+    KINEMATIC_CAPSULE_MODEL: KINEMATIC_CAPSULE_XML,
+}
+
+
+@dataclass(frozen=True)
+class FieldConfig:
+    """Physical field dimensions and optional map_generator.yaml path loaded from bitbots_parameter_blackboard."""
+
+    name: str
+    length: float
+    width: float
+    padding: float
+    goal_width: float
+    goal_depth: float
+    goal_height: float
+    map_generator_config_path: Path | None = None
+
+
+def load_field_config(field_name: str, blackboard_share: str | Path | None = None) -> FieldConfig:
+    """Load field dimensions and optional map_generator.yaml path from bitbots_parameter_blackboard."""
+    share_dir = Path(
+        blackboard_share
+        if blackboard_share is not None
+        else get_package_share_directory("bitbots_parameter_blackboard")
+    )
+    field_dir = share_dir / "config" / "fields" / field_name
+    config_path = field_dir / "config.yaml"
+    if not config_path.is_file():
+        raise FileNotFoundError(f"Field configuration '{config_path}' not found for field '{field_name}'.")
+
+    with open(config_path) as config_file:
+        raw = yaml.safe_load(config_file)
+
+    field_params = raw["parameter_blackboard"]["ros__parameters"]["field"]
+    size = field_params["size"]
+    goal = field_params["goal"]
+    length = float(size["x"])
+    width = float(size["y"])
+    padding = float(size["padding"])
+    goal_width = float(goal["width"])
+    goal_depth = float(goal["depth"])
+    default_height = LARGE_GOAL_HEIGHT if goal_width >= LARGE_GOAL_WIDTH_THRESHOLD else SMALL_GOAL_HEIGHT
+    goal_height = float(goal.get("height", default_height))
+
+    if length <= 0.0 or width <= 0.0 or padding < 0.0:
+        raise ValueError(f"Invalid field size for '{field_name}': length={length}, width={width}, padding={padding}")
+    if goal_width <= 0.0 or goal_depth <= 0.0 or goal_height <= 0.0:
+        raise ValueError(
+            f"Invalid goal dimensions for '{field_name}': width={goal_width}, depth={goal_depth}, height={goal_height}"
+        )
+
+    map_generator_path = field_dir / "map_generator.yaml"
+    return FieldConfig(
+        name=field_name,
+        length=length,
+        width=width,
+        padding=padding,
+        goal_width=goal_width,
+        goal_depth=goal_depth,
+        goal_height=goal_height,
+        map_generator_config_path=map_generator_path if map_generator_path.is_file() else None,
+    )
+
+
+def generate_field_lines_mesh(
+    map_generator_config_path: Path,
+    field_name: str,
+    cache_dir: Path = FIELD_MESH_CACHE_DIR,
+    z_height: float = FIELD_LINE_MESH_Z,
+    *,
+    include_goal_back: bool = False,
+) -> Path:
+    """Generate a cached analytical OBJ field-line mesh using soccer_field_map_generator.
+
+    By default omits ``goal_back`` lines so the simulated turf does not display
+    localization-only markings behind the goals.
+    """
+    hasher = hashlib.sha256(map_generator_config_path.read_bytes())
+    hasher.update(f"|z={z_height:.6f}|goal_back={int(include_goal_back)}".encode())
+    digest = hasher.hexdigest()[:12]
+    output_path = cache_dir / f"field_lines_{field_name}_{digest}.obj"
+    if output_path.is_file():
+        return output_path
+
+    with open(map_generator_config_path, encoding="utf-8") as config_file:
+        parameters = load_config_file(config_file)
+    if parameters is None:
+        raise ValueError(f"Invalid soccer_field_map_generator config file '{map_generator_config_path}'.")
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    return write_line_mesh_obj(
+        output_path,
+        parameters,
+        z_offset=z_height,
+        include_goal_back=include_goal_back,
+    )
+
+
+def build_goal_body_elements(
+    field_length: float,
+    goal_width: float,
+    goal_depth: float,
+    goal_height: float,
+    post_radius: float = GOAL_POST_RADIUS,
+) -> list[ET.Element]:
+    """Build MuJoCo goal frame <body> elements for both ends of the field from config dimensions."""
+    half_w = goal_width / 2.0
+    half_h = goal_height / 2.0
+    half_d = goal_depth / 2.0
+    half_pi = math.pi / 2.0
+    bodies: list[ET.Element] = []
+
+    for suffix, x_pos, yaw in (
+        ("pos", field_length / 2.0, half_pi),
+        ("neg", -field_length / 2.0, -half_pi),
+    ):
+        body = ET.Element("body", {"name": f"goal_frame_{suffix}", "pos": f"{x_pos} 0 0", "euler": f"0 0 {yaw}"})
+        # Front vertical posts and crossbar
+        ET.SubElement(
+            body,
+            "geom",
+            {"type": "cylinder", "size": f"{post_radius} {half_h}", "pos": f"{-half_w} 0 {half_h}", "rgba": "1 1 1 1"},
+        )
+        ET.SubElement(
+            body,
+            "geom",
+            {"type": "cylinder", "size": f"{post_radius} {half_h}", "pos": f"{half_w} 0 {half_h}", "rgba": "1 1 1 1"},
+        )
+        ET.SubElement(
+            body,
+            "geom",
+            {
+                "type": "cylinder",
+                "size": f"{post_radius} {half_w}",
+                "pos": f"0 0 {goal_height}",
+                "euler": f"0 {half_pi} 0",
+                "rgba": "1 1 1 1",
+            },
+        )
+        # Ground side bars
+        ET.SubElement(
+            body,
+            "geom",
+            {
+                "type": "cylinder",
+                "fromto": f"{-half_w} 0 {post_radius} {-half_w} {-goal_depth} {post_radius}",
+                "size": f"{post_radius}",
+                "rgba": "1 1 1 1",
+            },
+        )
+        ET.SubElement(
+            body,
+            "geom",
+            {
+                "type": "cylinder",
+                "fromto": f"{half_w} 0 {post_radius} {half_w} {-goal_depth} {post_radius}",
+                "size": f"{post_radius}",
+                "rgba": "1 1 1 1",
+            },
+        )
+        # Back vertical posts and crossbar
+        ET.SubElement(
+            body,
+            "geom",
+            {
+                "type": "cylinder",
+                "size": f"{post_radius} {half_h}",
+                "pos": f"{-half_w} {-goal_depth} {half_h}",
+                "rgba": "1 1 1 1",
+            },
+        )
+        ET.SubElement(
+            body,
+            "geom",
+            {
+                "type": "cylinder",
+                "size": f"{post_radius} {half_h}",
+                "pos": f"{half_w} {-goal_depth} {half_h}",
+                "rgba": "1 1 1 1",
+            },
+        )
+        ET.SubElement(
+            body,
+            "geom",
+            {
+                "type": "cylinder",
+                "size": f"{post_radius} {half_w}",
+                "pos": f"0 {-goal_depth} {goal_height}",
+                "euler": f"0 {half_pi} 0",
+                "rgba": "1 1 1 1",
+            },
+        )
+        # Top side bars
+        ET.SubElement(
+            body,
+            "geom",
+            {
+                "type": "cylinder",
+                "fromto": f"{-half_w} 0 {goal_height} {-half_w} {-goal_depth} {goal_height}",
+                "size": f"{post_radius}",
+                "rgba": "1 1 1 1",
+            },
+        )
+        ET.SubElement(
+            body,
+            "geom",
+            {
+                "type": "cylinder",
+                "fromto": f"{half_w} 0 {goal_height} {half_w} {-goal_depth} {goal_height}",
+                "size": f"{post_radius}",
+                "rgba": "1 1 1 1",
+            },
+        )
+        # Semi-transparent goal net panels
+        ET.SubElement(
+            body,
+            "geom",
+            {
+                "type": "box",
+                "size": f"{half_w} 0.005 {half_h}",
+                "pos": f"0 {-goal_depth} {half_h}",
+                "rgba": "1 1 1 0.3",
+                "group": f"{GOAL_NET_GEOM_GROUP}",
+            },
+        )
+        ET.SubElement(
+            body,
+            "geom",
+            {
+                "type": "box",
+                "size": f"0.005 {half_d} {half_h}",
+                "pos": f"{half_w} {-half_d} {half_h}",
+                "rgba": "1 1 1 0.3",
+                "group": f"{GOAL_NET_GEOM_GROUP}",
+            },
+        )
+        ET.SubElement(
+            body,
+            "geom",
+            {
+                "type": "box",
+                "size": f"0.005 {half_d} {half_h}",
+                "pos": f"{-half_w} {-half_d} {half_h}",
+                "rgba": "1 1 1 0.3",
+                "group": f"{GOAL_NET_GEOM_GROUP}",
+            },
+        )
+        ET.SubElement(
+            body,
+            "geom",
+            {
+                "type": "box",
+                "size": f"{half_w} {half_d} 0.005",
+                "pos": f"0 {-half_d} {goal_height}",
+                "rgba": "1 1 1 0.3",
+                "group": f"{GOAL_NET_GEOM_GROUP}",
+            },
+        )
+        bodies.append(body)
+
+    return bodies
 
 
 def get_robot_jersey_color(
@@ -273,30 +571,31 @@ def generate_world_xml(
     num_robots: tuple[int, int] | str | int,
     package_share: str,
     robot_type: str,
-    field_length: float,
-    field_width: float,
+    field_length: float | None = None,
+    field_width: float | None = None,
+    *,
+    field_name: str = "hsl_kid",
+    field_config: FieldConfig | None = None,
 ) -> Path:
-    """Generate the MuJoCo world XML positioning every robot individually.
+    """Generate the MuJoCo world XML for the selected field configuration and robot setup.
 
-    The ``<replicate>`` element of the template is replaced by one ``<frame>`` per
-    robot, each attaching the robot model at its computed pose. Every robot gets a
-    unique attach prefix (``robot_<index>_``) so that the resulting body names stay
-    unique and can be discovered by the simulation.
-
-    Additionally, per-robot jersey textures and materials are dynamically generated,
-    cached in a temporary directory, and registered in the model assets so that each
-    robot displays its team/goalie color and player number in both the visualizer and
-    camera images.
-
-    Field dimensions are passed in from the selected field configuration.
+    Loads field dimensions, goal dimensions, and optional ``map_generator.yaml`` from
+    ``bitbots_parameter_blackboard`` (unless an explicit ``field_config`` is passed).
+    Replaces the static pitch texture with a sized turf plane and visual-only field-line
+    mesh, generates goals sized to the field config, and replaces ``<replicate>`` with
+    one individually positioned ``<frame>`` and jersey material per robot.
 
     Returns the path of the generated world file.
     """
     template_path = Path(package_share) / "xml" / "kid_field.xml"
     output_path = Path(package_share) / "xml" / "generated_world.xml"
 
+    cfg = field_config if field_config is not None else load_field_config(field_name)
+    resolved_length = cfg.length if field_length is None else float(field_length)
+    resolved_width = cfg.width if field_width is None else float(field_width)
+
     teams = parse_num_robots(num_robots)
-    poses = compute_robot_poses(teams, field_length, field_width)
+    poses = compute_robot_poses(teams, resolved_length, resolved_width)
     game_settings = compute_game_settings(teams)
 
     tree = ET.parse(template_path)
@@ -305,6 +604,49 @@ def generate_world_xml(
     asset = root.find("asset")
     if asset is None:
         asset = ET.SubElement(root, "asset")
+
+    # Swap the attached robot model XML when a non-default model (e.g. piplus_simple or
+    # kinematic_capsule) is requested so MuJoCo only loads the selected model's meshes.
+    target_xml = ROBOT_MODEL_XMLS.get(robot_type)
+    if target_xml is not None and target_xml != PIPLUS_XML:
+        for model_elem in asset.findall("model"):
+            if model_elem.get("file") == PIPLUS_XML:
+                model_elem.set("file", target_xml)
+                break
+        else:
+            ET.SubElement(asset, "model", {"file": target_xml})
+
+    worldbody = root.find("worldbody")
+    if worldbody is None:
+        raise ValueError("No <worldbody> element found in world template")
+
+    # Resize pitch plane to match field dimensions + padding
+    pitch_half_x = resolved_length / 2.0 + cfg.padding
+    pitch_half_y = resolved_width / 2.0 + cfg.padding
+    pitch_geom = worldbody.find("geom[@name='pitch']")
+    if pitch_geom is not None:
+        pitch_geom.set("size", f"{pitch_half_x} {pitch_half_y} 1")
+
+    # Add visual-only field line mesh generated via soccer_field_map_generator (if configured)
+    if cfg.map_generator_config_path is not None:
+        line_mesh_path = generate_field_lines_mesh(cfg.map_generator_config_path, cfg.name)
+        ET.SubElement(asset, "mesh", {"name": "field_lines", "file": str(line_mesh_path), "inertia": "shell"})
+        ET.SubElement(
+            worldbody,
+            "geom",
+            {
+                "name": "field_lines",
+                "type": "mesh",
+                "mesh": "field_lines",
+                "material": "field_lines",
+                "contype": "0",
+                "conaffinity": "0",
+            },
+        )
+
+    # Insert goals sized to the selected field configuration
+    for goal_body in build_goal_body_elements(resolved_length, cfg.goal_width, cfg.goal_depth, cfg.goal_height):
+        worldbody.append(goal_body)
 
     replicate_parent, replicate = _find_replicate(root)
     insert_index = list(replicate_parent).index(replicate)

@@ -1,0 +1,52 @@
+<mujoco model="kinematic_capsule">
+  <compiler angle="radian"/>
+
+  <asset>
+    <material name="jersey" rgba="0.2 0.4 0.8 1"/>
+    <material name="body_dark" rgba="0.15 0.15 0.15 1"/>
+    <material name="visor" rgba="0.9 0.9 0.9 1"/>
+  </asset>
+
+  <worldbody>
+    <body name="base_link" pos="0 0 0.385">
+      <joint name="floating_base_joint" type="free" limited="false" actuatorfrclimited="false"/>
+      <inertial pos="0 0 0" mass="5.0" diaginertia="0.1 0.1 0.1"/>
+      <!-- Torso / jersey cylinder (visual only; robot-robot separation is analytical) -->
+      <geom name="jersey" type="cylinder" pos="0 0 0.05" size="0.13 0.18" material="jersey" contype="0" conaffinity="0"/>
+      <!-- Forward-facing marker so orientation is obvious in the viewer -->
+      <geom name="front_marker" type="box" pos="0.125 0 0.10" size="0.02 0.06 0.03" material="visor" contype="0" conaffinity="0"/>
+
+      <!-- Dual swinging foot colliders matching pi_plus hip spacing and bitbots_2d_sim dual-foot model.
+           Compiled with default contype/conaffinity=1 so MuJoCo includes them in the broadphase BVH;
+           Robot.__init__(kinematic=True) masks them to ball-only (contype=0, conaffinity=2). -->
+      <body name="l_foot_kin" pos="0.02 0.085 -0.32">
+        <inertial pos="0 0 0" mass="0.5" diaginertia="0.002 0.002 0.002"/>
+        <joint name="l_foot_x_joint" type="slide" axis="1 0 0" range="-0.20 0.20"/>
+        <joint name="l_foot_y_joint" type="slide" axis="0 1 0" range="-0.15 0.15"/>
+        <geom name="l_foot_collider" type="cylinder" pos="0 0 0" size="0.065 0.055" material="body_dark" condim="1" friction="0 0 0"/>
+      </body>
+      <body name="r_foot_kin" pos="0.02 -0.085 -0.32">
+        <inertial pos="0 0 0" mass="0.5" diaginertia="0.002 0.002 0.002"/>
+        <joint name="r_foot_x_joint" type="slide" axis="1 0 0" range="-0.20 0.20"/>
+        <joint name="r_foot_y_joint" type="slide" axis="0 1 0" range="-0.15 0.15"/>
+        <geom name="r_foot_collider" type="cylinder" pos="0 0 0" size="0.065 0.055" material="body_dark" condim="1" friction="0 0 0"/>
+      </body>
+
+      <!-- Exact pi_plus head/camera kinematic offsets so camera_info and rendering match -->
+      <body name="head_yaw_link" pos="0.014 -0.00026667 0.1981">
+        <inertial pos="0 0 0.02" mass="0.2" diaginertia="0.001 0.001 0.001"/>
+        <joint name="head_yaw_joint" type="hinge" pos="0 0 0" axis="0 0 1" range="-1.43 1.43"/>
+        <body name="head_pitch_link" pos="0 0 0.0275">
+          <inertial pos="0 0 0.05" mass="0.3" diaginertia="0.001 0.001 0.001"/>
+          <joint name="head_pitch_joint" type="hinge" pos="0 0 0" axis="0 1 0" range="-1.23 1.01"/>
+          <geom name="head_visual" type="sphere" pos="0.02 0 0.05" size="0.065" material="body_dark" contype="0" conaffinity="0"/>
+          <geom name="head_visor" type="box" pos="0.075 0 0.055" size="0.015 0.045 0.02" material="visor" contype="0" conaffinity="0"/>
+          <body name="camera_link" pos="0.048925 0.0053519 0.058472">
+            <inertial pos="0 0 0" mass="0.05" diaginertia="0.0001 0.0001 0.0001"/>
+            <camera name="head_camera" focalpixel="362.6533508300781 362.6533508300781" resolution="672 376" sensorsize="672 376" pos="0.03 0.024 0.0" xyaxes="0.0 -1.0 0.0 0.0 0.0 1.0"/>
+          </body>
+        </body>
+      </body>
+    </body>
+  </worldbody>
+</mujoco>

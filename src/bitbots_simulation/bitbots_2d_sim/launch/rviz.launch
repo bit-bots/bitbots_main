@@ -1,0 +1,7 @@
+<launch>
+  <arg name="use_sim_time" default="true" description="Use simulated /clock time in RViz2"/>
+
+  <node pkg="rviz2" exec="rviz2" name="sim_2d_rviz" output="screen" args="-d $(find-pkg-share bitbots_2d_sim)/config/sim_2d.rviz">
+    <param name="use_sim_time" value="$(var use_sim_time)" type="bool"/>
+  </node>
+</launch>

@@ -550,7 +550,10 @@ class TestProcessDetection:
                 "__node:=sim_interface",
             ],
         )
-        _add_proc(800, ["/env/lib/domain_bridge/domain_bridge", "/tmp/robot11_bridge.yaml", "--ros-args"])
+        _add_proc(
+            800,
+            ["/env/lib/bitbots_zenoh_domain_bridge/zenoh_domain_bridge", "/tmp/zenoh_domain_bridge.yaml", "--ros-args"],
+        )
         (proc / "self").mkdir()  # non-numeric dir ignored
 
         assert js.find_ros_software_pids(ws, proc_root=proc, own_pid=300) == [400, 700, 800]
@@ -564,7 +567,11 @@ class TestProcessDetection:
             ["/env/bin/python3", "/env/bin/ros2", "run", "bitbots_mujoco_sim", "sim"],
             ["/ws/install/bitbots_mujoco_sim/lib/bitbots_mujoco_sim/sim", "--ros-args", "-r", "__node:=sim_interface"],
             ["/env/bin/python3", "/env/bin/ros2", "launch", "bitbots_bringup", "mujoco_simulation.launch.py"],
-            ["/ws/install/domain_bridge/lib/domain_bridge/domain_bridge", "/tmp/robot11_bridge.yaml", "--ros-args"],
+            [
+                "/ws/install/bitbots_zenoh_domain_bridge/lib/bitbots_zenoh_domain_bridge/zenoh_domain_bridge",
+                "/tmp/zenoh_domain_bridge.yaml",
+                "--ros-args",
+            ],
         ],
     )
     def test_excludes_simulator_processes_only_in_sim_mode(self, cmdline):
