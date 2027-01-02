@@ -40,11 +40,12 @@ Test the complete software stack in simulation
 
         ros2 launch bitbots_bringup simulator_teamplayer.launch game_controller:=false
 
-- Start simulator_teamplayer *with* game controller (you can control the current game state):
+- Start simulator_teamplayer *with* game controller (you can control the current game state).
+  The automatic referee has to be disabled for this, because it publishes its own game state:
 
     .. code-block:: bash
 
-        ros2 launch bitbots_bringup simulator_teamplayer.launch
+        ros2 launch bitbots_bringup simulator_teamplayer.launch autoref:=false
         ros2 run game_controller_hsl sim_gamestate.py
 
 - Start simulator_teamplayer with a *fake localization* (the map frame is computed from the ground truth pose of the simulator instead of running the particle filter):
