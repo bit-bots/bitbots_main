@@ -3,7 +3,11 @@ import math
 import pytest
 from bitbots_mujoco_sim.autoref import Autoref, AutorefConfig
 from bitbots_mujoco_sim.autoref_penalties import (
+    FALLEN_MAX_FAILED_ATTEMPTS,
+    FALLEN_NO_ATTEMPT_LIMIT_S,
     GETUP_GRACE_DURATION_S,
+    INCAPABLE_INACTIVITY_LIMIT_S,
+    PUSH_SUSTAINED_LIMIT_S,
     BodyPart,
     PenaltyDetectorManager,
     RobotPhysicalState,
@@ -14,7 +18,7 @@ from bitbots_mujoco_sim.autoref_penalties import (
     classify_body_part,
     convex_hull_2d,
 )
-from game_controller import FieldDimensions, FinishSetPlay, PlayerPose, SetPlay, Side, StartSetPlay
+from game_controller import Command, Features, FieldDimensions, FinishSetPlay, PlayerPose, SetPlay, Side, StartSetPlay
 
 
 def _kid_field() -> FieldDimensions:
@@ -252,6 +256,10 @@ def test_incapable_robot_failed_getup_attempts_and_disturbance_allowance():
         for _ in range(12):
             manager.update(0.1, autoref, autoref.snapshot(), (0.0, 0.0, 0.07), calm, StepContacts())
 
+    # The robot first comes to rest after the fall.
+    for _ in range(3):
+        manager.update(0.1, autoref, autoref.snapshot(), (0.0, 0.0, 0.07), calm, StepContacts())
+
     # Attempt 1 is disturbed by an opponent -> limit increases from 3 to 4 attempts.
     _run_failed_attempt(disturbed=True)
     _run_failed_attempt()
@@ -260,6 +268,78 @@ def test_incapable_robot_failed_getup_attempts_and_disturbance_allowance():
 
     # 4th failed attempt triggers the penalty.
     _run_failed_attempt()
+    assert _has_penalty(autoref, Side.HOME, 1, "INCAPABLE_ROBOT")
+
+
+def test_incapable_robot_does_not_count_fall_motion_as_getup_attempt():
+    dims = _kid_field()
+    autoref = Autoref(dims)
+    _enter_playing(autoref)
+    manager = PenaltyDetectorManager(dims, features=SimAutorefFeatures.PENALIZE_INCAPABLE_ROBOT)
+    key = (Side.HOME, 1)
+    trying = {key: _make_state(tilt_angle=1.2, z=0.15, leg_joint_speed=1.0)}
+    calm = {key: _make_state(tilt_angle=1.2, z=0.15)}
+
+    def _update(states: dict, ticks: int) -> None:
+        for _ in range(ticks):
+            manager.update(0.1, autoref, autoref.snapshot(), (0.0, 0.0, 0.07), states, StepContacts())
+
+    # The legs are still moving from walking when the robot falls, then it lies still.
+    _update({key: _make_state(leg_joint_speed=2.0)}, 5)
+    _update(trying, 3)
+    _update(calm, 12)
+
+    for _ in range(FALLEN_MAX_FAILED_ATTEMPTS - 1):
+        _update(trying, 5)
+        _update(calm, 12)
+    assert not _has_penalty(autoref, Side.HOME, 1, "INCAPABLE_ROBOT")
+    _update(trying, 5)
+    _update(calm, 12)
+    assert _has_penalty(autoref, Side.HOME, 1, "INCAPABLE_ROBOT")
+
+
+def test_incapable_robot_getup_right_after_fall_counts_as_attempt():
+    dims = _kid_field()
+    autoref = Autoref(dims)
+    _enter_playing(autoref)
+    manager = PenaltyDetectorManager(dims, features=SimAutorefFeatures.PENALIZE_INCAPABLE_ROBOT)
+    key = (Side.HOME, 1)
+    trying = {key: _make_state(tilt_angle=1.2, z=0.15, leg_joint_speed=1.0)}
+
+    # Without any pause after the fall, a long get-up must not be mistaken for lying around.
+    for _ in range(round(FALLEN_NO_ATTEMPT_LIMIT_S / 0.1) + 10):
+        manager.update(0.1, autoref, autoref.snapshot(), (0.0, 0.0, 0.07), trying, StepContacts())
+    assert not _has_penalty(autoref, Side.HOME, 1, "INCAPABLE_ROBOT")
+
+
+@pytest.mark.parametrize("kick_off", [True, False])
+def test_incapable_robot_inactivity_restarts_after_set_or_stop(kick_off: bool):
+    dims = _kid_field()
+    autoref = Autoref(dims)
+    manager = PenaltyDetectorManager(dims, features=SimAutorefFeatures.PENALIZE_INCAPABLE_ROBOT)
+    idle = {(Side.HOME, 1): _make_state()}
+
+    def _idle(seconds: float) -> None:
+        for _ in range(round(seconds / 0.1)):
+            manager.update(0.1, autoref, autoref.snapshot(), (0.0, 0.0, 0.07), idle, StepContacts())
+
+    before = INCAPABLE_INACTIVITY_LIMIT_S - 1.0
+    if kick_off:
+        assert autoref.start_kick_off()
+        _idle(before)
+        assert autoref.wait_for_set_play()
+        _idle(2.0)
+        assert autoref.free_set_play()
+    else:
+        _enter_playing(autoref)
+        _idle(before)
+        assert autoref.stop_play()
+        _idle(2.0)
+        assert autoref.resume_play()
+
+    _idle(before)
+    assert not _has_penalty(autoref, Side.HOME, 1, "INCAPABLE_ROBOT")
+    _idle(2.0)
     assert _has_penalty(autoref, Side.HOME, 1, "INCAPABLE_ROBOT")
 
 
@@ -584,6 +664,68 @@ def test_pushing_forceful_destabilization_and_ball_replacement():
     assert cmds[0].y == pytest.approx(0.2)
 
 
+def test_pushing_ignores_bumping_into_an_already_fallen_robot():
+    dims = _kid_field()
+    autoref = Autoref(dims)
+    _enter_playing(autoref)
+    manager = PenaltyDetectorManager(dims, features=SimAutorefFeatures.PENALIZE_PUSHING)
+    home_p = (Side.HOME, 2)
+    away_p = (Side.AWAY, 2)
+    hit = StepContacts(opponent_contacts={canonical_player_pair(home_p, away_p): 40.0})
+    ball = (0.0, 0.2, 0.07)
+
+    def _states(tilt: float, z: float) -> dict:
+        return {
+            home_p: _make_state(side=Side.HOME, player=2, x=-0.3, vx=0.25),
+            away_p: _make_state(side=Side.AWAY, player=2, x=0.0, tilt_angle=tilt, z=z),
+        }
+
+    for _ in range(10):
+        manager.update(0.1, autoref, autoref.snapshot(), ball, _states(1.3, 0.12), StepContacts())
+    for _ in range(10):
+        manager.update(0.1, autoref, autoref.snapshot(), ball, _states(1.3, 0.12), hit)
+    assert not _has_penalty(autoref, Side.HOME, 2, "PUSHING")
+
+    # Pushing the same robot over again after it got up is a foul, even if the contact never ended.
+    manager.update(0.1, autoref, autoref.snapshot(), ball, _states(0.05, 0.385), hit)
+    assert not _has_penalty(autoref, Side.HOME, 2, "PUSHING")
+    manager.update(0.1, autoref, autoref.snapshot(), ball, _states(1.3, 0.12), hit)
+    assert _has_penalty(autoref, Side.HOME, 2, "PUSHING")
+
+
+def test_pushing_contact_across_a_stop_starts_over():
+    dims = _kid_field()
+    autoref = Autoref(dims)
+    _enter_playing(autoref)
+    manager = PenaltyDetectorManager(dims, features=SimAutorefFeatures.PENALIZE_PUSHING)
+    home_p = (Side.HOME, 2)
+    away_p = (Side.AWAY, 2)
+    contact = StepContacts(opponent_contacts={canonical_player_pair(home_p, away_p): 5.0})
+    states = {
+        home_p: _make_state(side=Side.HOME, player=2, x=-0.3, vx=0.25),
+        away_p: _make_state(side=Side.AWAY, player=2, x=0.0),
+    }
+
+    def _push(seconds: float, ball: tuple[float, float, float]) -> list:
+        commands = []
+        for _ in range(round(seconds / 0.1)):
+            commands += manager.update(0.1, autoref, autoref.snapshot(), ball, states, contact)
+        return commands
+
+    before = PUSH_SUSTAINED_LIMIT_S - 1.0
+    restart_ball = (1.0, 3.0, 0.07)
+    assert _push(before, (0.0, 0.2, 0.07)) == []
+    assert autoref.stop_play()
+    assert _push(1.0, restart_ball) == []
+    assert autoref.resume_play()
+
+    assert _push(before, restart_ball) == []
+    assert not _has_penalty(autoref, Side.HOME, 2, "PUSHING")
+    # The foul is called for the contact since the restart and leaves the ball where it is.
+    assert _push(2.0, restart_ball) == []
+    assert _has_penalty(autoref, Side.HOME, 2, "PUSHING")
+
+
 def test_pushing_sustained_minimal_force_and_front_to_front_rules():
     dims = _kid_field()
     autoref = Autoref(dims)
@@ -675,10 +817,12 @@ def _trigger_forceful_push(
 
 def test_pushing_open_field_awards_direct_free_kick_and_resumes_play():
     dims = _kid_field()
-    autoref = Autoref(dims, config=AutorefConfig(time_until_resume=0.5))
+    autoref = Autoref(dims, config=AutorefConfig(features=Features.PLACE_BALL, time_until_resume=0.5))
     _enter_playing(autoref)
     manager = PenaltyDetectorManager(dims, features=SimAutorefFeatures.PENALIZE_PUSHING)
 
+    # As in the simulator, the Autoreferee has observed the running game before the foul.
+    autoref.step(0.1, (0.0, 0.0, 0.07), {})
     _trigger_forceful_push(manager, autoref, offender_x=0.0, offender_y=0.0)
     snap = autoref.snapshot()
     assert _has_penalty(autoref, Side.HOME, 2, "PUSHING")
@@ -699,6 +843,36 @@ def test_pushing_open_field_awards_direct_free_kick_and_resumes_play():
     assert snap_after.set_play == "DIRECT_FREE_KICK"
     assert snap_after.kicking_side == Side.AWAY
     assert not snap_after.stopped
+
+
+def test_pushing_free_kick_resumes_only_after_the_ball_is_placed():
+    dims = _kid_field()
+    autoref = Autoref(dims, config=AutorefConfig(features=Features.PLACE_BALL, time_until_resume=0.5))
+    _enter_playing(autoref)
+    manager = PenaltyDetectorManager(dims, features=SimAutorefFeatures.PENALIZE_PUSHING)
+    autoref.step(0.1, (0.0, 0.0, 0.07), {})
+    _trigger_forceful_push(manager, autoref, offender_x=0.0, offender_y=0.0)
+    assert autoref.snapshot().stopped
+
+    # A robot blocks the spot, so the Autoreferee waits before it places the ball next to it.
+    ball = (0.0, 0.0, 0.07)
+    poses = {(Side.AWAY, 2): PlayerPose(x=0.0, y=0.0, theta=0.0, radius=0.15)}
+    placed = False
+    for tick in range(60):
+        placements = [c for c in autoref.step(0.1, ball, poses) if isinstance(c, Command.PlaceBall)]
+        manager.update(0.1, autoref, autoref.snapshot(), ball, {}, StepContacts())
+        if placements:
+            assert tick > 10
+            placed = True
+            assert autoref.snapshot().stopped
+            ball = (placements[-1].x, placements[-1].y, placements[-1].z)
+        elif placed:
+            break
+        else:
+            assert autoref.snapshot().stopped
+    assert placed
+    assert math.hypot(ball[0], ball[1]) > 0.15
+    assert not autoref.snapshot().stopped
 
 
 def test_pushing_in_own_penalty_area_awards_penalty_kick():

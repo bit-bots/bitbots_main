@@ -1,5 +1,6 @@
 """Automatic referee wrapper around the Rust GameController Python bindings."""
 
+import math
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -228,6 +229,9 @@ class Autoref:
             time_until_ball_free=self.config.time_until_ball_free,
             penalty_placement_distance=self.config.penalty_placement_distance,
         )
+        self._ball_radius = field_dimensions.ball_radius
+        self._last_ball_placement: tuple[float, float] | None = None
+        self._ball_placement_count = 0
         self._select_goalkeepers(robot_metadata)
 
     def _select_goalkeepers(self, robot_metadata: Sequence[RobotMetadata]) -> None:
@@ -259,7 +263,30 @@ class Autoref:
         self.gc.seek(dt)
         for side, player in ball_contacts:
             self.autoreferee.ball_contact(self.gc, side, player)
-        return list(self.autoreferee.update(self.gc, ball_pos, players))
+        commands = list(self.autoreferee.update(self.gc, ball_pos, players))
+        for command in commands:
+            if isinstance(command, Command.PlaceBall):
+                self._last_ball_placement = (command.x, command.y)
+                self._ball_placement_count += 1
+        return commands
+
+    @property
+    def ball_placement_count(self) -> int:
+        """Number of ball placements the Autoreferee has commanded so far."""
+        return self._ball_placement_count
+
+    def is_ball_placed_since(self, placement_count: int, ball_pos: tuple[float, float, float]) -> bool:
+        """Return whether a placement commanded after the given count has been observed.
+
+        The Autoreferee delays a placement while a robot blocks the spot. Without the PLACE_BALL
+        feature there is no placement to wait for.
+        """
+        if not self.features & Features.PLACE_BALL:
+            return True
+        if self._ball_placement_count <= placement_count or self._last_ball_placement is None:
+            return False
+        x, y = self._last_ball_placement
+        return math.hypot(ball_pos[0] - x, ball_pos[1] - y) <= self._ball_radius
 
     def apply(self, action: Action, source: ActionSource = ActionSource.USER) -> bool:
         """Apply a GameController action if legal."""
