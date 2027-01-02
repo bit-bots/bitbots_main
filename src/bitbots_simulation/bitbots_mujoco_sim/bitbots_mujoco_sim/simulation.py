@@ -906,7 +906,7 @@ class Simulation(Node):
                     view.sync()
 
     def _run_web_viewer(self) -> None:
-        from mjviser import Viewer
+        from bitbots_mujoco_sim.web_viewer import SimulationViewer
 
         print("Starting web simulation viewer (mjviser)...")
         # Holds the textured ball overlays, populated by _add_ball_textures below.
@@ -940,7 +940,7 @@ class Simulation(Node):
             pacer.wait_if_needed(viewer.speed)
             self.step()
 
-        viewer = Viewer(
+        viewer = SimulationViewer(
             self.model,
             self.data,
             step_fn=step_paced,
@@ -1727,13 +1727,21 @@ class Simulation(Node):
 
         done = threading.Event()
         result: list[bool] = []
+        cancelled = False
+        # Makes running and cancelling the action exclusive, so a reported timeout never takes effect later.
+        lock = threading.Lock()
 
         def _run(autoref: Autoref) -> None:
-            result.append(action_fn(autoref))
-            done.set()
+            with lock:
+                if not cancelled:
+                    result.append(action_fn(autoref))
+                    done.set()
 
         self.enqueue_autoref_action(_run)
-        if not done.wait(timeout=timeout):
+        done.wait(timeout=timeout)
+        with lock:
+            cancelled = not done.is_set()
+        if cancelled:
             resp.success = False
             resp.message = f"Timed out waiting for simulation step to apply {service_name} (is simulation paused?)"
             return resp

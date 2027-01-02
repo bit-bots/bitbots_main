@@ -40,6 +40,10 @@ ACTIVE_LEG_SPEED_RADPS = 0.15
 GETUP_ATTEMPT_JOINT_SPEED_RADPS = 0.5
 GETUP_CALM_JOINT_SPEED_RADPS = 0.15
 GETUP_ATTEMPT_PAUSE_S = 1.0
+# Joint motion right after a fall is still caused by walking or the impact. It only counts as a
+# get-up attempt once the robot has been calm, or once the fall must be over in any case.
+FALL_SETTLE_CALM_S = 0.2
+FALL_SETTLE_MAX_S = 1.5
 
 # Goalpost / net contact (§ 12.5.8) thresholds.
 GOAL_CONTACT_LIMIT_S = 5.0
@@ -278,6 +282,9 @@ def _point_to_segment_distance(
 class _FallEpisode:
     """Tracks get-up attempts and idle time during a single fall (§ 12.5.5)."""
 
+    settled: bool = False
+    time_since_fall: float = 0.0
+    calm_time_since_fall: float = 0.0
     no_attempt_time: float = 0.0
     in_attempt: bool = False
     calm_time_in_attempt: float = 0.0
@@ -293,6 +300,8 @@ class _PushEpisode:
     offender: tuple[Side, int] | None = None
     victim: tuple[Side, int] | None = None
     victim_initial_tilt: float = 0.0
+    # Whether the victim stood at some point of this contact. Only then can the contact destabilize it.
+    victim_was_upright: bool = False
     contact_time: float = 0.0
     gap_time: float = 0.0
     peak_force: float = 0.0
@@ -333,8 +342,11 @@ class PenaltyDetectorManager:
         self._ball_hold_time: dict[tuple[Side, int], float] = {}
         # Pushing (§ 12.5.10) per-pair contact episodes, victim protection, and free-kick auto-resume timer.
         self._push_episodes: dict[tuple[tuple[Side, int], tuple[Side, int]], _PushEpisode] = {}
+        self._push_episode_state: str | None = None
         self._push_protected_remaining: dict[tuple[Side, int], float] = {}
         self._pending_resume_remaining: float | None = None
+        self._pending_resume_placement_count: int = 0
+        self._pending_resume_wait_logged: bool = False
 
     def _log_debug(self, message: str) -> None:
         if self._logger is not None:
@@ -454,10 +466,12 @@ class PenaltyDetectorManager:
     ) -> None:
         """Enforce § 12.5.5: inactivity, fallen without/failed get-up, and excessively wide stance."""
         if snapshot.stopped or snapshot.state not in ("READY", "PLAYING"):
+            # Robots must stand still in Set and while play is stopped, so the time before that
+            # must not count towards the limits afterwards.
+            self._inactivity_time.clear()
+            self._wide_stance_time.clear()
             if snapshot.state not in ("READY", "SET", "PLAYING"):
-                self._inactivity_time.clear()
                 self._fall_episodes.clear()
-                self._wide_stance_time.clear()
             return
 
         penalized = self._penalized_players(snapshot)
@@ -474,7 +488,18 @@ class PenaltyDetectorManager:
                 episode = self._fall_episodes.setdefault(key, _FallEpisode())
                 effort_speed = max(state.leg_joint_speed, state.arm_joint_speed)
 
-                if episode.in_attempt:
+                if not episode.settled:
+                    episode.time_since_fall += dt
+                    episode.no_attempt_time += dt
+                    if effort_speed < GETUP_CALM_JOINT_SPEED_RADPS:
+                        episode.calm_time_since_fall += dt
+                    else:
+                        episode.calm_time_since_fall = 0.0
+                    episode.settled = (
+                        episode.calm_time_since_fall >= FALL_SETTLE_CALM_S
+                        or episode.time_since_fall >= FALL_SETTLE_MAX_S
+                    )
+                elif episode.in_attempt:
                     if key in contacted_players:
                         episode.disturbed_during_attempt = True
                     if effort_speed < GETUP_CALM_JOINT_SPEED_RADPS:
@@ -828,7 +853,7 @@ class PenaltyDetectorManager:
 
     def _is_victim_destabilized(self, episode: _PushEpisode, victim_state: RobotPhysicalState) -> bool:
         victim = episode.victim
-        if victim is None:
+        if victim is None or not episode.victim_was_upright:
             return False
         if self.is_fallen(victim) or victim_state.is_fallen:
             return True
@@ -859,9 +884,12 @@ class PenaltyDetectorManager:
         commands: list[Command],
     ) -> list[_PushingOffense]:
         """Enforce § 12.5.10: forceful destabilizing contact or sustained opponent contact."""
+        if snapshot.stopped or snapshot.state != self._push_episode_state:
+            # The ball is placed for the restart, so the position from before must not be restored.
+            self._push_episodes.clear()
+        self._push_episode_state = snapshot.state
         if snapshot.stopped or snapshot.state not in ("READY", "PLAYING"):
             if snapshot.state not in ("READY", "SET", "PLAYING"):
-                self._push_episodes.clear()
                 self._push_protected_remaining.clear()
             return []
 
@@ -894,10 +922,17 @@ class PenaltyDetectorManager:
                     episode.offender = offender
                     episode.victim = victim
                     episode.victim_initial_tilt = robot_states[victim].tilt_angle
+                    episode.victim_was_upright = not self.is_fallen(victim)
                     self._log_debug(
                         f"[Autoref] Observed pushing contact: {_player_label(offender)} -> "
                         f"{_player_label(victim)} (force={force:.1f} N)"
                     )
+
+            elif episode.victim is not None and not episode.victim_was_upright and not self.is_fallen(episode.victim):
+                # The victim got up during the contact, so only the force from now on can push it over.
+                episode.victim_was_upright = True
+                episode.victim_initial_tilt = robot_states[episode.victim].tilt_angle
+                episode.peak_force = force
 
             if episode.offender is not None:
                 episode.contact_time += dt
@@ -967,15 +1002,29 @@ class PenaltyDetectorManager:
 
         return offenses
 
-    def _update_pending_resume(self, dt: float, autoref: Autoref, snapshot: GameStateSnapshot) -> None:
-        """Resume play after time_until_resume for simulator-initiated Direct Free Kicks."""
+    def _update_pending_resume(
+        self,
+        dt: float,
+        autoref: Autoref,
+        snapshot: GameStateSnapshot,
+        ball_pos: tuple[float, float, float],
+    ) -> None:
+        """Resume play for simulator-initiated Direct Free Kicks.
+
+        Like the upstream Autoreferee, this waits for time_until_resume and until the ball is in place.
+        """
         if self._pending_resume_remaining is None:
             return
         if not snapshot.stopped or snapshot.state != "PLAYING" or snapshot.set_play != "DIRECT_FREE_KICK":
             self._pending_resume_remaining = None
             return
-        self._pending_resume_remaining -= dt
-        if self._pending_resume_remaining <= 0.0:
+        self._pending_resume_remaining = max(0.0, self._pending_resume_remaining - dt)
+        if self._pending_resume_remaining == 0.0:
+            if not autoref.is_ball_placed_since(self._pending_resume_placement_count, ball_pos):
+                if not self._pending_resume_wait_logged:
+                    self._pending_resume_wait_logged = True
+                    self._log_info("[Autoref] Waiting for the ball to be placed before resuming play")
+                return
             self._pending_resume_remaining = None
             if autoref.apply(StopPlay(resume=True), source=ActionSource.AUTOREFEREE):
                 self._log_info("[Autoref] Resumed play for Pushing Free Kick")
@@ -1016,6 +1065,8 @@ class PenaltyDetectorManager:
             # Upstream Autoreferee only schedules auto-resume for set plays it starts itself;
             # schedule the matching time_until_resume countdown here so play does not stay stopped.
             self._pending_resume_remaining = max(0.0, autoref.config.time_until_resume)
+            self._pending_resume_placement_count = autoref.ball_placement_count
+            self._pending_resume_wait_logged = False
             self._log_info(
                 f"[Autoref] Awarded Pushing Free Kick to {_side_label(opponent_side)} "
                 f"(pushing by {_player_label(offense.offender)})"
@@ -1091,7 +1142,7 @@ class PenaltyDetectorManager:
         """Run all enabled simulator-side penalty detectors for one autoref tick."""
         self._update_fall_tracking(dt, robot_states)
         self._log_contact_observations(contacts)
-        self._update_pending_resume(dt, autoref, snapshot)
+        self._update_pending_resume(dt, autoref, snapshot, ball_pos)
         commands: list[Command] = []
         if self._features & SimAutorefFeatures.PENALIZE_INCAPABLE_ROBOT:
             self._check_incapable_robot(dt, autoref, snapshot, robot_states, contacts)
