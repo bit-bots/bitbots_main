@@ -405,8 +405,9 @@ def test_simulation_autoref_service_executes_on_sim_thread_and_handles_timeout(s
     timed_out = sim_1v1._call_autoref_service("/autoref/start_kickoff", lambda a: a.start_kick_off(), timeout=0.05)
     assert timed_out.success is False
     assert "Timed out" in timed_out.message
-    # Drain the stale queued action before running the live-stepping test.
+    # The caller was told that the action failed, so it must not be applied by a later step.
     sim_1v1._drain_autoref_actions()
+    assert sim_1v1.autoref.snapshot().state == "INITIAL"
 
     # Reset back to a known state by testing stop_play (legal) then stop_play again (illegal)
     # from a background thread while the main thread steps the simulation.
