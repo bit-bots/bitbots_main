@@ -17,7 +17,7 @@
     <param name="fieldname" value="$(var fieldname)"/>
     <param name="autoref" value="$(var autoref)"/>
     <param name="autoref_auto_start" value="$(var autoref_auto_start)"/>
-    <param name="autoref_auto_start_delay" value="$(var autoref_auto_start_delay)"/>
+    <param name="autoref_auto_start_delay" value="$(var autoref_auto_start_delay)" type="float"/>
     <param name="autoref_wait_for_robots" value="$(var autoref_wait_for_robots)"/>
   </node>
 
